@@ -1,5 +1,10 @@
 #[cfg(target_os = "android")]
 mod dialog;
+mod input;
+mod level;
+#[cfg(test)]
+mod replay;
+mod sim;
 #[cfg(target_os = "android")]
 mod state;
 #[cfg(target_os = "android")]
