@@ -1,7 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.starinin.zombierust" android:versionCode="1" android:versionName="0.1-k1">
+    package="com.starinin.zombierust" android:versionCode="2" android:versionName="0.2-k2">
     <uses-sdk android:minSdkVersion="36" android:targetSdkVersion="36" />
-    <application android:label="ZombieRust K1" android:hasCode="false"
+    <application android:label="ZombieRust K2" android:hasCode="false"
         android:extractNativeLibs="false" android:allowBackup="false">
         <activity android:name="android.app.NativeActivity" android:exported="true"
             android:screenOrientation="landscape">
