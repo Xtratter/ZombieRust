@@ -1,14 +1,11 @@
 use crate::state::Event;
+use crate::{pipeline::Graphics, scene::Vertex};
 use android_activity::ndk::native_window::NativeWindow;
 use ash::{Device, Entry, Instance, khr, vk};
+use glam::Mat4;
 use std::ffi::CStr;
 
 type Result<T> = std::result::Result<T, vk::Result>;
-const COLORS: [[f32; 4]; 3] = [
-    [0.005, 0.018, 0.12, 1.0],
-    [0.0, 0.78, 0.68, 1.0],
-    [1.0, 0.55, 0.02, 1.0],
-];
 
 fn supports(extensions: &[vk::ExtensionProperties], name: &CStr) -> bool {
     extensions
@@ -132,7 +129,6 @@ impl Surface {
 
 #[derive(Default)]
 struct Image {
-    handle: vk::Image,
     ready: vk::Semaphore,
     view: vk::ImageView,
     framebuffer: vk::Framebuffer,
@@ -147,6 +143,7 @@ pub struct Renderer {
     extent: vk::Extent2D,
     images: Vec<Image>,
     pass: vk::RenderPass,
+    graphics: Graphics,
     pool: vk::CommandPool,
     command: vk::CommandBuffer,
     acquired: vk::Semaphore,
@@ -185,6 +182,7 @@ impl Renderer {
                 extent: vk::Extent2D::default(),
                 images: Vec::new(),
                 pass: vk::RenderPass::null(),
+                graphics: Graphics::default(),
                 pool: vk::CommandPool::null(),
                 command: vk::CommandBuffer::null(),
                 acquired: vk::Semaphore::null(),
@@ -250,13 +248,16 @@ impl Renderer {
             .into_iter()
             .find(|a| caps.supported_composite_alpha.contains(*a))
             .ok_or(vk::Result::ERROR_FEATURE_NOT_PRESENT)?;
-            let usage = [
-                vk::ImageUsageFlags::TRANSFER_DST,
-                vk::ImageUsageFlags::COLOR_ATTACHMENT,
-            ]
-            .into_iter()
-            .find(|u| caps.supported_usage_flags.contains(*u))
-            .ok_or(vk::Result::ERROR_FEATURE_NOT_PRESENT)?;
+            let usage = vk::ImageUsageFlags::COLOR_ATTACHMENT;
+            if !caps.supported_usage_flags.contains(usage)
+                || !surface
+                    .instance
+                    .get_physical_device_format_properties(gpu, format.format)
+                    .optimal_tiling_features
+                    .contains(vk::FormatFeatureFlags::COLOR_ATTACHMENT)
+            {
+                return Err(vk::Result::ERROR_FORMAT_NOT_SUPPORTED);
+            }
             let count = if caps.max_image_count == 0 {
                 caps.min_image_count + 1
             } else {
@@ -277,35 +278,40 @@ impl Renderer {
                 .clipped(true);
             self.chain = self.swap.create_swapchain(&create, None)?;
             let handles = self.swap.get_swapchain_images(self.chain)?;
-            let transfer = usage == vk::ImageUsageFlags::TRANSFER_DST;
-            if !transfer {
-                self.create_pass(format.format)?;
-            }
+            let depth = [vk::Format::D32_SFLOAT, vk::Format::D16_UNORM]
+                .into_iter()
+                .find(|f| {
+                    surface
+                        .instance
+                        .get_physical_device_format_properties(gpu, *f)
+                        .optimal_tiling_features
+                        .contains(vk::FormatFeatureFlags::DEPTH_STENCIL_ATTACHMENT)
+                })
+                .ok_or(vk::Result::ERROR_FORMAT_NOT_SUPPORTED)?;
+            let memory = surface.instance.get_physical_device_memory_properties(gpu);
+            self.create_pass(format.format, depth)?;
+            self.graphics
+                .setup(&self.device, &memory, extent, depth, self.pass)?;
             for handle in handles {
-                self.images.push(Image {
-                    handle,
-                    ..Image::default()
-                });
+                self.images.push(Image::default());
                 let image = self.images.last_mut().unwrap();
                 image.ready = self
                     .device
                     .create_semaphore(&vk::SemaphoreCreateInfo::default(), None)?;
-                if !transfer {
-                    let view = vk::ImageViewCreateInfo::default()
-                        .image(handle)
-                        .format(format.format)
-                        .view_type(vk::ImageViewType::TYPE_2D)
-                        .subresource_range(color_range());
-                    image.view = self.device.create_image_view(&view, None)?;
-                    let attachments = [image.view];
-                    let fb = vk::FramebufferCreateInfo::default()
-                        .render_pass(self.pass)
-                        .attachments(&attachments)
-                        .width(extent.width)
-                        .height(extent.height)
-                        .layers(1);
-                    image.framebuffer = self.device.create_framebuffer(&fb, None)?;
-                }
+                let view = vk::ImageViewCreateInfo::default()
+                    .image(handle)
+                    .format(format.format)
+                    .view_type(vk::ImageViewType::TYPE_2D)
+                    .subresource_range(color_range());
+                image.view = self.device.create_image_view(&view, None)?;
+                let attachments = [image.view, self.graphics.depth_view];
+                let fb = vk::FramebufferCreateInfo::default()
+                    .render_pass(self.pass)
+                    .attachments(&attachments)
+                    .width(extent.width)
+                    .height(extent.height)
+                    .layers(1);
+                image.framebuffer = self.device.create_framebuffer(&fb, None)?;
             }
             let pool = vk::CommandPoolCreateInfo::default()
                 .queue_family_index(family)
@@ -323,50 +329,75 @@ impl Renderer {
                 None,
             )?;
             info.push_str(&format!(
-                "\n{}x{} FIFO / {}\nFormat {} / {}",
+                "\n{}x{} FIFO / {}\nColor {} Depth {}",
                 extent.width,
                 extent.height,
                 self.images.len(),
                 format.format.as_raw(),
-                if transfer {
-                    "TRANSFER_DST"
-                } else {
-                    "COLOR_ATTACHMENT"
-                }
+                depth.as_raw()
             ));
         }
         Ok(())
     }
 
-    fn create_pass(&mut self, format: vk::Format) -> Result<()> {
-        let attachments = [vk::AttachmentDescription::default()
-            .format(format)
-            .samples(vk::SampleCountFlags::TYPE_1)
-            .load_op(vk::AttachmentLoadOp::CLEAR)
-            .store_op(vk::AttachmentStoreOp::STORE)
-            .initial_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-            .final_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)];
+    fn create_pass(&mut self, color: vk::Format, depth: vk::Format) -> Result<()> {
+        let attachments = [
+            vk::AttachmentDescription::default()
+                .format(color)
+                .samples(vk::SampleCountFlags::TYPE_1)
+                .load_op(vk::AttachmentLoadOp::CLEAR)
+                .store_op(vk::AttachmentStoreOp::STORE)
+                .initial_layout(vk::ImageLayout::UNDEFINED)
+                .final_layout(vk::ImageLayout::PRESENT_SRC_KHR),
+            vk::AttachmentDescription::default()
+                .format(depth)
+                .samples(vk::SampleCountFlags::TYPE_1)
+                .load_op(vk::AttachmentLoadOp::CLEAR)
+                .store_op(vk::AttachmentStoreOp::DONT_CARE)
+                .initial_layout(vk::ImageLayout::UNDEFINED)
+                .final_layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL),
+        ];
         let colors = [vk::AttachmentReference::default()
             .attachment(0)
             .layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)];
+        let depth_ref = vk::AttachmentReference::default()
+            .attachment(1)
+            .layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
         let subpasses = [vk::SubpassDescription::default()
             .pipeline_bind_point(vk::PipelineBindPoint::GRAPHICS)
-            .color_attachments(&colors)];
+            .color_attachments(&colors)
+            .depth_stencil_attachment(&depth_ref)];
+        let stages = vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT
+            | vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS;
+        let deps = [vk::SubpassDependency::default()
+            .src_subpass(vk::SUBPASS_EXTERNAL)
+            .dst_subpass(0)
+            .src_stage_mask(stages)
+            .dst_stage_mask(stages)
+            .dst_access_mask(
+                vk::AccessFlags::COLOR_ATTACHMENT_WRITE
+                    | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE,
+            )];
         let create = vk::RenderPassCreateInfo::default()
             .attachments(&attachments)
-            .subpasses(&subpasses);
-        // Массивы описаний сохраняются до возврата create_render_pass.
+            .subpasses(&subpasses)
+            .dependencies(&deps);
+        // Описание и ссылки на attachments живы до возврата Vulkan.
         self.pass = unsafe { self.device.create_render_pass(&create, None)? };
         Ok(())
     }
 
-    pub fn draw(&mut self, color: usize) -> Result<Frame> {
-        frame_result(self.submit(COLORS[color]))
+    pub fn aspect(&self) -> f32 {
+        self.extent.width as f32 / self.extent.height as f32
     }
 
-    fn submit(&mut self, color: [f32; 4]) -> Result<bool> {
-        // Один буфер команд. Fence гарантирует завершение предыдущего submit
-        // перед повторным использованием буфера и семафора получения.
+    pub fn draw(&mut self, vertices: &[Vertex], matrix: Mat4) -> Result<Frame> {
+        frame_result(self.submit(vertices, matrix))
+    }
+
+    fn submit(&mut self, vertices: &[Vertex], matrix: Mat4) -> Result<bool> {
+        // Один кадр в работе. Общая глубина, буфер вершин и команды
+        // повторно используются лишь после завершения предыдущего submit.
         unsafe {
             if !self.device.get_fence_status(self.fence)? {
                 return Err(vk::Result::NOT_READY);
@@ -375,12 +406,38 @@ impl Renderer {
                 self.swap
                     .acquire_next_image(self.chain, 0, self.acquired, vk::Fence::null())?;
             let image = &self.images[index as usize];
-            let stage = self.record(image, color)?;
+            self.graphics.upload(&self.device, vertices)?;
+            let begin = vk::CommandBufferBeginInfo::default()
+                .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+            self.device.begin_command_buffer(self.command, &begin)?;
+            let clears = [
+                vk::ClearValue {
+                    color: vk::ClearColorValue {
+                        float32: [0.40, 0.65, 0.82, 1.],
+                    },
+                },
+                vk::ClearValue {
+                    depth_stencil: vk::ClearDepthStencilValue {
+                        depth: 1.,
+                        stencil: 0,
+                    },
+                },
+            ];
+            let pass = vk::RenderPassBeginInfo::default()
+                .render_pass(self.pass)
+                .framebuffer(image.framebuffer)
+                .render_area(vk::Rect2D::default().extent(self.extent))
+                .clear_values(&clears);
+            self.device
+                .cmd_begin_render_pass(self.command, &pass, vk::SubpassContents::INLINE);
+            self.graphics
+                .record(&self.device, self.command, matrix, vertices.len() as u32);
+            self.device.cmd_end_render_pass(self.command);
+            self.device.end_command_buffer(self.command)?;
             let commands = [self.command];
             let waits = [self.acquired];
-            let stages = [stage];
-            // Повторное получение того же изображения гарантирует, что
-            // предыдущий present уже использовал его семафор.
+            let stages = [vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT];
+            // Семафор показа принадлежит изображению и повторно используется после acquire.
             let signals = [image.ready];
             let submit = vk::SubmitInfo::default()
                 .wait_semaphores(&waits)
@@ -399,85 +456,6 @@ impl Renderer {
             let present_suboptimal = self.swap.queue_present(self.queue, &present)?;
             Ok(suboptimal || present_suboptimal)
         }
-    }
-
-    fn record(&self, image: &Image, color: [f32; 4]) -> Result<vk::PipelineStageFlags> {
-        use vk::{AccessFlags as Access, ImageLayout as Layout, PipelineStageFlags as Stage};
-        let transfer = self.pass == vk::RenderPass::null();
-        let (layout, stage, access) = if transfer {
-            (
-                Layout::TRANSFER_DST_OPTIMAL,
-                Stage::TRANSFER,
-                Access::TRANSFER_WRITE,
-            )
-        } else {
-            (
-                Layout::COLOR_ATTACHMENT_OPTIMAL,
-                Stage::COLOR_ATTACHMENT_OUTPUT,
-                Access::COLOR_ATTACHMENT_WRITE,
-            )
-        };
-        let barrier = vk::ImageMemoryBarrier::default()
-            .image(image.handle)
-            .subresource_range(color_range())
-            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED);
-        let clear = vk::ClearColorValue { float32: color };
-        // Изображение получено из swapchain, его прежнее содержимое отбрасываем.
-        // Оба перехода входят в одну команду между acquire и present.
-        unsafe {
-            let begin = vk::CommandBufferBeginInfo::default()
-                .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
-            self.device.begin_command_buffer(self.command, &begin)?;
-            let start = barrier
-                .old_layout(Layout::UNDEFINED)
-                .new_layout(layout)
-                .dst_access_mask(access);
-            self.device.cmd_pipeline_barrier(
-                self.command,
-                stage,
-                stage,
-                vk::DependencyFlags::empty(),
-                &[],
-                &[],
-                &[start],
-            );
-            if transfer {
-                self.device.cmd_clear_color_image(
-                    self.command,
-                    image.handle,
-                    layout,
-                    &clear,
-                    &[color_range()],
-                );
-            } else {
-                let clears = [vk::ClearValue { color: clear }];
-                let area = vk::Rect2D::default().extent(self.extent);
-                let pass = vk::RenderPassBeginInfo::default()
-                    .render_pass(self.pass)
-                    .framebuffer(image.framebuffer)
-                    .render_area(area)
-                    .clear_values(&clears);
-                self.device
-                    .cmd_begin_render_pass(self.command, &pass, vk::SubpassContents::INLINE);
-                self.device.cmd_end_render_pass(self.command);
-            }
-            let end = barrier
-                .old_layout(layout)
-                .new_layout(Layout::PRESENT_SRC_KHR)
-                .src_access_mask(access);
-            self.device.cmd_pipeline_barrier(
-                self.command,
-                stage,
-                Stage::BOTTOM_OF_PIPE,
-                vk::DependencyFlags::empty(),
-                &[],
-                &[],
-                &[end],
-            );
-            self.device.end_command_buffer(self.command)?;
-        }
-        Ok(stage)
     }
 }
 
@@ -542,6 +520,7 @@ impl Drop for Renderer {
                 self.device.destroy_framebuffer(image.framebuffer, None);
                 self.device.destroy_image_view(image.view, None);
             }
+            self.graphics.destroy(&self.device);
             self.device.destroy_render_pass(self.pass, None);
             self.swap.destroy_swapchain(self.chain, None);
             self.device.destroy_device(None);

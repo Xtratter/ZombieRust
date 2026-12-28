@@ -86,13 +86,17 @@ pub struct Input {
 }
 
 impl Input {
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+
     pub fn held(&self, action: Action) -> bool {
         self.buttons.iter().any(|b| b.1 == action)
     }
 
     pub fn touch(&mut self, layout: Layout, event: Touch, id: i32, pos: Vec2) {
         match event {
-            Touch::Cancel => *self = Self::default(),
+            Touch::Cancel => self.clear(),
             Touch::Up => {
                 if self.stick.is_some_and(|s| s.0 == id) {
                     self.stick = None;

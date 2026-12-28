@@ -366,3 +366,95 @@ fn ten_laps() {
         assert_eq!(tick, *baseline.get_or_insert(tick));
     }
 }
+
+#[test]
+fn focus_reset_clears_all_owners_and_pending_actions() {
+    let l = Layout::new(vec2(2400., 1080.), Vec2::ZERO, Vec2::ZERO);
+    let mut input = Input::default();
+    let a = vec2(580., 620.);
+    let b = vec2(1700., 430.);
+    input.touch(l, Touch::Down, 11, a);
+    input.touch(l, Touch::Down, 7, b);
+    input.touch(l, Touch::Down, 25, l.center(Action::Jump));
+    input.touch(l, Touch::Move, 11, a - Vec2::Y * 100.);
+    input.touch(l, Touch::Move, 7, b + Vec2::X * 90.);
+    input.clear();
+    let cmd = input.command(l);
+    assert_eq!(cmd.stick, Vec2::ZERO);
+    assert_eq!(cmd.look, Vec2::ZERO);
+    assert!(!cmd.jump && !cmd.sprint && !cmd.crouch);
+    input.touch(l, Touch::Down, 12, a);
+    input.touch(l, Touch::Move, 11, a - Vec2::Y * 90.);
+    assert_eq!(input.command(l).stick, Vec2::ZERO);
+}
+
+#[test]
+fn camera_relative_motion_and_interpolation() {
+    let level = Level::new();
+    let mut p = Player::new(&level, 20. / 9.);
+    let before = p.pose;
+    let cmd = Command {
+        stick: Vec2::Y,
+        look: vec2(std::f32::consts::FRAC_PI_2, 0.),
+        ..Default::default()
+    };
+    p.step(&level, cmd);
+    let after = p.pose;
+    let half = before.interpolate(after, 0.5);
+    assert!(after.feet.x > 0. && (after.feet.z - before.feet.z).abs() < 0.0001);
+    assert!(half.feet.distance((before.feet + after.feet) * 0.5) < 0.0001);
+    assert!((half.yaw - std::f32::consts::FRAC_PI_4).abs() < 0.0001);
+    assert!(half.camera.is_finite());
+}
+
+#[test]
+fn jump_hits_overhead_and_lands() {
+    let mut l = Level::new();
+    let mut b = l.floor;
+    b.min.y = 2.;
+    b.max.y = 2.5;
+    l.solids.push(b);
+    let mut p = Player::new(&l, 2.);
+    let cmd = Command {
+        jump: true,
+        ..Default::default()
+    };
+    p.step(&l, cmd);
+    let mut max: f32 = 0.;
+    for t in 1..60 {
+        p.step(&l, Command::default());
+        max = max.max(p.pose.feet.y);
+        if p.pose.feet.y + p.pose.height > 2.0001 {
+            failure(t, cmd, &p, "head <= 2m");
+        }
+    }
+    assert!(max > 0.1 && p.grounded && p.pose.feet.y == 0.);
+}
+
+#[test]
+fn reset_restores_initial_pose() {
+    let level = Level::new();
+    let mut p = Player::new(&level, 2.);
+    let start = p.pose;
+    p.step(
+        &level,
+        Command {
+            stick: Vec2::Y,
+            look: vec2(0.7, 0.5),
+            jump: true,
+            ..Default::default()
+        },
+    );
+    p.step(
+        &level,
+        Command {
+            reset: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(p.pose.feet, start.feet);
+    assert_eq!(p.pose.camera, start.camera);
+    assert_eq!(p.velocity, glam::Vec3::ZERO);
+    assert_eq!(p.pose.yaw, start.yaw);
+    assert_eq!(p.pose.pitch, start.pitch);
+}
