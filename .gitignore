@@ -1,0 +1,10 @@
+/target/
+/build/
+*.apk
+*.so
+*.jks
+*.keystore
+*.p12
+*.pass
+*.key
+.env*

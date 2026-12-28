@@ -1,0 +1,12 @@
+[net]
+offline = true
+
+[target.aarch64-linux-android]
+linker = "clang"
+rustflags = [
+    "-L", "native=/system/lib64",
+    "-C", "link-arg=-fno-termux-rpath",
+    "-C", "link-arg=--target=aarch64-linux-android36",
+    "-C", "link-arg=-Wl,-z,max-page-size=16384",
+    "-C", "link-arg=-Wl,--dependency-file=build/link.d",
+]
