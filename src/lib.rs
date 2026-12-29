@@ -1,3 +1,4 @@
+mod benchmark;
 mod dialog;
 mod input;
 mod level;
@@ -9,6 +10,7 @@ mod replay;
 mod scene;
 mod sim;
 mod state;
+mod sun;
 mod vulkan;
 
 use android_activity::{
@@ -36,6 +38,8 @@ struct Game {
     input: Input,
     info_press: Option<(i32, Instant, bool, f32)>,
     monitor: Monitor,
+    benchmark: Option<benchmark::Benchmark>,
+    bench_result: String,
     open_menu: bool,
     layout: Layout,
     renderer: Option<Renderer>,
@@ -82,6 +86,8 @@ impl Game {
             input: Input::default(),
             info_press: None,
             monitor: Monitor::new(None),
+            benchmark: None,
+            bench_result: String::new(),
             open_menu: false,
             layout: Layout::new(vec2(2400., 1080.), Vec2::ZERO, Vec2::ZERO),
             renderer: None,
@@ -103,6 +109,7 @@ impl Game {
     }
 
     fn change(&mut self, event: Event) {
+        self.cancel_benchmark();
         let was_active = self.state.active();
         self.state.update(event);
         if self.renderer.take().is_some() {
@@ -144,11 +151,31 @@ impl Game {
     }
 
     fn touch(&mut self, action: Touch, id: i32, pos: Vec2, now: Instant) {
+        if self.benchmark.is_some() {
+            if matches!(action, Touch::Down)
+                && pos.distance(self.layout.center(input::Action::Info))
+                    <= self.layout.radius(input::Action::Info)
+            {
+                self.cancel_benchmark();
+                self.enter_menu();
+            }
+            return;
+        }
         if self.monitor.menu {
             match self.monitor.touch(self.layout, action, id, pos) {
                 Some(Choice::View) => self.toggle_view(),
                 Some(Choice::Brake) if self.player.at_rest() => self.toggle_brake(),
                 Some(Choice::Diagnostics) => self.input.info = true,
+                Some(Choice::Benchmark) if self.scene.mode == scene::Mode::K3 => {
+                    self.benchmark =
+                        Some(benchmark::Benchmark::new(&self.level, self.player.aspect));
+                    self.bench_result.clear();
+                    self.monitor.close();
+                    self.sample = Sample::default();
+                }
+                Some(Choice::Shadows | Choice::Azimuth | Choice::Elevation) => {
+                    self.sample = Sample::default();
+                }
                 Some(Choice::Close) => {
                     self.monitor.close();
                     self.sample.restart();
@@ -188,6 +215,14 @@ impl Game {
     fn toggle_view(&mut self) {
         std::mem::swap(&mut self.scene, &mut self.other_scene);
         self.sample = Sample::default();
+    }
+
+    fn cancel_benchmark(&mut self) {
+        if self.benchmark.take().is_some() {
+            self.bench_result = "Shadow test interrupted".to_owned();
+            self.last_tick = None;
+            self.sample.restart();
+        }
     }
 
     fn toggle_brake(&mut self) {
@@ -285,10 +320,15 @@ impl Game {
             })
             .unwrap_or_else(|| "-".into());
         let text = format!(
-            "ZombieRust 006 / {:?} / Brake {:?}\nMonitor {}\nLast stop: {}\n{:?} {}\nProcess {} / instance {} (#{})\nFirst Resume {} / pairs {}\nWindows {} / recreated {}\nPresent {} / first after {}\nUnique suboptimal {}\n{}\n{}\n{}\nTicks {} / stick {}\nPosition {:.2} {:.2} {:.2}\n{}\n{}",
+            "ZombieRust 007 / {:?} / Brake {:?}\nMonitor {}\nShadows {}\nSun {} / {} deg\nLast stop: {}\n{:?} {}\nProcess {} / instance {} (#{})\nFirst Resume {} / pairs {}\nWindows {} / recreated {}\nPresent {} / first after {}\nUnique suboptimal {}\n{}\n{}\n{}\nTicks {} / stick {}\nPosition {:.2} {:.2} {:.2}\n{}\n{}",
             self.scene.mode,
             self.player.profile,
             self.monitor.status(),
+            self.renderer
+                .as_ref()
+                .map_or("pending", Renderer::shadow_status),
+            self.monitor.sun.azimuth(),
+            self.monitor.sun.elevation(),
             stop,
             self.scene.mode,
             self.sample.summary(),
@@ -313,6 +353,11 @@ impl Game {
             self.info,
             self.error
         );
+        let text = if self.bench_result.is_empty() {
+            text
+        } else {
+            format!("{}\n\n{text}", self.bench_result)
+        };
         if let Some(path) = app.internal_data_path() {
             let _ = std::fs::write(path.join("vulkan.txt"), &text);
         }
@@ -352,9 +397,12 @@ impl Game {
             self.player.camera(&self.level);
             self.renderer = Some(renderer);
         }
-        let pose = self
-            .previous
-            .interpolate(self.player.pose, self.clock.alpha());
+        let pose = if let Some(test) = &self.benchmark {
+            test.pose(Instant::now())
+        } else {
+            self.previous
+                .interpolate(self.player.pose, self.clock.alpha())
+        };
         let mode = self.scene.mode;
         let static_count = self.scene.static_count();
         self.scene
@@ -367,6 +415,11 @@ impl Game {
         );
         let vertices = self.scene.add_overlay(overlay);
         let renderer = self.renderer.as_mut().unwrap();
+        let shadows = self
+            .benchmark
+            .as_ref()
+            .map_or(self.monitor.shadows(), |test| test.mode());
+        renderer.lighting(shadows, self.monitor.sun);
         renderer.track_frames(self.monitor.track_frames());
         renderer.draw(
             vertices,
@@ -386,7 +439,7 @@ impl Game {
             self.enter_menu();
         }
         self.monitor.set_active(self.focused && !self.monitor.menu);
-        if !self.monitor.menu {
+        if !self.monitor.menu && self.benchmark.is_none() {
             self.advance(Instant::now());
         }
         let result = self.draw(app);
@@ -406,7 +459,20 @@ impl Game {
                 self.state.presented(self.frames);
                 if self.focused && !self.monitor.menu {
                     let now = Instant::now();
-                    self.sample.record(now, self.counts);
+                    if let Some(test) = &mut self.benchmark {
+                        let status = self
+                            .renderer
+                            .as_ref()
+                            .map_or("pending", Renderer::shadow_status);
+                        if let Some(report) = test.record(now, self.counts, status) {
+                            self.bench_result = report;
+                            self.benchmark = None;
+                            self.enter_menu();
+                            self.input.info = true;
+                        }
+                    } else {
+                        self.sample.record(now, self.counts);
+                    }
                     if let Some(period) = self.monitor.present(now) {
                         let rate = self.renderer.as_mut().and_then(|r| r.display_rate(period));
                         self.monitor.display_rate(rate);
@@ -425,6 +491,7 @@ impl Game {
             Err(ash::vk::Result::ERROR_OUT_OF_DATE_KHR) => self.change(Event::OutOfDate),
             Err(ash::vk::Result::NOT_READY) => self.change(Event::Resize(false)),
             Err(error) => {
+                self.cancel_benchmark();
                 self.error = format!("Vulkan: {error} ({})", error.as_raw());
                 self.renderer = None;
                 self.failed = true;
@@ -472,6 +539,7 @@ fn android_main(app: AndroidApp) {
                 | MainEvent::ContentRectChanged { .. } => game.window(&app, false),
                 MainEvent::RedrawNeeded { .. } if !game.state.active() => game.window(&app, false),
                 MainEvent::LostFocus => {
+                    game.cancel_benchmark();
                     game.focused = false;
                     game.monitor.set_active(false);
                     game.sample.interrupt(game.counts);
@@ -770,4 +838,41 @@ fn focus_return_keeps_visual_mode_and_braking() {
         assert_eq!(game.scene.mode, mode);
         assert_eq!(game.player.profile, Profile::B);
     }
+}
+
+#[test]
+fn shadow_menu_resets_sample_and_benchmark_preserves_player() {
+    use crate::sun::Shadows;
+    let mut game = Game::with_ids(1, 1, 1);
+    game.change(Event::Window(true));
+    game.change(Event::Resume);
+    let now = Instant::now();
+    game.sample.record(now, Counts::default());
+    game.enter_menu();
+    assert!(game.sample.summary().contains("Incomplete"));
+    let tap = |g: &mut Game, choice| {
+        let pos = monitor::menu_center(g.layout, choice);
+        g.touch(Touch::Down, 1, pos, now);
+        g.touch(Touch::Up, 1, pos, now + Duration::from_millis(70));
+    };
+    let original = game.player.pose;
+    assert_eq!(game.monitor.shadows(), Shadows::Quality);
+    tap(&mut game, Choice::Shadows);
+    assert_eq!(game.monitor.shadows(), Shadows::Off);
+    assert_eq!(game.sample.summary(), "Present sample: pending");
+    tap(&mut game, Choice::Azimuth);
+    tap(&mut game, Choice::Elevation);
+    assert!(game.monitor.sun.low && game.monitor.sun.quarter == 1);
+    assert_eq!(game.player.pose.camera, original.camera);
+    tap(&mut game, Choice::Benchmark);
+    assert!(game.benchmark.is_some() && !game.monitor.menu);
+    game.change(Event::Pause);
+    assert!(game.benchmark.is_none());
+    game.change(Event::Resume);
+    assert_eq!(game.player.pose.feet, original.feet);
+    assert_eq!(game.monitor.shadows(), Shadows::Off);
+    game.enter_menu();
+    tap(&mut game, Choice::View);
+    tap(&mut game, Choice::Benchmark);
+    assert!(game.benchmark.is_none() && game.monitor.menu);
 }

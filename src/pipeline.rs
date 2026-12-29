@@ -1,7 +1,11 @@
 use crate::scene::{Mode, Vertex};
+use crate::sun::{DEPTH, Shadows, Sun, WIDTH};
 use ash::{Device, vk};
 use glam::Mat4;
 use std::{io::Cursor, mem::size_of};
+#[cfg(test)]
+mod probe;
+mod shadow;
 
 type Result<T> = std::result::Result<T, vk::Result>;
 pub const CAPACITY: usize = 16384;
@@ -12,6 +16,8 @@ struct View {
     rotation: [f32; 2],
     padding: [f32; 2],
     camera: [f32; 4],
+    sun: [f32; 4],
+    map: [f32; 4],
 }
 const BUFFER_SIZE: u64 = (CAPACITY * size_of::<Vertex>()) as u64;
 
@@ -25,7 +31,15 @@ pub struct Graphics {
     pipeline: vk::Pipeline,
     layout: vk::PipelineLayout,
     uploaded: Option<Mode>,
+    shadow: Option<shadow::Map>,
+    requested: Shadows,
+    sun: Sun,
+    status: String,
 }
+
+const STAGES: vk::ShaderStageFlags = vk::ShaderStageFlags::from_raw(
+    vk::ShaderStageFlags::VERTEX.as_raw() | vk::ShaderStageFlags::FRAGMENT.as_raw(),
+);
 
 fn allocate(
     device: &Device,
@@ -106,15 +120,62 @@ impl Graphics {
             )?;
             device.bind_buffer_memory(self.buffer, self.memory, 0)?;
             let push = [vk::PushConstantRange::default()
-                .stage_flags(vk::ShaderStageFlags::VERTEX)
+                .stage_flags(STAGES)
                 .size(size_of::<View>() as u32)];
             self.layout = device.create_pipeline_layout(
                 &vk::PipelineLayoutCreateInfo::default().push_constant_ranges(&push),
                 None,
             )?;
-            self.pipeline = create_pipeline(device, pass, self.layout, size)?;
+            self.pipeline = create_pipeline(device, pass, self.layout, size, Kind::Plain)?;
+            self.requested = Shadows::Off;
+            self.status = "OFF / 1 pass".to_owned();
         }
         Ok(())
+    }
+
+    pub fn configure(
+        &mut self,
+        device: &Device,
+        instance: &ash::Instance,
+        gpu: vk::PhysicalDevice,
+        pass: vk::RenderPass,
+        extent: vk::Extent2D,
+        mode: Shadows,
+        sun: Sun,
+    ) {
+        self.sun = sun;
+        if self.requested == mode {
+            return;
+        }
+        self.requested = mode;
+        if let Some(map) = self.shadow.take() {
+            map.destroy(device);
+        }
+        self.status = "OFF / 1 pass".to_owned();
+        if mode == Shadows::Off {
+            return;
+        }
+        let mut map = shadow::Map::default();
+        match map.setup(device, instance, gpu, pass, extent, mode) {
+            Ok(()) => {
+                self.status = format!(
+                    "{mode:?} {}x{} D{} {} B / 2 passes",
+                    mode.size(),
+                    mode.size(),
+                    map.bits,
+                    map.bytes
+                );
+                self.shadow = Some(map);
+            }
+            Err(error) => {
+                map.destroy(device);
+                self.status = format!("OFF / 1 pass / {error}");
+            }
+        }
+    }
+
+    pub fn status(&self) -> &str {
+        &self.status
     }
 
     pub fn upload(
@@ -157,27 +218,53 @@ impl Graphics {
         rotation: [f32; 2],
         camera: [f32; 4],
         count: u32,
+        pass: &vk::RenderPassBeginInfo<'_>,
     ) {
         let data = View {
             matrix: matrix.to_cols_array(),
             rotation,
             padding: [0.; 2],
             camera,
+            sun: self.sun.direction().extend(1. / DEPTH).to_array(),
+            map: [0., 0., 0., 1. / WIDTH],
         };
         // View содержит только плотно упакованные f32. Вершины уже загружены.
         unsafe {
-            device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, self.pipeline);
+            let mut data = data;
+            let mut layout = self.layout;
+            let mut pipeline = self.pipeline;
             device.cmd_bind_vertex_buffers(cmd, 0, &[self.buffer], &[0]);
+            if let Some(map) = &self.shadow {
+                let size = self.requested.size() as f32;
+                data.map = [1. / size, WIDTH / size, 0., 1. / WIDTH];
+                map.record(device, cmd, &data, count);
+                layout = map.layout;
+                pipeline = map.pipeline;
+                device.cmd_bind_descriptor_sets(
+                    cmd,
+                    vk::PipelineBindPoint::GRAPHICS,
+                    layout,
+                    0,
+                    &[map.set],
+                    &[],
+                );
+            }
+            device.cmd_begin_render_pass(cmd, pass, vk::SubpassContents::INLINE);
+            device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, pipeline);
             let bytes =
                 std::slice::from_raw_parts(std::ptr::from_ref(&data).cast(), size_of::<View>());
-            device.cmd_push_constants(cmd, self.layout, vk::ShaderStageFlags::VERTEX, 0, bytes);
+            device.cmd_push_constants(cmd, layout, STAGES, 0, bytes);
             device.cmd_draw(cmd, count, 1, 0, 0);
+            device.cmd_end_render_pass(cmd);
         }
     }
 
     pub fn destroy(&self, device: &Device) {
         // Вызывается после device_wait_idle и уничтожения framebuffer.
         unsafe {
+            if let Some(map) = &self.shadow {
+                map.destroy(device);
+            }
             device.destroy_pipeline(self.pipeline, None);
             device.destroy_pipeline_layout(self.layout, None);
             device.destroy_buffer(self.buffer, None);
@@ -196,20 +283,39 @@ fn shader(device: &Device, binary: &[u8]) -> Result<vk::ShaderModule> {
     unsafe { device.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&code), None) }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Plain,
+    Shadowed,
+    Depth,
+}
+
 fn create_pipeline(
     device: &Device,
     pass: vk::RenderPass,
     layout: vk::PipelineLayout,
     extent: vk::Extent2D,
+    kind: Kind,
 ) -> Result<vk::Pipeline> {
     let vertex = shader(
         device,
-        include_bytes!(concat!(env!("OUT_DIR"), "/course.vert.spv")),
+        match kind {
+            Kind::Depth => include_bytes!(concat!(env!("OUT_DIR"), "/sun.vert.spv")),
+            Kind::Plain => include_bytes!(concat!(env!("OUT_DIR"), "/course.vert.spv")),
+            Kind::Shadowed => include_bytes!(concat!(env!("OUT_DIR"), "/shadowed.vert.spv")),
+        },
     )?;
-    let fragment = shader(
-        device,
-        include_bytes!(concat!(env!("OUT_DIR"), "/course.frag.spv")),
-    );
+    let fragment = match kind {
+        Kind::Plain => shader(
+            device,
+            include_bytes!(concat!(env!("OUT_DIR"), "/course.frag.spv")),
+        ),
+        Kind::Shadowed => shader(
+            device,
+            include_bytes!(concat!(env!("OUT_DIR"), "/shadowed.frag.spv")),
+        ),
+        Kind::Depth => Ok(vk::ShaderModule::null()),
+    };
     // Оба модуля нужны только при создании pipeline.
     unsafe {
         let fragment = match fragment {
@@ -276,16 +382,20 @@ fn create_pipeline(
             .color_write_mask(vk::ColorComponentFlags::RGBA)];
         let blend = vk::PipelineColorBlendStateCreateInfo::default().attachments(&writes);
         let create = vk::GraphicsPipelineCreateInfo::default()
-            .stages(&stages)
+            .stages(&stages[..if kind == Kind::Depth { 1 } else { 2 }])
             .vertex_input_state(&input)
             .input_assembly_state(&assembly)
             .viewport_state(&viewport)
             .rasterization_state(&raster)
             .multisample_state(&multisample)
             .depth_stencil_state(&depth)
-            .color_blend_state(&blend)
             .layout(layout)
             .render_pass(pass);
+        let create = if kind == Kind::Depth {
+            create
+        } else {
+            create.color_blend_state(&blend)
+        };
         let result = device.create_graphics_pipelines(vk::PipelineCache::null(), &[create], None);
         device.destroy_shader_module(vertex, None);
         device.destroy_shader_module(fragment, None);
@@ -304,12 +414,17 @@ fn create_pipeline(
 #[test]
 fn shader_headers_and_vertex_layout() {
     assert_eq!(size_of::<Vertex>(), 40);
-    assert_eq!(size_of::<View>(), 96);
+    assert_eq!(size_of::<View>(), 128);
+    assert_eq!(std::mem::offset_of!(View, sun), 96);
+    assert_eq!(std::mem::offset_of!(View, map), 112);
     assert_eq!(std::mem::offset_of!(View, camera), 80);
     assert_eq!(std::mem::offset_of!(View, rotation), 64);
     for binary in [
         include_bytes!(concat!(env!("OUT_DIR"), "/course.vert.spv")).as_slice(),
         include_bytes!(concat!(env!("OUT_DIR"), "/course.frag.spv")).as_slice(),
+        include_bytes!(concat!(env!("OUT_DIR"), "/shadowed.vert.spv")).as_slice(),
+        include_bytes!(concat!(env!("OUT_DIR"), "/shadowed.frag.spv")).as_slice(),
+        include_bytes!(concat!(env!("OUT_DIR"), "/sun.vert.spv")).as_slice(),
     ] {
         let words = ash::util::read_spv(&mut Cursor::new(binary)).unwrap();
         assert_eq!(words[0], 0x07230203);

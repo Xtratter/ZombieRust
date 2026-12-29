@@ -1,5 +1,6 @@
 use crate::metrics::Counts;
 use crate::state::Event;
+use crate::sun::{Shadows, Sun};
 use crate::{
     pipeline::Graphics,
     scene::{Mode, Vertex},
@@ -233,6 +234,8 @@ pub struct Renderer {
     images: Vec<Image>,
     pass: vk::RenderPass,
     graphics: Graphics,
+    shadows: Shadows,
+    sun: Sun,
     pool: vk::CommandPool,
     command: vk::CommandBuffer,
     acquired: vk::Semaphore,
@@ -298,6 +301,8 @@ impl Renderer {
                 images: Vec::new(),
                 pass: vk::RenderPass::null(),
                 graphics: Graphics::default(),
+                shadows: Shadows::default(),
+                sun: Sun::default(),
                 pool: vk::CommandPool::null(),
                 command: vk::CommandBuffer::null(),
                 acquired: vk::Semaphore::null(),
@@ -466,52 +471,72 @@ impl Renderer {
     }
 
     fn create_pass(&mut self, color: vk::Format, depth: vk::Format) -> Result<()> {
-        let attachments = [
-            vk::AttachmentDescription::default()
-                .format(color)
-                .samples(vk::SampleCountFlags::TYPE_1)
-                .load_op(vk::AttachmentLoadOp::CLEAR)
-                .store_op(vk::AttachmentStoreOp::STORE)
-                .initial_layout(vk::ImageLayout::UNDEFINED)
-                .final_layout(vk::ImageLayout::PRESENT_SRC_KHR),
-            vk::AttachmentDescription::default()
-                .format(depth)
-                .samples(vk::SampleCountFlags::TYPE_1)
-                .load_op(vk::AttachmentLoadOp::CLEAR)
-                .store_op(vk::AttachmentStoreOp::DONT_CARE)
-                .initial_layout(vk::ImageLayout::UNDEFINED)
-                .final_layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL),
-        ];
-        let colors = [vk::AttachmentReference::default()
-            .attachment(0)
-            .layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)];
-        let depth_ref = vk::AttachmentReference::default()
-            .attachment(1)
-            .layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
-        let subpasses = [vk::SubpassDescription::default()
-            .pipeline_bind_point(vk::PipelineBindPoint::GRAPHICS)
-            .color_attachments(&colors)
-            .depth_stencil_attachment(&depth_ref)];
-        let stages = vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT
-            | vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS;
-        let deps = [vk::SubpassDependency::default()
-            .src_subpass(vk::SUBPASS_EXTERNAL)
-            .dst_subpass(0)
-            .src_stage_mask(stages)
-            .dst_stage_mask(stages)
-            .dst_access_mask(
-                vk::AccessFlags::COLOR_ATTACHMENT_WRITE
-                    | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE,
-            )];
-        let create = vk::RenderPassCreateInfo::default()
-            .attachments(&attachments)
-            .subpasses(&subpasses)
-            .dependencies(&deps);
-        // Описание и ссылки на attachments живы до возврата Vulkan.
-        self.pass = unsafe { self.device.create_render_pass(&create, None)? };
+        self.pass = main_pass(&self.device, color, depth, vk::ImageLayout::PRESENT_SRC_KHR)?;
         Ok(())
     }
 
+    pub fn lighting(&mut self, shadows: Shadows, sun: Sun) {
+        self.shadows = shadows;
+        self.sun = sun;
+    }
+
+    pub fn shadow_status(&self) -> &str {
+        self.graphics.status()
+    }
+}
+
+pub(crate) fn main_pass(
+    device: &Device,
+    color: vk::Format,
+    depth: vk::Format,
+    target: vk::ImageLayout,
+) -> Result<vk::RenderPass> {
+    let attachments = [
+        vk::AttachmentDescription::default()
+            .format(color)
+            .samples(vk::SampleCountFlags::TYPE_1)
+            .load_op(vk::AttachmentLoadOp::CLEAR)
+            .store_op(vk::AttachmentStoreOp::STORE)
+            .initial_layout(vk::ImageLayout::UNDEFINED)
+            .final_layout(target),
+        vk::AttachmentDescription::default()
+            .format(depth)
+            .samples(vk::SampleCountFlags::TYPE_1)
+            .load_op(vk::AttachmentLoadOp::CLEAR)
+            .store_op(vk::AttachmentStoreOp::DONT_CARE)
+            .initial_layout(vk::ImageLayout::UNDEFINED)
+            .final_layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL),
+    ];
+    let colors = [vk::AttachmentReference::default()
+        .attachment(0)
+        .layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)];
+    let depth_ref = vk::AttachmentReference::default()
+        .attachment(1)
+        .layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+    let subpasses = [vk::SubpassDescription::default()
+        .pipeline_bind_point(vk::PipelineBindPoint::GRAPHICS)
+        .color_attachments(&colors)
+        .depth_stencil_attachment(&depth_ref)];
+    let stages = vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT
+        | vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS;
+    let deps = [vk::SubpassDependency::default()
+        .src_subpass(vk::SUBPASS_EXTERNAL)
+        .dst_subpass(0)
+        .src_stage_mask(stages)
+        .dst_stage_mask(stages)
+        .dst_access_mask(
+            vk::AccessFlags::COLOR_ATTACHMENT_WRITE
+                | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE,
+        )];
+    let create = vk::RenderPassCreateInfo::default()
+        .attachments(&attachments)
+        .subpasses(&subpasses)
+        .dependencies(&deps);
+    // Описание и ссылки на attachments живы до возврата Vulkan.
+    unsafe { device.create_render_pass(&create, None) }
+}
+
+impl Renderer {
     pub fn track_frames(&mut self, enabled: bool) {
         self.tracking = enabled && self.timing.is_some();
         if !self.tracking {
@@ -584,6 +609,20 @@ impl Renderer {
             if !self.device.get_fence_status(self.fence)? {
                 return Err(vk::Result::NOT_READY);
             }
+            let shadows = if mode == Mode::K3 {
+                self.shadows
+            } else {
+                Shadows::Off
+            };
+            self.graphics.configure(
+                &self.device,
+                &self.surface.instance,
+                self.gpu,
+                self.pass,
+                self.extent,
+                shadows,
+                self.sun,
+            );
             let acquired =
                 self.swap
                     .acquire_next_image(self.chain, 0, self.acquired, vk::Fence::null());
@@ -613,8 +652,6 @@ impl Renderer {
                 .framebuffer(image.framebuffer)
                 .render_area(vk::Rect2D::default().extent(self.extent))
                 .clear_values(&clears);
-            self.device
-                .cmd_begin_render_pass(self.command, &pass, vk::SubpassContents::INLINE);
             self.graphics.record(
                 &self.device,
                 self.command,
@@ -622,8 +659,8 @@ impl Renderer {
                 self.rotation,
                 camera,
                 vertices.len() as u32,
+                &pass,
             );
-            self.device.cmd_end_render_pass(self.command);
             self.device.end_command_buffer(self.command)?;
             let commands = [self.command];
             let waits = [self.acquired];

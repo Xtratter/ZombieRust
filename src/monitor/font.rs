@@ -158,6 +158,7 @@ fn char_bits(ch: char) -> [f32; 2] {
         return bits(ch as u8);
     }
     let shape = match ch {
+        '°' => rows(127),
         'А' => rows(b'A'),
         'В' => rows(b'B'),
         'Е' => rows(b'E'),

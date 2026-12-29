@@ -1,3 +1,4 @@
+use crate::sun::Shadows;
 use std::{fs, io, path::Path};
 
 pub const ROWS: usize = 14;
@@ -13,6 +14,7 @@ pub struct Settings {
     pub opacity: usize,
     pub position: usize,
     pub rate: usize,
+    pub shadows: Shadows,
 }
 
 impl Default for Settings {
@@ -24,6 +26,7 @@ impl Default for Settings {
             opacity: 2,
             position: 0,
             rate: 0,
+            shadows: Shadows::default(),
         }
     }
 }
@@ -54,9 +57,7 @@ impl Settings {
 
     fn parse(raw: &str) -> Option<Self> {
         let mut fields = raw.split_whitespace();
-        if fields.next()? != "v1" {
-            return None;
-        }
+        let version = fields.next()?;
         let enabled = match fields.next()? {
             "1" => true,
             "0" => false,
@@ -67,6 +68,16 @@ impl Settings {
         let opacity = fields.next()?.parse().ok()?;
         let position = fields.next()?.parse().ok()?;
         let rate = fields.next()?.parse().ok()?;
+        let shadows = match version {
+            "v1" => Shadows::default(),
+            "v2" => match fields.next()? {
+                "0" => Shadows::Off,
+                "1" => Shadows::Eco,
+                "2" => Shadows::Quality,
+                _ => return None,
+            },
+            _ => return None,
+        };
         if mask > 0x1ff
             || [size, opacity, position, rate].iter().any(|&v| v > 2)
             || fields.next().is_some()
@@ -80,6 +91,7 @@ impl Settings {
             opacity,
             position,
             rate,
+            shadows,
         })
     }
 
@@ -88,8 +100,14 @@ impl Settings {
         fs::write(
             &temp,
             format!(
-                "v1 {} {} {} {} {} {}\n",
-                self.enabled as u8, self.mask, self.size, self.opacity, self.position, self.rate
+                "v2 {} {} {} {} {} {} {}\n",
+                self.enabled as u8,
+                self.mask,
+                self.size,
+                self.opacity,
+                self.position,
+                self.rate,
+                self.shadows as u32
             ),
         )?;
         fs::rename(temp, path)
@@ -128,4 +146,18 @@ fn every_metric_switch_is_independent() {
         s.change(row);
         assert_eq!(s, Settings::default());
     }
+}
+
+#[test]
+fn shadow_settings_upgrade_and_round_trip() {
+    let path = std::env::temp_dir().join(format!("zr-shadow-{}.test", std::process::id()));
+    let mut previous = Settings::parse("v1 0 123 0 1 2 0").unwrap();
+    assert_eq!(previous.shadows, Shadows::Quality);
+    for mode in [Shadows::Off, Shadows::Eco, Shadows::Quality] {
+        previous.shadows = mode;
+        previous.save(&path).unwrap();
+        assert_eq!(Settings::load(&path), previous);
+    }
+    fs::remove_file(path).unwrap();
+    assert!(Settings::parse("v2 1 511 0 0 0 0 3").is_none());
 }

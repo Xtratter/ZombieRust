@@ -2,6 +2,7 @@ use super::{
     font::Font,
     settings::{OPACITIES, RATES, ROWS, Settings},
 };
+use crate::sun::{Shadows, Sun};
 use crate::{input::Layout, scene::Mode, sim::Profile};
 use glam::{Vec2, vec2, vec3};
 
@@ -10,11 +11,15 @@ pub enum Choice {
     Setting(usize),
     View,
     Brake,
+    Shadows,
+    Azimuth,
+    Elevation,
+    Benchmark,
     Diagnostics,
     Close,
 }
 
-const KEYS: [Choice; 18] = [
+const KEYS: [Choice; 22] = [
     Choice::Setting(0),
     Choice::Setting(1),
     Choice::Setting(2),
@@ -31,6 +36,10 @@ const KEYS: [Choice; 18] = [
     Choice::Setting(13),
     Choice::View,
     Choice::Brake,
+    Choice::Shadows,
+    Choice::Azimuth,
+    Choice::Elevation,
+    Choice::Benchmark,
     Choice::Diagnostics,
     Choice::Close,
 ];
@@ -38,11 +47,11 @@ const KEYS: [Choice; 18] = [
 fn bounds(layout: Layout, index: usize) -> (Vec2, Vec2) {
     let area = layout.safe_max - layout.safe_min;
     let width = (area.x * 0.42).min(layout.unit * 0.76);
-    let height = area.y * 0.094;
+    let height = area.y * 0.077;
     let left = layout.safe_min.x + area.x * 0.5 - width - layout.unit * 0.01;
     let min = vec2(
-        left + (index / 9) as f32 * (width + layout.unit * 0.02),
-        layout.safe_min.y + area.y * 0.04 + (index % 9) as f32 * area.y * 0.103,
+        left + (index / 11) as f32 * (width + layout.unit * 0.02),
+        layout.safe_min.y + area.y * 0.04 + (index % 11) as f32 * area.y * 0.084,
     );
     (min, min + vec2(width, height))
 }
@@ -62,6 +71,7 @@ pub fn render(
     profile: Profile,
     resting: bool,
     save_error: bool,
+    sun: Sun,
 ) {
     let labels = [
         "МОНИТОР",
@@ -94,6 +104,17 @@ pub fn render(
             Choice::Setting(13) => format!("{} МС", RATES[s.rate]),
             Choice::Setting(_) => if on { "ВКЛ" } else { "ВЫКЛ" }.to_owned(),
             Choice::View => format!("ВИД  {mode:?}"),
+            Choice::Shadows => format!(
+                "ТЕНИ  {}",
+                match s.shadows {
+                    Shadows::Off => "ВЫКЛ",
+                    Shadows::Eco => "ЭКОНОМ",
+                    Shadows::Quality => "КАЧЕСТВО",
+                }
+            ),
+            Choice::Azimuth => format!("АЗИМУТ  {}°", sun.azimuth()),
+            Choice::Elevation => format!("ВЫСОТА  {}°", sun.elevation()),
+            Choice::Benchmark => "ТЕСТ ТЕНЕЙ".to_owned(),
             Choice::Brake => format!(
                 "ТОРМОЖЕНИЕ  {}",
                 if profile == Profile::A { "А" } else { "Б" }
@@ -114,6 +135,7 @@ pub fn render(
         let color = match key {
             Choice::Close => vec3(0.12, 0.43, 0.40),
             Choice::Diagnostics => vec3(0.16, 0.35, 0.55),
+            Choice::Benchmark if mode == Mode::K2 => vec3(0.18, 0.20, 0.22),
             Choice::Brake if !resting => vec3(0.18, 0.20, 0.22),
             Choice::Setting(_) if !on => vec3(0.22, 0.25, 0.29),
             _ => vec3(0.09, 0.25, 0.31),
@@ -134,6 +156,7 @@ fn menu_buttons_are_separate_and_reachable() {
         Profile::B,
         true,
         false,
+        Sun::default(),
     );
     for (i, key) in KEYS.into_iter().enumerate() {
         let (a, b) = bounds(layout, i);

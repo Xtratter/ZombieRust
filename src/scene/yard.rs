@@ -1,8 +1,5 @@
-use super::{DARK, Level, Material, PALE, Pose, STRIPE, Scene, Solid, Vec2, Vec3, vec2, vec3};
-use glam::Vec3Swizzles;
+use super::{DARK, Level, Material, PALE, STRIPE, Scene, Solid, Vec2, Vec3, vec2, vec3};
 
-// Направление к солнцу. Для проекций в метрах Y равен единице.
-const SUN: Vec3 = vec3(0.65, 1., -0.43);
 const STEEL: Vec3 = vec3(0.32, 0.40, 0.46);
 const RUST: Vec3 = vec3(0.72, 0.33, 0.15);
 const SEED: u32 = 0x0052_0a11;
@@ -14,37 +11,6 @@ fn box_at(center: Vec3, size: Vec3, color: Vec3) -> Solid {
         color,
         rise: 0.,
     }
-}
-
-fn shade_outline(b: Solid) -> Vec<Vec2> {
-    let a = b.min.xz();
-    let t = b.max.xz();
-    let mut points = Vec::with_capacity(8);
-    for p in [a, vec2(a.x, t.y), t, vec2(t.x, a.y)] {
-        for h in [b.min.y, b.top(p.y)] {
-            points.push(p - SUN.xz() * h);
-        }
-    }
-    // Выпуклая оболочка проекции восьми углов, включая наклонные грани.
-    points.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
-    let mut outline = Vec::with_capacity(8);
-    for reverse in [false, true] {
-        let start = outline.len();
-        for i in 0..points.len() {
-            let p = points[if reverse { points.len() - 1 - i } else { i }];
-            while outline.len() >= start + 2 {
-                let n = outline.len();
-                let a: Vec2 = outline[n - 1] - outline[n - 2];
-                if a.perp_dot(p - outline[n - 1]) > 0.00001 {
-                    break;
-                }
-                outline.pop();
-            }
-            outline.push(p);
-        }
-        outline.pop();
-    }
-    outline
 }
 
 impl Scene {
@@ -75,20 +41,6 @@ impl Scene {
                 );
             }
         }
-        self.material = Material::Shade;
-        for b in &level.solids {
-            let points = shade_outline(*b);
-            for i in 1..points.len() - 1 {
-                for p in [points[0], points[i], points[i + 1]] {
-                    self.vertices.push(super::Vertex {
-                        position: [p.x, 0.002, p.y],
-                        normal: Vec3::Y.to_array(),
-                        color: [0.53, 0.54, 0.52],
-                        material: Material::Shade as u32,
-                    });
-                }
-            }
-        }
         for (index, b) in level.pads.iter().enumerate() {
             self.material = if index == 0 {
                 Material::Dry
@@ -101,7 +53,9 @@ impl Scene {
         for (i, b) in level.solids.iter().enumerate() {
             self.block(*b);
             if i >= 4 {
+                self.material = Material::Trim;
                 self.trim(*b);
+                self.material = Material::Steel;
             }
         }
         self.perimeter(level);
@@ -321,194 +275,101 @@ impl Scene {
         }
     }
 }
-
-// Единственный получатель тени: самая высокая поверхность под центром героя.
-// Боковые ограничения обрезают проекцию по краю и перед стенами.
-fn contact_patch(level: &Level, pose: Pose) -> Option<([Vec3; 4], Vec2, Vec2, f32, Vec3)> {
-    let point = pose.feet.xz();
-    let mut surface = level.floor;
-    for b in level.pads.iter().chain(&level.solids) {
-        if point.cmpge(b.min.xz()).all()
-            && point.cmple(b.max.xz()).all()
-            && b.top(point.y) <= pose.feet.y + 0.035
-            && b.top(point.y) > surface.top(point.y)
-        {
-            surface = *b;
-        }
-    }
-    let h = (pose.feet.y - surface.top(point.y)).max(0.);
-    let origin = point - SUN.xz() * h.min(0.9);
-    let extent = vec2(0.50, 0.42) + Vec2::splat(h * 0.24);
-    let mut lo = (origin - extent).max(surface.min.xz());
-    let mut hi = (origin + extent).min(surface.max.xz());
-    for b in &level.solids {
-        if b.min.y > pose.feet.y + 0.1 || b.max.y + b.rise.max(0.) <= surface.top(point.y) + 0.01 {
-            continue;
-        }
-        let a = b.min.xz();
-        let t = b.max.xz();
-        if hi.cmple(a).any() || lo.cmpge(t).any() {
-            continue;
-        }
-        for axis in 0..2 {
-            if point[axis] <= a[axis] {
-                hi[axis] = hi[axis].min(a[axis]);
-            }
-            if point[axis] >= t[axis] {
-                lo[axis] = lo[axis].max(t[axis]);
-            }
-        }
-    }
-    if lo.cmpge(hi).any() {
-        return None;
-    }
-    let concrete = surface == level.floor;
-    let offset = if concrete || level.pads.contains(&surface) {
-        0.029
-    } else {
-        0.009
-    };
-    let vertex = |x, z| vec3(x, surface.top(z) + offset, z);
-    Some((
-        [
-            vertex(lo.x, lo.y),
-            vertex(hi.x, lo.y),
-            vertex(hi.x, hi.y),
-            vertex(lo.x, hi.y),
-        ],
-        origin,
-        extent,
-        h,
-        if concrete {
-            vec3(0.53, 0.54, 0.52)
-        } else {
-            surface.color
-        },
-    ))
-}
-
-impl Scene {
-    pub(super) fn contact(&mut self, level: &Level, pose: Pose) {
-        let Some((quad, origin, extent, h, color)) = contact_patch(level, pose) else {
-            return;
-        };
-        self.material = Material::Contact;
-        let intensity = (1. - h * 0.68).clamp(0.1, 1.);
-        for i in [0, 1, 2, 0, 2, 3] {
-            let p = quad[i];
-            let uv = (p.xz() - origin) / extent;
-            self.vertices.push(super::Vertex {
-                position: p.to_array(),
-                normal: [uv.x, uv.y, intensity],
-                color: color.to_array(),
-                material: Material::Contact as u32,
-            });
-        }
-    }
-}
-
 #[test]
 fn cast_shadow_direction_and_contact_surface() {
-    let l = Level::new();
-    let column = l.solids[4];
-    let shadow = shade_outline(column);
-    let end = vec2(column.min.x, column.max.z) - SUN.xz() * column.max.y;
-    assert!(shadow.contains(&end));
-    assert!(end.x < column.min.x && end.y > column.max.z);
-    let mut pose = crate::sim::Player::new(&l, 20. / 9.).pose;
-    let ramp = l.solids.iter().find(|b| b.rise < 0.).unwrap();
-    pose.feet = vec3(10., ramp.top(16.), 16.);
-    let (verts, _, _, h, _) = contact_patch(&l, pose).unwrap();
-    assert_eq!(h, 0.);
-    assert!(
-        verts
-            .iter()
-            .all(|v| (v.y - ramp.top(v.z) - 0.009).abs() < 0.00001)
-    );
-    assert!(verts[0].y > verts[2].y);
-    pose.feet.y += 0.63;
-    let (air, center, extent, h, _) = contact_patch(&l, pose).unwrap();
-    assert!((h - 0.63).abs() < 0.0001 && center.x < pose.feet.x && center.y > pose.feet.z);
-    assert!(
-        extent.x > 0.5
-            && air
-                .iter()
-                .all(|v| (v.y - ramp.top(v.z) - 0.009).abs() < 0.00001)
-    );
+    use crate::sun::{Sun, project};
+    let level = Level::new();
+    let sun = Sun::default();
+    let dir = sun.direction();
+    for b in &level.solids {
+        let p = vec3(b.min.x, b.top(b.min.z), b.min.z);
+        let q = p - dir * (p.y / dir.y);
+        assert!(p.y == 0. || (q.x < p.x && q.z > p.z));
+        assert!((project(p, sun) - project(q, sun)).truncate().length() < 0.000001);
+    }
+    let ramp = level.solids.iter().find(|b| b.rise < 0.).unwrap();
+    let p = vec3(10., ramp.top(16.), 16.);
+    let top = p + dir * 0.63;
+    assert!((project(top, sun) - project(p, sun)).truncate().length() < 0.000001);
+    assert!(project(top, sun).z < project(p, sun).z);
 }
 
 #[test]
 fn contact_shadow_clips_platform_and_walls() {
-    let l = Level::new();
-    let mut pose = crate::sim::Player::new(&l, 20. / 9.).pose;
-    pose.feet = vec3(8.8, 0.32, 16.);
-    let (verts, _, _, _, _) = contact_patch(&l, pose).unwrap();
-    assert!(verts.iter().all(|p| p.x >= 8.7 && p.x <= 11.3));
-    pose.feet = vec3(0., 0., 29.4);
-    let (verts, _, _, _, _) = contact_patch(&l, pose).unwrap();
-    assert!(verts.iter().all(|p| p.z <= 29.8));
-    pose.feet = vec3(-10., 0., 1.);
-    let (verts, _, _, _, _) = contact_patch(&l, pose).unwrap();
-    assert!(verts.iter().all(|p| p.y < 0.04));
+    use crate::sun::{Sun, project};
+    let level = Level::new();
+    let scene = Scene::yard(&level);
+    for b in &level.solids {
+        for p in [
+            b.min,
+            vec3(b.max.x, b.top(b.min.z), b.min.z),
+            vec3(b.min.x, b.top(b.max.z), b.max.z),
+        ] {
+            assert!(
+                scene
+                    .vertices
+                    .iter()
+                    .any(|v| v.position == p.to_array() && v.material == Material::Steel as u32)
+            );
+            assert!(project(p, Sun::default()).cmpge(Vec3::ZERO).all());
+        }
+    }
+    let ramp = level.solids.iter().find(|b| b.rise < 0.).unwrap();
+    let p = vec3(10., ramp.top(16.), 16.);
+    let normal = vec3(0., 1., -ramp.slope() * ramp.rise.signum()).normalize();
+    assert!(
+        scene
+            .vertices
+            .iter()
+            .any(|v| v.normal == normal.to_array() && v.material == Material::Steel as u32)
+    );
+    assert!(p.y > 0.);
 }
 
 #[test]
 fn shadow_projection_precision_at_rest() {
-    let level = Level::new();
-    let pose = crate::sim::Player::new(&level, 20. / 9.).pose;
-    let matrix = pose.projection(20. / 9.);
-    let scene = Scene::yard(&level);
-    let mut min_gap = f32::INFINITY;
-    let mut min_ulps = u32::MAX;
-    let mut same_d16 = 0;
-    let mut same_f32 = 0;
-    let mut tested = 0;
-    for v in &scene.vertices[..scene.static_count()] {
-        if v.material != Material::Shade as u32 {
-            continue;
-        }
-        let shadow = Vec3::from_array(v.position);
-        let floor = shadow.with_y(0.);
-        let a = matrix.project_point3(shadow);
-        let b = matrix.project_point3(floor);
-        assert!(a.is_finite() && b.is_finite());
-        assert_eq!(a, pose.projection(20. / 9.).project_point3(shadow));
-        if a.xy().abs().max_element() > 1. || !(0. ..=1.).contains(&a.z) {
-            continue;
-        }
-        tested += 1;
-        min_gap = min_gap.min((a.z - b.z).abs());
-        min_ulps = min_ulps.min(a.z.to_bits().abs_diff(b.z.to_bits()));
-        same_f32 += usize::from(a.z == b.z);
-        if (a.z * 65535.).round() == (b.z * 65535.).round() {
-            same_d16 += 1;
+    use crate::sun::{Sun, WIDTH, project};
+    let scene = Scene::yard(&Level::new());
+    let mut margin = 1.;
+    for quarter in 0..4 {
+        for low in [false, true] {
+            let sun = Sun { quarter, low };
+            for v in &scene.vertices {
+                if v.material != Material::Steel as u32 {
+                    continue;
+                }
+                let p = Vec3::from(v.position);
+                let a = project(p, sun);
+                assert_eq!(a, project(p, sun));
+                margin = f32::min(margin, a.min_element().min((Vec3::ONE - a).min_element()));
+                let next = project(p + sun.direction() * 0.1, sun);
+                assert!(next.z < a.z);
+                assert!((a - next).truncate().length() * WIDTH < 0.00002);
+            }
         }
     }
-    assert!(tested > 0);
-    println!(
-        "static shade points {tested} min depth gap {min_gap:e} min f32 ULP {min_ulps} same f32 {same_f32} same D16 {same_d16}"
-    );
+    println!("minimum light volume margin {margin:.6}");
+    assert!(margin > 2. / 1024.);
 }
 
 #[test]
 fn contact_shadow_tracks_interpolated_pose_at_four_rates() {
-    use crate::sim::{Clock, Command, Player};
+    use crate::{
+        sim::{Clock, Command, Player},
+        sun::{Sun, project},
+    };
     use std::time::Duration;
     let level = Level::new();
+    let mut scene = Scene::yard(&level);
+    let mut end = None;
     for hz in [30u64, 60, 90, 120] {
         let mut player = Player::new(&level, 20. / 9.);
         let mut previous = player.pose;
         let mut clock = Clock::default();
         let mut old = 0;
-        let mut last = player.pose.feet.z;
-        let mut max_error = 0f32;
-        let mut max_step = 0f32;
-        let mut max_gap = 0f32;
         for i in 1..=hz * 2 {
             let time = i * 1_000_000_000 / hz;
-            let dt = Duration::from_nanos(time - old);
-            old = time;
-            for _ in 0..clock.advance(dt) {
+            for _ in 0..clock.advance(Duration::from_nanos(time - old)) {
                 previous = player.pose;
                 player.step(
                     &level,
@@ -518,19 +379,31 @@ fn contact_shadow_tracks_interpolated_pose_at_four_rates() {
                     },
                 );
             }
+            old = time;
             let pose = previous.interpolate(player.pose, clock.alpha());
-            let (_, origin, _, h, _) = contact_patch(&level, pose).unwrap();
-            assert_eq!(h, 0.);
-            max_error = max_error.max(origin.distance(pose.feet.xz()));
-            max_gap = max_gap.max(origin.distance(player.pose.feet.xz()));
-            if i > hz {
-                max_step = max_step.max(((origin.y - last) - crate::sim::RUN / hz as f32).abs());
-            }
-            last = origin.y;
+            let count = scene.static_count();
+            let vertices = scene.update(
+                &level,
+                pose,
+                &crate::input::Input::default(),
+                crate::input::Layout::new(vec2(2400., 1080.), Vec2::ZERO, Vec2::ZERO),
+            );
+            let foot = Vec3::from(vertices[count].position);
+            assert!((foot - pose.feet - vec3(-0.205, 0., -0.105)).length() < 0.00001);
+            let dir = Sun::default().direction();
+            let shadow = foot - dir * (foot.y / dir.y);
+            assert!(
+                (project(foot, Sun::default()) - project(shadow, Sun::default()))
+                    .truncate()
+                    .length()
+                    < 0.00001
+            );
         }
         assert_eq!(clock.tick, 120);
-        assert!(max_error < 0.00001 && max_step < 0.00001);
-        println!("hz {hz} offset {max_error:e} step error {max_step:e} vs latest tick {max_gap:e}");
+        if let Some(last) = end {
+            assert_eq!(last, player.pose.feet);
+        }
+        end = Some(player.pose.feet);
     }
 }
 
@@ -541,13 +414,10 @@ fn contact_shadow_at_step_and_ramp_transitions() {
     let mut player = Player::new(&level, 20. / 9.);
     player.pose.feet = vec3(10., 0., 9.);
     player.camera(&level);
-    let mut previous = None;
-    let mut gap = 0f32;
-    let mut max_gap_at = 0f32;
-    let mut missing = 0;
-    let mut max_height_delta = 0f32;
+    let mut highest = 0f32;
+    let mut contact = 0;
+    let ramp = level.solids.iter().find(|b| b.rise < 0.).unwrap();
     for _ in 0..160 {
-        let begin = player.pose;
         player.step(
             &level,
             Command {
@@ -555,36 +425,22 @@ fn contact_shadow_at_step_and_ramp_transitions() {
                 ..Default::default()
             },
         );
-        for alpha in [0., 0.5] {
-            let pose = begin.interpolate(player.pose, alpha);
-            if let Some((quad, origin, _, _, _)) = contact_patch(&level, pose) {
-                let center = (quad[0] + quad[2]) * 0.5;
-                let delta = center - pose.feet;
-                if let Some(last) = previous {
-                    let distance = Vec3::distance(delta, last);
-                    if distance > gap {
-                        gap = distance;
-                        max_gap_at = pose.feet.z;
-                    }
-                    max_height_delta = max_height_delta.max((delta.y - last.y).abs());
-                }
-                previous = Some(delta);
-                assert!(origin.is_finite() && center.is_finite());
-            } else {
-                missing += 1;
-                previous = None;
-            }
+        let p = player.pose.feet;
+        highest = highest.max(p.y);
+        if p.z > 14.4 && p.z < 18. && player.grounded {
+            contact += 1;
+            assert!((p.y - ramp.top(p.z)).abs() < 0.06);
         }
     }
-    assert!(player.pose.feet.z > 18.);
-    println!(
-        "steps and ramp 120 Hz missing {missing} max center change relative to feet {gap:.6} m at z {max_gap_at:.4} max height change {max_height_delta:.6} m"
-    );
+    assert!(player.pose.feet.z > 18. && highest >= 0.64 && contact > 0);
 }
 
 #[test]
 fn shadow_displacement_during_frame_delays() {
-    use crate::sim::{Clock, Command, Player};
+    use crate::{
+        sim::{Clock, Command, Player},
+        sun::{Sun, project},
+    };
     use std::time::Duration;
     let level = Level::new();
     let mut player = Player::new(&level, 20. / 9.);
@@ -597,19 +453,18 @@ fn shadow_displacement_during_frame_delays() {
     }
     let mut clock = Clock::default();
     let mut previous = player.pose;
-    let mut last = player.pose.feet.xz();
+    let mut last = player.pose.feet;
     for millis in [16, 33, 50, 100, 160, 16] {
         let steps = clock.advance(Duration::from_millis(millis));
         for _ in 0..steps {
             previous = player.pose;
             player.step(&level, command);
         }
-        let pose = previous.interpolate(player.pose, clock.alpha());
-        let (_, origin, _, _, _) = contact_patch(&level, pose).unwrap();
-        assert_eq!(origin, pose.feet.xz());
-        let advance = origin.distance(last);
-        println!("delay {millis} ms steps {steps} displacement {advance:.6} m");
-        assert!(steps <= 6 && advance <= 0.441);
-        last = origin;
+        let p = previous.interpolate(player.pose, clock.alpha()).feet;
+        assert!(steps <= 6 && p.distance(last) <= 0.441);
+        let a = project(p, Sun::default());
+        let b = project(last, Sun::default());
+        assert!((a - b).length() < 0.005);
+        last = p;
     }
 }

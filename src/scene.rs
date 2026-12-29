@@ -22,8 +22,8 @@ enum Material {
     Dry,
     Wet,
     Sky,
-    Shade,
-    Contact,
+    Trim,
+    HiddenHead,
     Hero,
     Glyph,
     Panel,
@@ -33,9 +33,9 @@ enum Material {
 #[derive(Clone, Copy, PartialEq)]
 pub struct Vertex {
     pub(crate) position: [f32; 3],
-    normal: [f32; 3],
+    pub(crate) normal: [f32; 3],
     color: [f32; 3],
-    material: u32,
+    pub(crate) material: u32,
 }
 
 impl Vertex {
@@ -237,6 +237,7 @@ impl Scene {
         let rot = Quat::from_rotation_y(pose.yaw);
         let scale = vec3(1., pose.height / 1.78, 1.);
         let jacket = vec3(0.13, 0.76, 0.70);
+        let hidden = pose.hide_head && self.mode == Mode::K3;
         let mut part = |center: Vec3, size: Vec3, color: Vec3| {
             let min = (center - size * 0.5) * scale;
             let max = (center + size * 0.5) * scale;
@@ -261,7 +262,8 @@ impl Scene {
             part(vec3(s * 0.32, 1.10, 0.), vec3(0.15, 0.62, 0.21), jacket);
         }
         part(vec3(0., 1.15, 0.), vec3(0.48, 0.64, 0.29), jacket);
-        if !pose.hide_head {
+        part(vec3(0., 1.15, -0.16), vec3(0.29, 0.30, 0.07), STRIPE);
+        if !pose.hide_head || hidden {
             part(
                 vec3(0., 1.62, 0.),
                 vec3(0.29, 0.32, 0.30),
@@ -269,7 +271,11 @@ impl Scene {
             );
             part(vec3(0., 1.66, 0.16), vec3(0.30, 0.10, 0.06), DARK);
         }
-        part(vec3(0., 1.15, -0.16), vec3(0.29, 0.30, 0.07), STRIPE);
+        if hidden {
+            for v in self.vertices.iter_mut().rev().take(72) {
+                v.material = Material::HiddenHead as u32;
+            }
+        }
     }
 
     fn hud_point(layout: Layout, p: Vec2) -> Vec3 {
@@ -304,14 +310,13 @@ impl Scene {
 
     pub fn update(
         &mut self,
-        level: &Level,
+        _level: &Level,
         pose: Pose,
         input: &Input,
         layout: Layout,
     ) -> &[Vertex] {
         self.vertices.truncate(self.static_count);
         if self.mode == Mode::K3 {
-            self.contact(level, pose);
             self.material = Material::Hero;
         }
         self.mannequin(pose);
@@ -531,4 +536,29 @@ fn visual_modes_preserve_colliders_and_route_markers() {
     assert_eq!(level.solids, fresh.solids);
     assert_eq!(level.pads, fresh.pads);
     assert_eq!(level.floor, fresh.floor);
+}
+
+#[test]
+fn k3_hidden_head_still_casts_without_a_second_pose() {
+    let level = Level::new();
+    let mut scene = Scene::yard(&level);
+    let mut pose = crate::sim::Player::new(&level, 20. / 9.).pose;
+    let layout = Layout::new(vec2(2400., 1080.), Vec2::ZERO, Vec2::ZERO);
+    let input = Input::default();
+    let full = scene.update(&level, pose, &input, layout).to_vec();
+    pose.hide_head = true;
+    let hidden = scene.update(&level, pose, &input, layout);
+    assert_eq!(full.len(), hidden.len());
+    assert_eq!(
+        hidden
+            .iter()
+            .filter(|v| v.material == Material::HiddenHead as u32)
+            .count(),
+        72
+    );
+    assert!(
+        full.iter()
+            .zip(hidden)
+            .all(|(a, b)| a.position == b.position && a.normal == b.normal)
+    );
 }

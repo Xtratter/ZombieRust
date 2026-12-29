@@ -3,6 +3,7 @@ mod hardware;
 mod menu;
 mod settings;
 
+use crate::sun::{Shadows, Sun};
 use crate::{
     input::{Layout, Touch},
     scene::{Mode, Vertex},
@@ -21,7 +22,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: &str = "0.3.1-K3 #006";
+const VERSION: &str = "0.3.2-K3 #007";
 
 #[derive(Default)]
 struct Rate {
@@ -105,6 +106,7 @@ pub struct Monitor {
     pub menu: bool,
     pressed: Option<(i32, Choice)>,
     pub save_error: bool,
+    pub sun: Sun,
 }
 
 impl Monitor {
@@ -124,6 +126,7 @@ impl Monitor {
             menu: false,
             pressed: None,
             save_error: false,
+            sun: Sun::default(),
         }
     }
 
@@ -184,8 +187,14 @@ impl Monitor {
             Touch::Up if self.pressed.is_some_and(|(owner, _)| owner == id) => {
                 let (_, key) = self.pressed.take()?;
                 if menu::hit(layout, pos) == Some(key) {
-                    if let Choice::Setting(row) = key {
-                        self.settings.change(row);
+                    match key {
+                        Choice::Setting(row) => self.settings.change(row),
+                        Choice::Shadows => self.settings.shadows = self.settings.shadows.next(),
+                        Choice::Azimuth => self.sun.quarter = (self.sun.quarter + 1) % 4,
+                        Choice::Elevation => self.sun.low = !self.sun.low,
+                        _ => {}
+                    }
+                    if matches!(key, Choice::Setting(_) | Choice::Shadows) {
                         self.save_error = self
                             .path
                             .as_deref()
@@ -231,6 +240,7 @@ impl Monitor {
                     profile,
                     resting,
                     self.save_error,
+                    self.sun,
                 );
             } else {
                 format_reading(&mut self.text, self.settings, &self.rate, self.reading);
@@ -243,6 +253,10 @@ impl Monitor {
 
     pub fn status(&self) -> &'static str {
         if self.settings.enabled { "ON" } else { "OFF" }
+    }
+
+    pub fn shadows(&self) -> Shadows {
+        self.settings.shadows
     }
 }
 
