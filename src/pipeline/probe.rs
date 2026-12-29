@@ -592,6 +592,7 @@ fn gpu_fence_cost() {
             | crate::monitor::hardware::GPU_TEMP
             | crate::monitor::hardware::THERMAL,
     );
+    bench.set_budget(std::time::Duration::from_secs_f64(1. / 120.));
     let mut mode = None;
     loop {
         let now = Instant::now();
@@ -617,10 +618,15 @@ fn gpu_fence_cost() {
             println!(
                 "{}",
                 report
-                    .replace("SUBMIT", "FENCE")
+                    .replace("SUBMIT", "FENCE / 768x768 / no window")
                     .replace("presents", "frames")
                     .replace("sends/s", "fences/s")
+                    .replace("Sub acq 0.0% / present 0.0%", "WSI N/A")
+                    .replace("Rebuilds 0 / errors acq 0 present 0", "No swapchain")
+                    .replace(" / PASS", " / PASS (FENCE only)")
+                    .replace(" / FAIL", " / FAIL (FENCE only)")
             );
+            assert!(report.contains("Reverse order") && report.matches("Complete").count() == 6);
             break;
         }
     }
@@ -635,7 +641,7 @@ fn gpu_route_checkpoints() {
     let mut gpu = Probe::new();
     let mut bench = Benchmark::new(&gpu.level, 1.);
     let start = Instant::now();
-    bench.record(start, Counts::default(), "OFF");
+    bench.record(start, Counts::default(), "Map 007");
     let ticks = [
         0, 150, 210, 270, 330, 360, 450, 510, 570, 630, 686, 756, 810,
     ];
@@ -673,7 +679,30 @@ fn gpu_route_checkpoints() {
             let ray_hash = traced
                 .iter()
                 .fold(0u64, |acc, &v| acc.wrapping_mul(31).wrapping_add(v as u64));
-            frames.push((changes, hash, ray_changes, ray_hash));
+            let adaptive = gpu.render(
+                pose,
+                pose.camera,
+                pose.projection(1.),
+                sun,
+                Shadows::Adaptive,
+            );
+            let adaptive_changes = off
+                .chunks_exact(4)
+                .zip(adaptive.chunks_exact(4))
+                .filter(|(a, b)| a[0].saturating_sub(b[0]) > 10)
+                .count();
+            assert!(adaptive_changes > 0);
+            let adaptive_hash = adaptive
+                .iter()
+                .fold(0u64, |acc, &v| acc.wrapping_mul(31).wrapping_add(v as u64));
+            frames.push((
+                changes,
+                hash,
+                ray_changes,
+                ray_hash,
+                adaptive_changes,
+                adaptive_hash,
+            ));
         }
         println!(
             "route {hz} Hz, changed pixels {:?}",
@@ -683,11 +712,76 @@ fn gpu_route_checkpoints() {
             "RT {hz} Hz, changed pixels {:?}",
             frames.iter().map(|f| f.2).collect::<Vec<_>>()
         );
+        println!(
+            "RT009 {hz} Hz, changed pixels {:?}",
+            frames.iter().map(|f| f.4).collect::<Vec<_>>()
+        );
         if reference.is_empty() {
             reference = frames;
         } else {
             assert_eq!(reference, frames);
         }
+    }
+}
+
+#[test]
+#[ignore = "Репроекция и сброс истории на Vulkan без окна"]
+fn gpu_temporal_history() {
+    let mut gpu = Probe::new();
+    let mut pose = Player::new(&gpu.level, 1.).pose;
+    let center = vec2(0., -23.);
+    pose.feet = vec3(center.x, 0., center.y);
+    let sun = Sun::default();
+    let mode = Shadows::Adaptive;
+    let initial = gpu.overhead(pose, center, sun, mode);
+    gpu.graphics.temporal = true;
+    assert_eq!(initial, gpu.overhead(pose, center, sun, mode));
+    assert_eq!(initial, gpu.overhead(pose, center, sun, mode));
+    let moved = gpu.overhead(pose, center + vec2(0.01, 0.), sun, mode);
+    let jump = gpu.overhead(
+        Pose {
+            feet: pose.feet + Vec3::Y * 0.8,
+            ..pose
+        },
+        center,
+        sun,
+        mode,
+    );
+    assert_ne!(jump, initial);
+    assert_eq!(initial, gpu.overhead(pose, center, sun, mode));
+    let other = Sun { quarter: 1, ..sun };
+    let switched = gpu.overhead(pose, center, other, mode);
+    assert_eq!(initial, gpu.overhead(pose, center, sun, mode));
+    let fast = gpu.overhead(pose, center, sun, Shadows::Fast);
+    assert_eq!(initial, gpu.overhead(pose, center, sun, mode));
+    gpu.graphics.temporal = false;
+    let direct = gpu.overhead(pose, center + vec2(0.01, 0.), sun, mode);
+    assert_eq!(switched, gpu.overhead(pose, center, other, mode));
+    assert_eq!(fast, gpu.overhead(pose, center, sun, Shadows::Fast));
+    let changed = moved.iter().zip(&direct).filter(|(a, b)| a != b).count();
+    println!(
+        "Reprojected bytes changed {changed} / {}. Landing, sun and tier reset exact",
+        moved.len()
+    );
+    for history in [false, true, true, false] {
+        gpu.graphics.temporal = history;
+        let camera = vec3(center.x, 10., center.y);
+        let matrix = Mat4::orthographic_lh(-4., 4., -4., 4., 0.1, 24.)
+            * Mat4::look_to_lh(camera, -Vec3::Y, Vec3::Z);
+        let mut elapsed = Vec::new();
+        for i in 0..160 {
+            let start = std::time::Instant::now();
+            gpu.submit(pose, camera, matrix, sun, mode, false);
+            if i >= 40 {
+                elapsed.push(start.elapsed().as_secs_f64() * 1000.);
+            }
+        }
+        elapsed.sort_by(f64::total_cmp);
+        println!(
+            "History {history} / mean {:.3} ms / p95 {:.3} ms",
+            elapsed.iter().sum::<f64>() / elapsed.len() as f64,
+            elapsed[113]
+        );
     }
 }
 
@@ -750,6 +844,14 @@ fn gpu_ray_visibility() {
 // Контрольная пластина вне камеры. В тесте передаётся только её геометрия,
 // а приёмником служит реальный бетон двора.
 fn plate_width(gpu: &mut Probe, height: f32, radius: u8, distance: f32) -> f32 {
+    measure_plate(gpu, height, radius, distance, Shadows::Ray)
+}
+
+fn adaptive_plate_width(gpu: &mut Probe, height: f32, radius: u8, distance: f32) -> f32 {
+    measure_plate(gpu, height, radius, distance, Shadows::Adaptive)
+}
+
+fn measure_plate(gpu: &mut Probe, height: f32, radius: u8, distance: f32, mode: Shadows) -> f32 {
     use crate::{
         level::Solid,
         trace::{Node, Tree},
@@ -778,7 +880,7 @@ fn plate_width(gpu: &mut Probe, height: f32, radius: u8, distance: f32) -> f32 {
     let eye = center + Vec3::Y * distance;
     let matrix = Mat4::orthographic_lh(-half, half, -half, half, 0.1, 24.)
         * Mat4::look_to_lh(eye, -Vec3::Y, Vec3::Z);
-    let pixels = gpu.render(pose, eye, matrix, sun, Shadows::Ray);
+    let pixels = gpu.render(pose, eye, matrix, sun, mode);
     let row = &pixels[(SIDE * SIDE * 2) as usize..][..SIDE as usize * 4];
     let a = row[0] as f32;
     let b = row[row.len() - 4] as f32;
@@ -790,9 +892,9 @@ fn plate_width(gpu: &mut Probe, height: f32, radius: u8, distance: f32) -> f32 {
     };
     let width = (threshold(0.9) - threshold(0.1)) as f32 * 2. * half / SIDE as f32;
     println!(
-        "height {height} radius {} camera {distance} width {width:.7} mask step {:.7}",
+        "{mode:?} height {height} radius {} camera {distance} width {width:.7} mask step {:.7}",
         sun.angle(),
-        2. * half / 256.
+        2. * half / (SIDE / mode.parameters().1) as f32
     );
     width
 }
@@ -835,6 +937,13 @@ fn gpu_plate_penumbra() {
         assert!(plate_width(&mut gpu, h, 2, 8.) <= step * 2.);
         previous = widths;
     }
+    let mut previous = 0.;
+    for height in [0.1, 1., 4.] {
+        let a = adaptive_plate_width(&mut gpu, height, 0, 8.);
+        let b = adaptive_plate_width(&mut gpu, height, 1, 8.);
+        assert!(a > previous && b > a);
+        previous = a;
+    }
 }
 
 #[test]
@@ -854,6 +963,8 @@ fn gpu_visual_export() {
             -0.29,
         ),
         ("blue", vec3(-9.68, 0., -13.8), std::f32::consts::PI, -0.30),
+        ("stairs", vec3(10., 0.48, 12.6), 0.1, -0.36),
+        ("jump", vec3(10., 0.8, 18.5), 0.2, -0.34),
     ] {
         player.pose.feet = feet;
         player.pose.yaw = yaw;
@@ -861,7 +972,7 @@ fn gpu_visual_export() {
         player.camera(&gpu.level);
         let pose = player.pose;
         println!("{name} feet {feet:?} yaw {yaw} pitch {pitch}");
-        for (tag, mode) in [("007", Shadows::Quality), ("rt", Shadows::Ray)] {
+        for (tag, mode) in [("008", Shadows::Ray), ("009", Shadows::Adaptive)] {
             let buffer = gpu.render(
                 pose,
                 pose.camera,
@@ -886,7 +997,7 @@ fn gpu_visual_export() {
         actor.pose.pitch = -0.30;
         actor.camera(&gpu.level);
         for i in 0..frames {
-            let look = if i < frames / 3 {
+            let look = if i < frames / 3 || i >= 5 * frames / 6 {
                 vec2(0., 0.)
             } else {
                 vec2(0.003, 0.)
@@ -912,7 +1023,7 @@ fn gpu_visual_export() {
                 pose.camera,
                 pose.projection(aspect),
                 Sun::default(),
-                Shadows::Ray,
+                Shadows::Adaptive,
             );
             file.write_all(&data).unwrap();
         }
@@ -934,45 +1045,93 @@ fn gpu_geometry_intersections() {
         radius: 2,
         ..Default::default()
     };
-    let capture = |gpu: &mut Probe, leaf: Node| {
-        let mut tree = Tree::default();
-        tree.leaves.push(leaf);
-        tree.seal();
-        tree.update(center);
-        gpu.fixture = Some(tree);
-        gpu.overhead(pose, vec2(center.x, center.z), sun, Shadows::Ray)
-    };
-    let triangle = Node::triangle(
-        center + vec3(-1., 1., -1.),
-        center + vec3(1., 1., -1.),
-        center + vec3(-1., 2., 1.),
-    );
-    let frame = capture(&mut gpu, triangle);
-    assert!(pixel(&frame, vec2(-0.3, -0.3))[0] < 70);
-    assert!(pixel(&frame, vec2(0.5, 0.5))[0] > 90);
-    let box_shape = Solid {
-        min: vec3(-0.8, 1., -0.1),
-        max: vec3(0.8, 1.3, 0.1),
-        rise: 0.,
-        color: Vec3::ONE,
-    };
-    let frame = capture(
-        &mut gpu,
-        Node::cuboid(
-            box_shape,
-            glam::Quat::from_rotation_y(std::f32::consts::FRAC_PI_4),
-            center,
-        ),
-    );
-    assert!(pixel(&frame, vec2(0.3, -0.3))[0] < 70);
-    assert!(pixel(&frame, vec2(0.3, 0.3))[0] > 90);
-    let ground = Solid {
-        min: vec3(-1., -0.3, -1.),
-        max: vec3(1., 0., 1.),
-        rise: 0.,
-        color: Vec3::ONE,
-    };
-    let frame = capture(&mut gpu, Node::cuboid(ground, glam::Quat::IDENTITY, center));
-    assert!(pixel(&frame, vec2(0.3, 0.3))[0] > 90);
-    println!("inclined triangle, oriented box, self-intersection passed");
+    for mode in [Shadows::Ray, Shadows::Detail, Shadows::Adaptive] {
+        let capture = |gpu: &mut Probe, leaf: Node| {
+            let mut tree = Tree::default();
+            tree.leaves.push(leaf);
+            tree.seal();
+            tree.update(center);
+            gpu.fixture = Some(tree);
+            gpu.overhead(pose, vec2(center.x, center.z), sun, mode)
+        };
+        let triangle = Node::triangle(
+            center + vec3(-1., 1., -1.),
+            center + vec3(1., 1., -1.),
+            center + vec3(-1., 2., 1.),
+        );
+        let frame = capture(&mut gpu, triangle);
+        assert!(pixel(&frame, vec2(-0.3, -0.3))[0] < 70);
+        assert!(pixel(&frame, vec2(0.5, 0.5))[0] > 90);
+        let box_shape = Solid {
+            min: vec3(-0.8, 1., -0.1),
+            max: vec3(0.8, 1.3, 0.1),
+            rise: 0.,
+            color: Vec3::ONE,
+        };
+        let frame = capture(
+            &mut gpu,
+            Node::cuboid(
+                box_shape,
+                glam::Quat::from_rotation_y(std::f32::consts::FRAC_PI_4),
+                center,
+            ),
+        );
+        assert!(pixel(&frame, vec2(0.3, -0.3))[0] < 70);
+        assert!(pixel(&frame, vec2(0.3, 0.3))[0] > 90);
+        let ground = Solid {
+            min: vec3(-1., -0.3, -1.),
+            max: vec3(1., 0., 1.),
+            rise: 0.,
+            color: Vec3::ONE,
+        };
+        let frame = capture(&mut gpu, Node::cuboid(ground, glam::Quat::IDENTITY, center));
+        assert!(pixel(&frame, vec2(0.3, 0.3))[0] > 90);
+        println!("{mode:?} inclined triangle, oriented box, self-intersection passed");
+    }
+}
+
+#[test]
+#[ignore = "Последовательное сравнение вариантов RT на тех же позах"]
+fn gpu_tier_costs() {
+    use std::time::{Duration, Instant};
+    let mut gpu = Probe::new();
+    let mut bench = crate::benchmark::Benchmark::new(&gpu.level, 1.);
+    let start = Instant::now();
+    bench.record(start, Default::default(), "Map 007");
+    let mut samples = Vec::new();
+    for mode in [
+        Shadows::Ray,
+        Shadows::Detail,
+        Shadows::Four,
+        Shadows::Adaptive,
+        Shadows::Low,
+        Shadows::Two,
+        Shadows::Fast,
+    ] {
+        let mut times = Vec::new();
+        for n in 0..=180u64 {
+            let pose = bench.pose(start + Duration::from_millis(n * 80));
+            let begin = Instant::now();
+            gpu.submit(
+                pose,
+                pose.camera,
+                pose.projection(1.),
+                Sun::default(),
+                mode,
+                false,
+            );
+            if n > 0 {
+                times.push(begin.elapsed().as_secs_f64() * 1000.);
+            }
+        }
+        times.sort_by(f64::total_cmp);
+        let mean = times.iter().sum::<f64>() / times.len() as f64;
+        println!(
+            "{mode:?} {} mean {mean:.3} ms p95 {:.3} ms",
+            gpu.graphics.status(),
+            times[170]
+        );
+        samples.push(mean);
+    }
+    assert!(samples.iter().all(|n| n.is_finite() && *n > 0.));
 }

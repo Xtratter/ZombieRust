@@ -22,7 +22,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: &str = "0.3.3-K3 #008";
+const VERSION: &str = "0.3.4-K3 #009";
 
 #[derive(Default)]
 struct Rate {
@@ -107,6 +107,9 @@ pub struct Monitor {
     pressed: Option<(i32, Choice)>,
     pub save_error: bool,
     pub sun: Sun,
+    tuning: bool,
+    hud: (Shadows, Shadows, u32, bool),
+    mask: u16,
 }
 
 impl Monitor {
@@ -127,19 +130,41 @@ impl Monitor {
             pressed: None,
             save_error: false,
             sun: Sun::default(),
+            tuning: false,
+            hud: (
+                settings.shadows,
+                settings.shadows,
+                settings.options.hz(),
+                false,
+            ),
+            mask: 0,
         }
     }
 
     pub fn set_active(&mut self, active: bool) {
+        self.set_active_for(active, false);
+    }
+
+    pub fn set_active_for(&mut self, active: bool, test: bool) {
         let enabled = active && self.settings.enabled && !self.menu;
-        if enabled == self.active {
-            return;
-        }
-        let mask = if enabled {
+        let mut mask = if enabled {
             self.settings.mask & HARDWARE
         } else {
             0
         };
+        if active && !self.menu && test {
+            mask |= hardware::THERMAL | hardware::RAM | hardware::CPU_TEMP | hardware::GPU_TEMP;
+        } else if active
+            && !self.menu
+            && self.settings.options.thermal
+            && self.settings.shadows == Shadows::Adaptive
+        {
+            mask |= hardware::THERMAL;
+        }
+        if enabled == self.active && mask == self.mask {
+            return;
+        }
+        self.mask = mask;
         self.worker = Worker::start(mask);
         self.reading = Reading::default();
         self.active = enabled;
@@ -152,7 +177,11 @@ impl Monitor {
     }
 
     pub fn present(&mut self, now: Instant) -> Option<Duration> {
-        let period = Duration::from_millis(RATES[self.settings.rate]);
+        let period = Duration::from_millis(if self.hud.3 {
+            1000
+        } else {
+            RATES[self.settings.rate]
+        });
         if self.track_frames() && self.rate.present(now, period) {
             self.dirty = true;
             self.rate.display = None;
@@ -166,6 +195,7 @@ impl Monitor {
     }
 
     pub fn open(&mut self) {
+        self.tuning = false;
         self.menu = true;
         self.pressed = None;
         self.set_active(false);
@@ -181,13 +211,35 @@ impl Monitor {
     pub fn touch(&mut self, layout: Layout, action: Touch, id: i32, pos: Vec2) -> Option<Choice> {
         match action {
             Touch::Down if self.pressed.is_none() => {
-                self.pressed = menu::hit(layout, pos).map(|key| (id, key))
+                self.pressed = menu::hit(layout, pos, self.tuning).map(|key| (id, key))
             }
             Touch::Cancel => self.pressed = None,
             Touch::Up if self.pressed.is_some_and(|(owner, _)| owner == id) => {
                 let (_, key) = self.pressed.take()?;
-                if menu::hit(layout, pos) == Some(key) {
+                if menu::hit(layout, pos, self.tuning) == Some(key) {
+                    let options = &mut self.settings.options;
                     match key {
+                        Choice::Options => self.tuning = true,
+                        Choice::Back => self.tuning = false,
+                        Choice::Target => options.target = (options.target + 1) % 5,
+                        Choice::Priority => options.priority = (options.priority + 1) % 3,
+                        Choice::Load => options.load = !options.load,
+                        Choice::Thermal => options.thermal = !options.thermal,
+                        Choice::Sensitivity => options.sensitivity = (options.sensitivity + 1) % 3,
+                        Choice::Min => options.min = (options.min + 1) % (options.max + 1),
+                        Choice::Max => {
+                            options.max = if options.max == 3 {
+                                options.min
+                            } else {
+                                options.max + 1
+                            }
+                        }
+                        Choice::Pcss => options.allow_pcss = !options.allow_pcss,
+                        Choice::Temporal => options.temporal = !options.temporal,
+                        Choice::Reset => {
+                            self.settings = Settings::default();
+                            self.sun = Sun::default();
+                        }
                         Choice::Setting(row) => self.settings.change(row),
                         Choice::Shadows => self.settings.shadows = self.settings.shadows.next(),
                         Choice::Azimuth => self.sun.quarter = (self.sun.quarter + 1) % 4,
@@ -195,7 +247,21 @@ impl Monitor {
                         Choice::Radius => self.sun.radius = (self.sun.radius + 1) % 3,
                         _ => {}
                     }
-                    if matches!(key, Choice::Setting(_) | Choice::Shadows) {
+                    if matches!(
+                        key,
+                        Choice::Setting(_)
+                            | Choice::Shadows
+                            | Choice::Target
+                            | Choice::Priority
+                            | Choice::Load
+                            | Choice::Thermal
+                            | Choice::Sensitivity
+                            | Choice::Min
+                            | Choice::Max
+                            | Choice::Pcss
+                            | Choice::Temporal
+                            | Choice::Reset
+                    ) {
                         self.save_error = self
                             .path
                             .as_deref()
@@ -217,9 +283,6 @@ impl Monitor {
         profile: Profile,
         resting: bool,
     ) -> &[Vertex] {
-        if !self.active && !self.menu {
-            return &[];
-        }
         let view = (layout.screen, layout.safe_min, layout.safe_max);
         if self.screen != Some(view) {
             self.screen = Some(view);
@@ -230,6 +293,9 @@ impl Monitor {
                 self.reading = data;
                 self.dirty = true;
             }
+        }
+        if !self.active && !self.menu {
+            return &[];
         }
         if self.dirty {
             if self.menu {
@@ -242,9 +308,32 @@ impl Monitor {
                     resting,
                     self.save_error,
                     self.sun,
+                    self.tuning,
                 );
             } else {
                 format_reading(&mut self.text, self.settings, &self.rate, self.reading);
+                let selected = if mode == Mode::K2 {
+                    "K2"
+                } else {
+                    self.hud.1.short()
+                };
+                let actual = if mode == Mode::K2 {
+                    "K2"
+                } else {
+                    self.hud.0.short()
+                };
+                let hz = self.hud.2;
+                let _ = write!(self.text, "{selected}>{actual} ");
+                if hz == 0 {
+                    self.text.push_str("MAX");
+                } else {
+                    let _ = write!(self.text, "{hz}");
+                }
+                if self.rate.display.is_some() {
+                    self.text.push_str(" DISP");
+                } else {
+                    self.text.push_str(" SUB");
+                }
                 self.font.render(layout, self.settings, &self.text);
             }
             self.dirty = false;
@@ -263,6 +352,34 @@ impl Monitor {
     pub fn shadows(&self) -> Shadows {
         self.settings.shadows
     }
+
+    pub fn options(&self) -> crate::adaptive::Options {
+        self.settings.options
+    }
+
+    pub fn actual(&mut self, actual: Shadows, selected: Shadows, hz: u32, reduced: bool) {
+        let hud = (actual, selected, hz, reduced);
+        if self.hud != hud {
+            self.hud = hud;
+            self.dirty = true;
+        }
+    }
+}
+
+#[test]
+fn test_sensors_independent_of_monitor() {
+    let mut monitor = Monitor::new(None);
+    monitor.settings.enabled = false;
+    monitor.set_active_for(true, true);
+    assert!(monitor.worker.is_some() && monitor.mask & hardware::THERMAL != 0);
+    monitor.set_active(true);
+    assert!(monitor.worker.is_none());
+    monitor.settings.options.thermal = true;
+    monitor.settings.shadows = Shadows::Adaptive;
+    monitor.set_active(true);
+    assert_eq!(monitor.mask, hardware::THERMAL);
+    monitor.set_active(false);
+    assert!(monitor.worker.is_none());
 }
 
 #[test]

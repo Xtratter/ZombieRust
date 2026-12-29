@@ -4,7 +4,7 @@ use glam::{Quat, Vec3};
 // std430. Для внутренней вершины lo.w указывает на первый узел за поддеревом.
 // Для листа hi.w задаёт форму. Статическое дерево и герой идут последовательно.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Node {
     lo: [f32; 4],
     hi: [f32; 4],
@@ -14,6 +14,12 @@ pub struct Node {
 }
 
 impl Node {
+    pub fn projection(&mut self, matrix: [f32; 16]) {
+        self.hi.copy_from_slice(&matrix[..4]);
+        self.a.copy_from_slice(&matrix[4..8]);
+        self.b.copy_from_slice(&matrix[8..12]);
+        self.c.copy_from_slice(&matrix[12..]);
+    }
     pub fn focus(&self) -> [f32; 2] {
         [self.lo[0], self.lo[2]]
     }

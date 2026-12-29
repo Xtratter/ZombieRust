@@ -56,15 +56,19 @@ fn select_format(
 }
 
 impl Map {
-    pub fn ray_status(&self, sun: crate::sun::Sun) -> String {
+    pub fn ray_status(&self, sun: crate::sun::Sun, mode: Shadows) -> String {
         let Some(mask) = &self.mask else {
             return "OFF".to_owned();
         };
+        let (rays, _, near) = mode.parameters();
+        let active = mask.active(mode);
         format!(
-            "RT GPU {} rays 0-3.5m / blend to 5.5m / PCSS far\nMask {}x{} / {} B total / 3 passes",
-            if sun.radius == 2 { 1 } else { 8 },
-            mask.extent.width,
-            mask.extent.height,
+            "RT {} / {} rays 0-{near}m / blend to {}m / PCSS far\nMask {}x{} / {} B total / 3 passes",
+            mode.short(),
+            if sun.radius == 2 { 1 } else { rays },
+            near + 2.,
+            active.width,
+            active.height,
             mask.bytes + self.bytes
         )
     }
@@ -189,10 +193,25 @@ impl Map {
             self.depth_pipeline =
                 create_pipeline(device, self.pass, self.layout, self.extent, Kind::Depth)?;
             let (layout, kind) = match mode {
-                Shadows::Ray => {
+                shadow if shadow == Shadows::Ray || shadow.adaptive() => {
                     let mask = self.mask.insert(super::mask::Mask::default());
-                    mask.setup(device, instance, gpu, screen, self.set_layout, self.sampler)?;
-                    (mask.layout, Kind::Hybrid)
+                    mask.setup(
+                        device,
+                        instance,
+                        gpu,
+                        screen,
+                        self.set_layout,
+                        self.sampler,
+                        mode,
+                    )?;
+                    (
+                        mask.layout,
+                        if mode.adaptive() {
+                            Kind::Adaptive
+                        } else {
+                            Kind::Hybrid
+                        },
+                    )
                 }
                 Shadows::Eco => (self.layout, Kind::Pcss),
                 _ => (self.layout, Kind::Shadowed),

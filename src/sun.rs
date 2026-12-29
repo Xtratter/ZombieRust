@@ -7,14 +7,69 @@ pub enum Shadows {
     #[default]
     Quality,
     Ray,
+    Adaptive,
+    Detail,
+    Low,
+    Fast,
+    #[cfg(test)]
+    Four,
+    #[cfg(test)]
+    Two,
 }
 
 impl Shadows {
+    pub fn tier(level: u8) -> Self {
+        [Self::Fast, Self::Low, Self::Adaptive, Self::Detail][level.min(3) as usize]
+    }
+    pub fn tier_index(self) -> u8 {
+        match self {
+            Self::Fast => 0,
+            Self::Low => 1,
+            Self::Adaptive => 2,
+            #[cfg(test)]
+            Self::Four => 4,
+            #[cfg(test)]
+            Self::Two => 5,
+            _ => 3,
+        }
+    }
+    pub fn adaptive(self) -> bool {
+        !matches!(self, Self::Off | Self::Eco | Self::Quality | Self::Ray)
+    }
+    pub fn short(self) -> &'static str {
+        match self {
+            Self::Off => "OFF",
+            Self::Eco => "PCSS",
+            Self::Quality => "007",
+            Self::Ray => "008",
+            Self::Adaptive => "009",
+            Self::Detail => "RT8",
+            Self::Low => "RT4",
+            Self::Fast => "RT2",
+            #[cfg(test)]
+            Self::Four => "4X3",
+            #[cfg(test)]
+            Self::Two => "2X5",
+        }
+    }
+    pub fn parameters(self) -> (u32, u32, f32) {
+        match self {
+            Self::Detail | Self::Ray => (8, 3, 3.5),
+            Self::Adaptive => (4, 4, 3.5),
+            Self::Low => (4, 5, 3.5),
+            Self::Fast => (2, 5, 2.5),
+            #[cfg(test)]
+            Self::Four => (4, 3, 3.5),
+            #[cfg(test)]
+            Self::Two => (2, 5, 3.5),
+            _ => (0, 1, 0.),
+        }
+    }
     pub fn size(self) -> u32 {
         match self {
             Self::Off => 0,
             Self::Eco => 1024,
-            Self::Quality | Self::Ray => 2048,
+            _ => 2048,
         }
     }
 
@@ -23,7 +78,8 @@ impl Shadows {
             Self::Off => Self::Eco,
             Self::Eco => Self::Quality,
             Self::Quality => Self::Ray,
-            Self::Ray => Self::Off,
+            Self::Ray => Self::Adaptive,
+            _ => Self::Off,
         }
     }
 }

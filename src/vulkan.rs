@@ -225,6 +225,10 @@ pub struct Renderer {
     device: Device,
     swap: khr::swapchain::Device,
     timing: Option<display_timing::Device>,
+    refresh_hz: Option<u32>,
+    acquire_code: Option<i32>,
+    present_code: Option<i32>,
+    last_caps: Option<(u32, u32, u32)>,
     tracking: bool,
     history: History,
     chain: vk::SwapchainKHR,
@@ -292,6 +296,10 @@ impl Renderer {
                 device,
                 swap,
                 timing,
+                refresh_hz: None,
+                acquire_code: None,
+                present_code: None,
+                last_caps: None,
                 tracking: false,
                 history: History::default(),
                 queue,
@@ -466,6 +474,31 @@ impl Renderer {
                 self.surface._window.width(),
                 self.surface._window.height()
             ));
+            if let Some(timing) = &self.timing {
+                if let Ok(refresh) = timing.get_refresh_cycle_duration(self.chain) {
+                    if refresh.refresh_duration > 0 {
+                        self.refresh_hz =
+                            Some((1e9 / refresh.refresh_duration as f64).round() as u32);
+                        info.push_str(&format!(
+                            "\nDisplay period {} ns / {:.2} Hz",
+                            refresh.refresh_duration,
+                            1e9 / refresh.refresh_duration as f64
+                        ));
+                    }
+                }
+            }
+            info.push_str(&format!(
+                "\nSurface images {}..{} / extent {}x{}..{}x{} / layers {} / alpha {} / usage {}",
+                caps.min_image_count,
+                caps.max_image_count,
+                caps.min_image_extent.width,
+                caps.min_image_extent.height,
+                caps.max_image_extent.width,
+                caps.max_image_extent.height,
+                caps.max_image_array_layers,
+                alpha.as_raw(),
+                usage.as_raw()
+            ));
         }
         Ok(())
     }
@@ -480,8 +513,23 @@ impl Renderer {
         self.sun = sun;
     }
 
+    pub fn temporal(&mut self, enabled: bool) {
+        self.graphics.temporal = enabled;
+    }
+
     pub fn shadow_status(&self) -> &str {
         self.graphics.status()
+    }
+
+    pub fn refresh(&self) -> Option<u32> {
+        self.refresh_hz
+    }
+
+    pub fn wsi(&self) -> String {
+        format!(
+            "Last acquire {:?} / present {:?} / last currentTransform, extent {:?}",
+            self.acquire_code, self.present_code, self.last_caps
+        )
     }
 }
 
@@ -591,6 +639,11 @@ impl Renderer {
                     .get_physical_device_surface_capabilities(self.gpu, self.surface.handle)?
             };
             *changed = surface_changed(self.transform, self.extent, &caps);
+            self.last_caps = Some((
+                caps.current_transform.as_raw(),
+                caps.current_extent.width,
+                caps.current_extent.height,
+            ));
         }
         Ok(frame)
     }
@@ -629,6 +682,8 @@ impl Renderer {
                 self.swap
                     .acquire_next_image(self.chain, 0, self.acquired, vk::Fence::null());
             counts.acquire.record(acquired.map(|(_, sub)| sub));
+            self.acquire_code =
+                Some(acquired.map_or_else(|e| e.as_raw(), |(_, sub)| present_code(sub)));
             let (index, suboptimal) = acquired?;
             let image = &self.images[index as usize];
             self.graphics
@@ -692,8 +747,17 @@ impl Renderer {
             }
             let result = self.swap.queue_present(self.queue, &present);
             counts.present.record(result);
+            self.present_code = Some(result.map_or_else(|e| e.as_raw(), present_code));
             Ok(suboptimal || result?)
         }
+    }
+}
+
+fn present_code(suboptimal: bool) -> i32 {
+    if suboptimal {
+        vk::Result::SUBOPTIMAL_KHR.as_raw()
+    } else {
+        vk::Result::SUCCESS.as_raw()
     }
 }
 

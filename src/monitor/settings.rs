@@ -1,3 +1,4 @@
+use crate::adaptive::Options;
 use crate::sun::Shadows;
 use std::{fs, io, path::Path};
 
@@ -15,6 +16,7 @@ pub struct Settings {
     pub position: usize,
     pub rate: usize,
     pub shadows: Shadows,
+    pub options: Options,
 }
 
 impl Default for Settings {
@@ -27,6 +29,7 @@ impl Default for Settings {
             position: 0,
             rate: 0,
             shadows: Shadows::default(),
+            options: Options::default(),
         }
     }
 }
@@ -70,15 +73,43 @@ impl Settings {
         let rate = fields.next()?.parse().ok()?;
         let shadows = match version {
             "v1" => Shadows::default(),
-            "v2" => match fields.next()? {
+            "v2" | "v3" => match fields.next()? {
                 "0" => Shadows::Off,
                 "1" => Shadows::Eco,
                 "2" => Shadows::Quality,
                 "3" => Shadows::Ray,
+                "4" if version == "v3" => Shadows::Adaptive,
                 _ => return None,
             },
             _ => return None,
         };
+        let mut options = Options::default();
+        if version == "v3" {
+            let boolean = |v: &str| match v {
+                "0" => Some(false),
+                "1" => Some(true),
+                _ => None,
+            };
+            options = Options {
+                target: fields.next()?.parse().ok()?,
+                priority: fields.next()?.parse().ok()?,
+                load: boolean(fields.next()?)?,
+                thermal: boolean(fields.next()?)?,
+                sensitivity: fields.next()?.parse().ok()?,
+                min: fields.next()?.parse().ok()?,
+                max: fields.next()?.parse().ok()?,
+                allow_pcss: boolean(fields.next()?)?,
+                temporal: boolean(fields.next()?)?,
+            };
+            if options.target > 4
+                || options.priority > 2
+                || options.sensitivity > 2
+                || options.min > options.max
+                || options.max > 3
+            {
+                return None;
+            }
+        }
         if mask > 0x1ff
             || [size, opacity, position, rate].iter().any(|&v| v > 2)
             || fields.next().is_some()
@@ -93,6 +124,7 @@ impl Settings {
             position,
             rate,
             shadows,
+            options,
         })
     }
 
@@ -101,14 +133,23 @@ impl Settings {
         fs::write(
             &temp,
             format!(
-                "v2 {} {} {} {} {} {} {}\n",
+                "v3 {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
                 self.enabled as u8,
                 self.mask,
                 self.size,
                 self.opacity,
                 self.position,
                 self.rate,
-                self.shadows as u32
+                self.shadows as u32,
+                self.options.target,
+                self.options.priority,
+                self.options.load as u8,
+                self.options.thermal as u8,
+                self.options.sensitivity,
+                self.options.min,
+                self.options.max,
+                self.options.allow_pcss as u8,
+                self.options.temporal as u8
             ),
         )?;
         fs::rename(temp, path)
@@ -161,4 +202,16 @@ fn shadow_settings_upgrade_and_round_trip() {
     }
     fs::remove_file(path).unwrap();
     assert!(Settings::parse("v2 1 511 0 0 0 0 4").is_none());
+}
+
+#[test]
+fn v3_migration_and_limits() {
+    let old = Settings::parse("v2 1 511 1 2 0 0 3").unwrap();
+    assert_eq!(old.shadows, Shadows::Ray);
+    assert_eq!(old.options, Options::default());
+    let saved = Settings::parse("v3 1 511 1 2 0 0 4 3 2 1 1 2 1 3 1 0").unwrap();
+    assert_eq!(saved.options.hz(), 90);
+    assert!(saved.options.thermal && saved.options.load && saved.options.allow_pcss);
+    assert!(Settings::parse("v3 1 511 1 2 0 0 4 3 2 1 1 2 3 1 1 0").is_none());
+    assert!(Settings::parse("v3 1 511 1 2 0 0 4 8 2 1 1 2 1 3 1 0").is_none());
 }

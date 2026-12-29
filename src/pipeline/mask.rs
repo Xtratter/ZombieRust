@@ -1,5 +1,7 @@
 use super::{Device, Kind, Result, STAGES, View, allocate, create_pipeline, vk};
+use crate::sun::Shadows;
 use crate::trace::Node;
+use std::cell::{Cell, RefCell};
 use std::mem::size_of;
 
 const CAPACITY: usize = 1024;
@@ -24,7 +26,10 @@ impl Target {
         let (format, usage, aspect) = if color {
             (
                 COLOR,
-                vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::SAMPLED,
+                vk::ImageUsageFlags::COLOR_ATTACHMENT
+                    | vk::ImageUsageFlags::SAMPLED
+                    | vk::ImageUsageFlags::TRANSFER_SRC
+                    | vk::ImageUsageFlags::TRANSFER_DST,
                 vk::ImageAspectFlags::COLOR,
             )
         } else {
@@ -84,6 +89,11 @@ pub(super) struct Mask {
     pub bytes: u64,
     pub extent: vk::Extent2D,
     color: Target,
+    previous: Target,
+    initialized: Cell<bool>,
+    last: Cell<Option<View>>,
+    moving: Cell<bool>,
+    caster: RefCell<Vec<Node>>,
     depth: Target,
     pass: vk::RenderPass,
     framebuffer: vk::Framebuffer,
@@ -97,6 +107,13 @@ pub(super) struct Mask {
 }
 
 impl Mask {
+    pub fn active(&self, mode: Shadows) -> vk::Extent2D {
+        let div = mode.parameters().1;
+        vk::Extent2D {
+            width: (self.extent.width * 3).div_ceil(div),
+            height: (self.extent.height * 3).div_ceil(div),
+        }
+    }
     pub fn setup(
         &mut self,
         device: &Device,
@@ -105,6 +122,7 @@ impl Mask {
         screen: vk::Extent2D,
         map_layout: vk::DescriptorSetLayout,
         sampler: vk::Sampler,
+        mode: Shadows,
     ) -> Result<()> {
         self.extent = vk::Extent2D {
             width: screen.width.div_ceil(3),
@@ -119,6 +137,9 @@ impl Mask {
             return Err(vk::Result::ERROR_FORMAT_NOT_SUPPORTED);
         }
         self.bytes = self.color.setup(device, &types, self.extent, true)?;
+        if mode.adaptive() {
+            self.bytes += self.previous.setup(device, &types, self.extent, true)?;
+        }
         self.bytes += self.depth.setup(device, &types, self.extent, false)?;
         let bytes = (CAPACITY * size_of::<Node>()) as u64;
         unsafe {
@@ -140,23 +161,31 @@ impl Mask {
             let bindings = [
                 vk::DescriptorType::STORAGE_BUFFER,
                 vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
+                vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
             ]
-            .map(|ty| {
+            .into_iter()
+            .enumerate()
+            .take(if mode.adaptive() { 3 } else { 2 })
+            .map(|(index, ty)| {
                 vk::DescriptorSetLayoutBinding::default()
                     .descriptor_count(1)
                     .descriptor_type(ty)
-                    .binding(u32::from(ty == vk::DescriptorType::COMBINED_IMAGE_SAMPLER))
+                    .binding(index as u32)
                     .stage_flags(vk::ShaderStageFlags::FRAGMENT)
-            });
+            })
+            .collect::<Vec<_>>();
             self.set_layout = device.create_descriptor_set_layout(
                 &vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings),
                 None,
             )?;
-            let sizes = bindings.map(|b| {
+            let sizes = [
                 vk::DescriptorPoolSize::default()
-                    .ty(b.descriptor_type)
-                    .descriptor_count(1)
-            });
+                    .ty(vk::DescriptorType::STORAGE_BUFFER)
+                    .descriptor_count(1),
+                vk::DescriptorPoolSize::default()
+                    .ty(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                    .descriptor_count(if mode.adaptive() { 2 } else { 1 }),
+            ];
             self.pool = device.create_descriptor_pool(
                 &vk::DescriptorPoolCreateInfo::default()
                     .max_sets(1)
@@ -188,6 +217,20 @@ impl Mask {
                     .image_info(&image),
             ];
             device.update_descriptor_sets(&writes, &[]);
+            if mode.adaptive() {
+                let prev = [vk::DescriptorImageInfo::default()
+                    .sampler(sampler)
+                    .image_view(self.previous.view)
+                    .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
+                device.update_descriptor_sets(
+                    &[vk::WriteDescriptorSet::default()
+                        .dst_set(self.set)
+                        .dst_binding(2)
+                        .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                        .image_info(&prev)],
+                    &[],
+                );
+            }
             let push = [vk::PushConstantRange::default()
                 .stage_flags(STAGES)
                 .size(size_of::<View>() as u32)];
@@ -212,8 +255,17 @@ impl Mask {
                     .layers(1),
                 None,
             )?;
-            self.pipeline =
-                create_pipeline(device, self.pass, self.layout, self.extent, Kind::Rays)?;
+            self.pipeline = create_pipeline(
+                device,
+                self.pass,
+                self.layout,
+                self.extent,
+                if mode.adaptive() {
+                    Kind::AdaptiveRays
+                } else {
+                    Kind::Rays
+                },
+            )?;
         }
         Ok(())
     }
@@ -222,6 +274,11 @@ impl Mask {
         if nodes.len() > CAPACITY || nodes.is_empty() {
             return Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY);
         }
+        let mut last = self.caster.borrow_mut();
+        let actor = &nodes[nodes.len().saturating_sub(11)..];
+        self.moving.set(last.as_slice() != actor);
+        last.clear();
+        last.extend_from_slice(actor);
         unsafe {
             let ptr = device.map_memory(
                 self.memory,
@@ -230,12 +287,29 @@ impl Mask {
                 vk::MemoryMapFlags::empty(),
             )?;
             std::ptr::copy_nonoverlapping(nodes.as_ptr(), ptr.cast::<Node>(), nodes.len());
+            if let Some(previous) = self.last.get() {
+                (*ptr.cast::<Node>()).projection(previous.matrix);
+            }
             device.unmap_memory(self.memory);
         }
         Ok(())
     }
 
-    pub fn record(&self, device: &Device, cmd: vk::CommandBuffer, view: &View, count: u32) {
+    pub fn record(
+        &self,
+        device: &Device,
+        cmd: vk::CommandBuffer,
+        view: &View,
+        count: u32,
+        mode: Shadows,
+        temporal: bool,
+    ) {
+        let mut view = *view;
+        let history = mode.adaptive() && temporal;
+        let prev = self.last.replace(history.then_some(view));
+        if history && !self.moving.get() && prev.is_some_and(|p| same_scene(&p, &view)) {
+            view.map[3] += 0.5;
+        }
         let clear = [
             vk::ClearValue {
                 color: vk::ClearColorValue {
@@ -255,8 +329,33 @@ impl Mask {
             .render_area(vk::Rect2D::default().extent(self.extent))
             .clear_values(&clear);
         unsafe {
+            if mode.adaptive() && !self.initialized.replace(true) {
+                transition(
+                    device,
+                    cmd,
+                    self.previous.image,
+                    vk::ImageLayout::UNDEFINED,
+                    vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                    vk::PipelineStageFlags::TOP_OF_PIPE,
+                    vk::PipelineStageFlags::FRAGMENT_SHADER,
+                    vk::AccessFlags::empty(),
+                    vk::AccessFlags::SHADER_READ,
+                );
+            }
             device.cmd_begin_render_pass(cmd, &pass, vk::SubpassContents::INLINE);
             device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, self.pipeline);
+            if mode.adaptive() {
+                let active = self.active(mode);
+                device.cmd_set_viewport(
+                    cmd,
+                    0,
+                    &[vk::Viewport::default()
+                        .width(active.width as f32)
+                        .height(active.height as f32)
+                        .max_depth(1.)],
+                );
+                device.cmd_set_scissor(cmd, 0, &[vk::Rect2D::default().extent(active)]);
+            }
             device.cmd_bind_descriptor_sets(
                 cmd,
                 vk::PipelineBindPoint::GRAPHICS,
@@ -266,10 +365,14 @@ impl Mask {
                 &[],
             );
             let bytes =
-                std::slice::from_raw_parts(std::ptr::from_ref(view).cast(), size_of::<View>());
+                std::slice::from_raw_parts(std::ptr::from_ref(&view).cast(), size_of::<View>());
             device.cmd_push_constants(cmd, self.layout, STAGES, 0, bytes);
             device.cmd_draw(cmd, count, 1, 0, 0);
             device.cmd_end_render_pass(cmd);
+            if history {
+                self.copy_history(device, cmd);
+                return;
+            }
             let range = vk::ImageSubresourceRange::default()
                 .aspect_mask(vk::ImageAspectFlags::COLOR)
                 .level_count(1)
@@ -306,7 +409,138 @@ impl Mask {
             device.destroy_buffer(self.buffer, None);
             device.free_memory(self.memory, None);
             self.color.destroy(device);
+            self.previous.destroy(device);
             self.depth.destroy(device);
         }
+    }
+}
+
+fn same_scene(previous: &View, view: &View) -> bool {
+    previous.sun == view.sun
+        && previous.map == view.map
+        && previous.rotation == view.rotation
+        && previous.focus == view.focus
+        && previous
+            .camera
+            .iter()
+            .zip(view.camera)
+            .all(|(a, b)| (a - b).abs() < 0.04)
+        && previous
+            .matrix
+            .iter()
+            .zip(view.matrix)
+            .all(|(a, b)| (a - b).abs() < 0.18)
+}
+
+fn transition(
+    device: &Device,
+    cmd: vk::CommandBuffer,
+    image: vk::Image,
+    old: vk::ImageLayout,
+    new: vk::ImageLayout,
+    before: vk::PipelineStageFlags,
+    after: vk::PipelineStageFlags,
+    read: vk::AccessFlags,
+    write: vk::AccessFlags,
+) {
+    let range = vk::ImageSubresourceRange::default()
+        .aspect_mask(vk::ImageAspectFlags::COLOR)
+        .layer_count(1)
+        .level_count(1);
+    let barrier = [vk::ImageMemoryBarrier::default()
+        .image(image)
+        .subresource_range(range)
+        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+        .old_layout(old)
+        .new_layout(new)
+        .src_access_mask(read)
+        .dst_access_mask(write)];
+    unsafe {
+        device.cmd_pipeline_barrier(
+            cmd,
+            before,
+            after,
+            vk::DependencyFlags::empty(),
+            &[],
+            &[],
+            &barrier,
+        );
+    }
+}
+
+impl Mask {
+    fn copy_history(&self, device: &Device, cmd: vk::CommandBuffer) {
+        let shader = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+        let src = vk::ImageLayout::TRANSFER_SRC_OPTIMAL;
+        let dst = vk::ImageLayout::TRANSFER_DST_OPTIMAL;
+        let read = vk::AccessFlags::SHADER_READ;
+        let fragment = vk::PipelineStageFlags::FRAGMENT_SHADER;
+        let transfer = vk::PipelineStageFlags::TRANSFER;
+        transition(
+            device,
+            cmd,
+            self.color.image,
+            vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+            src,
+            vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+            transfer,
+            vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+            vk::AccessFlags::TRANSFER_READ,
+        );
+        transition(
+            device,
+            cmd,
+            self.previous.image,
+            shader,
+            dst,
+            fragment,
+            transfer,
+            read,
+            vk::AccessFlags::TRANSFER_WRITE,
+        );
+        let layer = vk::ImageSubresourceLayers::default()
+            .aspect_mask(vk::ImageAspectFlags::COLOR)
+            .layer_count(1);
+        let regions = [vk::ImageCopy::default()
+            .src_subresource(layer)
+            .dst_subresource(layer)
+            .extent(vk::Extent3D {
+                width: self.extent.width,
+                height: self.extent.height,
+                depth: 1,
+            })];
+        unsafe {
+            device.cmd_copy_image(
+                cmd,
+                self.color.image,
+                src,
+                self.previous.image,
+                dst,
+                &regions,
+            );
+        }
+        transition(
+            device,
+            cmd,
+            self.previous.image,
+            dst,
+            shader,
+            transfer,
+            fragment,
+            vk::AccessFlags::TRANSFER_WRITE,
+            read,
+        );
+        transition(
+            device,
+            cmd,
+            self.color.image,
+            src,
+            shader,
+            transfer,
+            fragment,
+            vk::AccessFlags::TRANSFER_READ,
+            read,
+        );
     }
 }

@@ -15,7 +15,11 @@ mat3 lightBasis() {
 
 vec3 lightSpace(vec3 p) {
     vec3 local = (p - vec3(0, 6, 3)) * lightBasis();
+#ifdef ADAPTIVE
+    return local * vec3(1.0/96.0, 1.0/96.0, view.sun.w) + 0.5;
+#else
     return local * vec3(view.map.w, view.map.w, view.sun.w) + 0.5;
+#endif
 }
 
 vec2 encodeNormal(vec3 n) {

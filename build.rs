@@ -9,6 +9,9 @@ fn main() {
         ("course.frag", "course.frag"),
         ("course.frag", "shadowed.frag"),
         ("rays.frag", "rays.frag"),
+        ("rays.frag", "adaptive-rays.frag"),
+        ("course.frag", "adaptive.frag"),
+        ("course.vert", "adaptive.vert"),
         ("course.vert", "hybrid.vert"),
         ("course.frag", "hybrid.frag"),
         ("course.frag", "pcss.frag"),
@@ -17,16 +20,22 @@ fn main() {
         let file = format!("shaders/{name}");
         println!("cargo:rerun-if-changed={file}");
         let mut compiler = Command::new("glslang");
+        if binary.starts_with("adaptive") {
+            compiler.arg("-DADAPTIVE=1");
+        }
         if binary.starts_with("shadowed.")
             || binary.starts_with("hybrid.")
             || binary.starts_with("pcss.")
+            || binary == "adaptive.frag"
+            || binary == "adaptive.vert"
         {
             compiler.arg("-DSHADOWS=1");
         }
-        if binary.starts_with("hybrid.") {
+        if binary.starts_with("hybrid.") || binary == "adaptive.frag" || binary == "adaptive.vert" {
             compiler.arg("-DHYBRID=1");
         }
-        if binary.starts_with("hybrid.") || binary.starts_with("pcss.") {
+        if binary.starts_with("hybrid.") || binary.starts_with("pcss.") || binary == "adaptive.frag"
+        {
             compiler.arg("-DPCSS=1");
         }
         let status = compiler

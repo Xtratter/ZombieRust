@@ -58,8 +58,16 @@ layout(set=1,binding=1) uniform sampler2D visibilityMask;
 layout(location=7) in vec4 clipPosition;
 float hybridVisibility() {
     float distanceToPlayer=distance(world.xz,view.focus);
-    if(distanceToPlayer>=5.5) return softVisibility();
+    float nearLimit=3.5;
+#ifdef ADAPTIVE
+    if(view.map.w==0.0) nearLimit=2.5;
+#endif
+    if(distanceToPlayer>=nearLimit+2.0) return softVisibility();
     ivec2 size=textureSize(visibilityMask,0);
+#ifdef ADAPTIVE
+    int div=(view.map.w==3.0 || view.map.w==4.0)?3:(view.map.w==2.0?4:5);
+    size=ivec2(ceil(vec2(size)*3.0/float(div)));
+#endif
     vec2 p=(clipPosition.xy/clipPosition.w*0.5+0.5)*vec2(size)-0.5;
     ivec2 base=ivec2(floor(p));
     vec2 f=fract(p);
@@ -78,8 +86,8 @@ float hybridVisibility() {
     }
     if(weight<0.001) return softVisibility();
     float visibility=value/weight;
-    if(distanceToPlayer<=3.5) return visibility;
-    return mix(visibility,softVisibility(),smoothstep(3.5,5.5,distanceToPlayer));
+    if(distanceToPlayer<=nearLimit) return visibility;
+    return mix(visibility,softVisibility(),smoothstep(nearLimit,nearLimit+2.0,distanceToPlayer));
 }
 #endif
 float visibility() {

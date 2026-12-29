@@ -8,6 +8,9 @@ layout(location=0) out vec4 mask;
 
 struct Node { vec4 lo; vec4 hi; vec4 a; vec4 b; vec4 c; };
 layout(std430,set=1,binding=0) readonly buffer Geometry { Node nodes[]; };
+#ifdef ADAPTIVE
+layout(set=1,binding=2) uniform sampler2D historyMask;
+#endif
 
 vec3 reciprocal(vec3 d) {
     return mix(vec3(-1),vec3(1),greaterThanEqual(d,vec3(0))) / max(abs(d),vec3(0.000001));
@@ -56,6 +59,10 @@ float traceSun(vec3 p, vec3 normal) {
     mat3 basis=lightBasis();
     float radius=view.map.z;
     int samples=radius==0.0 ? 1 : 8;
+#ifdef ADAPTIVE
+    int tier=int(view.map.w);
+    if(radius>0.0) samples=tier==3?8:((tier==0 || tier==5)?2:4);
+#endif
     uint hits=0u;
     int end=int(nodes[0].lo.w);
     // Один обход дерева для всего диска. Верхняя граница расширения
@@ -72,14 +79,29 @@ float traceSun(vec3 p, vec3 normal) {
         }
         if(hi.w!=0.0) {
             Node leaf=nodes[i];
+#ifdef ADAPTIVE
+            // Если ось конуса попадает в сжатую коробку, все лучи перекрыты.
+            if(hi.w==1.0 && all(greaterThan(leaf.b.xyz,vec3(expand)))) {
+                Node inner=leaf;
+                inner.b.xyz-=expand;
+                if(hitBox(inner,origin,direction)) return 0.0;
+            }
+#endif
             for(int j=0;j<samples;j++) {
                 uint bit=1u<<uint(j);
                 if((hits & bit)!=0u) continue;
                 vec3 ray=direction+radius*(basis[0]*disk[j].x+basis[1]*disk[j].y);
+#ifdef ADAPTIVE
+                if(samples==4) {
+                    vec2 offset=vec2((j&1)==0?-0.5:0.5,(j&2)==0?-0.5:0.5);
+                    ray=direction+radius*(basis[0]*offset.x+basis[1]*offset.y);
+                }
+                if(samples==2) ray=direction+radius*(basis[0]+basis[1])*(j==0?-0.5:0.5);
+#endif
                 bool hit=hi.w==1.0 ? hitBox(leaf,origin,ray) : hitTriangle(leaf,origin,ray);
                 if(hit) hits|=bit;
             }
-            if(hits==255u || (samples==1 && hits!=0u)) return 0.0;
+            if(hits==((1u<<uint(samples))-1u)) return 0.0;
         }
         ++i;
     }
@@ -89,5 +111,25 @@ float traceSun(vec3 p, vec3 normal) {
 void main() {
     if(surface==0u || surface==6u || surface>=10u || dot(axis,view.sun.xyz)<=0.0 ||
        distance(world.xz,view.focus)>6.0) discard;
+#ifdef ADAPTIVE
+    if(view.map.w==0.0 && distance(world.xz,view.focus)>5.0) discard;
+#endif
     mask = vec4(traceSun(world,axis),length(world-view.camera.xyz),encodeNormal(axis));
+#ifdef ADAPTIVE
+    if(fract(view.map.w)>0.0){
+        mat4 previous=mat4(nodes[0].hi,nodes[0].a,nodes[0].b,nodes[0].c);
+        vec4 clip=previous*vec4(world,1.0);
+        vec2 r=view.rotation;
+        vec2 p=mat2(r.x,r.y,-r.y,r.x)*clip.xy/clip.w;
+        if(clip.w>0.0 && all(lessThan(abs(p),vec2(1.0)))) {
+            int tier=int(view.map.w);
+            int div=(tier==3 || tier==4)?3:(tier==2?4:5);
+            vec2 size=ceil(vec2(textureSize(historyMask,0))*3.0/float(div));
+            vec4 old=texelFetch(historyMask,ivec2((p*0.5+0.5)*size),0);
+            if(abs(old.y-mask.y)<0.035 && length(old.zw-mask.zw)<0.06 && abs(old.x-mask.x)<0.35) {
+                mask.x=mix(mask.x,old.x,0.25);
+            }
+        }
+    }
+#endif
 }

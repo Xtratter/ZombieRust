@@ -91,6 +91,8 @@ fn tail_stats(sorted: &[Duration]) -> (f64, usize) {
 #[derive(Default)]
 pub struct Sample {
     pub measured: Option<(f64, f64)>,
+    pub tail: Option<(f64, f64)>,
+    pub budget: Option<Duration>,
     warmup: Option<Instant>,
     start: Option<Instant>,
     last: Option<Instant>,
@@ -132,6 +134,7 @@ impl Sample {
 
     pub fn restart(&mut self) {
         self.measured = None;
+        self.tail = None;
         // Пока идёт новый прогрев, не теряем причину недавнего прерывания.
         if self
             .frozen
@@ -171,11 +174,23 @@ impl Sample {
             |p: usize| self.intervals[(count * p).div_ceil(100) - 1].as_secs_f64() * 1000.;
         let acq = self.current.acquire.share(self.initial.acquire);
         let pres = self.current.present.share(self.initial.present);
+        let exceeded = self
+            .budget
+            .map(|budget| {
+                format!(
+                    "\nOver {:.2} ms {:.2}%",
+                    budget.as_secs_f64() * 1000.,
+                    100. * self.intervals.iter().filter(|v| **v > budget).count() as f64
+                        / count as f64
+                )
+            })
+            .unwrap_or_default();
         if complete {
             self.measured = Some((count as f64 / duration, percentile(95)));
+            self.tail = Some((low, percentile(99)));
         }
         format!(
-            "{state} {:.2}s / {count} presents\n{:.1} sends/s  p95 {:.2} ms  p99 {:.2} ms\n1% Low {:.1} sends/s  Long >33.33ms {}\nSub acq {:.1}% / present {:.1}%\nRebuilds {} / errors acq {} present {}",
+            "{state} {:.2}s / {count} presents{exceeded}\n{:.1} sends/s  p95 {:.2} ms  p99 {:.2} ms\n1% Low {:.1} sends/s  Long >33.33ms {}\nSub acq {:.1}% / present {:.1}%\nRebuilds {} / errors acq {} present {}",
             duration,
             count as f64 / duration,
             percentile(95),

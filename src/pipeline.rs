@@ -12,6 +12,7 @@ type Result<T> = std::result::Result<T, vk::Result>;
 pub const CAPACITY: usize = 16384;
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 struct View {
     matrix: [f32; 16],
     rotation: [f32; 2],
@@ -37,6 +38,7 @@ pub struct Graphics {
     sun: Sun,
     focus: [f32; 2],
     status: String,
+    pub temporal: bool,
 }
 
 const STAGES: vk::ShaderStageFlags = vk::ShaderStageFlags::from_raw(
@@ -147,11 +149,13 @@ impl Graphics {
     ) {
         let radius_changed = self.sun.radius != sun.radius;
         self.sun = sun;
-        if self.requested == mode {
-            if radius_changed
+        if self.requested == mode || (self.requested.adaptive() && mode.adaptive()) {
+            let changed = self.requested != mode;
+            self.requested = mode;
+            if (radius_changed || changed)
                 && let Some(map) = self.shadow.as_ref().filter(|map| map.mask.is_some())
             {
-                self.status = map.ray_status(sun);
+                self.status = map.ray_status(sun, mode);
             }
             return;
         }
@@ -171,6 +175,7 @@ impl Graphics {
                     Shadows::Eco => "PCSS",
                     Shadows::Ray => "RT GPU + PCSS",
                     Shadows::Off => "OFF",
+                    _ => "RT 009",
                 };
                 self.status = format!(
                     "{algorithm} {}x{} D{} {} B / 2 passes",
@@ -180,7 +185,7 @@ impl Graphics {
                     map.bytes
                 );
                 if map.mask.is_some() {
-                    self.status = map.ray_status(sun);
+                    self.status = map.ray_status(sun, mode);
                 }
                 self.shadow = Some(map);
             }
@@ -268,7 +273,10 @@ impl Graphics {
                 layout = map.layout;
                 pipeline = map.pipeline;
                 if let Some(mask) = &map.mask {
-                    mask.record(device, cmd, &data, count);
+                    if self.requested.adaptive() {
+                        data.map[3] = self.requested.tier_index() as f32;
+                    }
+                    mask.record(device, cmd, &data, count, self.requested, self.temporal);
                     layout = mask.layout;
                     device.cmd_bind_descriptor_sets(
                         cmd,
@@ -290,6 +298,19 @@ impl Graphics {
             }
             device.cmd_begin_render_pass(cmd, pass, vk::SubpassContents::INLINE);
             device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, pipeline);
+            if self.requested.adaptive() && self.shadow.is_some() {
+                // После уменьшенной маски обе области задаются заново для всей сцены.
+                let area = pass.render_area;
+                device.cmd_set_viewport(
+                    cmd,
+                    0,
+                    &[vk::Viewport::default()
+                        .width(area.extent.width as f32)
+                        .height(area.extent.height as f32)
+                        .max_depth(1.)],
+                );
+                device.cmd_set_scissor(cmd, 0, &[area]);
+            }
             let bytes =
                 std::slice::from_raw_parts(std::ptr::from_ref(&data).cast(), size_of::<View>());
             device.cmd_push_constants(cmd, layout, STAGES, 0, bytes);
@@ -328,6 +349,8 @@ enum Kind {
     Shadowed,
     Pcss,
     Rays,
+    AdaptiveRays,
+    Adaptive,
     Hybrid,
     Depth,
 }
@@ -343,13 +366,14 @@ fn create_pipeline(
         device,
         match kind {
             Kind::Depth => include_bytes!(concat!(env!("OUT_DIR"), "/sun.vert.spv")),
-            Kind::Plain | Kind::Rays => {
+            Kind::Plain | Kind::Rays | Kind::AdaptiveRays => {
                 include_bytes!(concat!(env!("OUT_DIR"), "/course.vert.spv"))
             }
             Kind::Shadowed | Kind::Pcss => {
                 include_bytes!(concat!(env!("OUT_DIR"), "/shadowed.vert.spv"))
             }
             Kind::Hybrid => include_bytes!(concat!(env!("OUT_DIR"), "/hybrid.vert.spv")),
+            Kind::Adaptive => include_bytes!(concat!(env!("OUT_DIR"), "/adaptive.vert.spv")),
         },
     )?;
     let fragment = match kind {
@@ -362,6 +386,14 @@ fn create_pipeline(
             include_bytes!(concat!(env!("OUT_DIR"), "/shadowed.frag.spv")),
         ),
         Kind::Depth => Ok(vk::ShaderModule::null()),
+        Kind::Adaptive => shader(
+            device,
+            include_bytes!(concat!(env!("OUT_DIR"), "/adaptive.frag.spv")),
+        ),
+        Kind::AdaptiveRays => shader(
+            device,
+            include_bytes!(concat!(env!("OUT_DIR"), "/adaptive-rays.frag.spv")),
+        ),
         Kind::Pcss => shader(
             device,
             include_bytes!(concat!(env!("OUT_DIR"), "/pcss.frag.spv")),
@@ -432,7 +464,7 @@ fn create_pipeline(
             .depth_write_enable(true)
             .depth_compare_op(vk::CompareOp::LESS_OR_EQUAL);
         let writes = [vk::PipelineColorBlendAttachmentState::default()
-            .blend_enable(kind != Kind::Rays)
+            .blend_enable(!matches!(kind, Kind::Rays | Kind::AdaptiveRays))
             .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
             .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
             .color_blend_op(vk::BlendOp::ADD)
@@ -454,6 +486,13 @@ fn create_pipeline(
             create
         } else {
             create.color_blend_state(&blend)
+        };
+        let states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
+        let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&states);
+        let create = if matches!(kind, Kind::AdaptiveRays | Kind::Adaptive) {
+            create.dynamic_state(&dynamic)
+        } else {
+            create
         };
         let result = device.create_graphics_pipelines(vk::PipelineCache::null(), &[create], None);
         device.destroy_shader_module(vertex, None);
@@ -488,6 +527,9 @@ fn shader_headers_and_vertex_layout() {
         include_bytes!(concat!(env!("OUT_DIR"), "/rays.frag.spv")).as_slice(),
         include_bytes!(concat!(env!("OUT_DIR"), "/hybrid.vert.spv")).as_slice(),
         include_bytes!(concat!(env!("OUT_DIR"), "/hybrid.frag.spv")).as_slice(),
+        include_bytes!(concat!(env!("OUT_DIR"), "/adaptive.vert.spv")).as_slice(),
+        include_bytes!(concat!(env!("OUT_DIR"), "/adaptive.frag.spv")).as_slice(),
+        include_bytes!(concat!(env!("OUT_DIR"), "/adaptive-rays.frag.spv")).as_slice(),
     ] {
         let words = ash::util::read_spv(&mut Cursor::new(binary)).unwrap();
         assert_eq!(words[0], 0x07230203);

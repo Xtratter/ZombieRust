@@ -7,15 +7,13 @@ use crate::{
 use glam::{Vec2, vec2, vec3};
 use std::{fmt::Write, time::Instant};
 
-const ORDER: [Shadows; 8] = [
-    Shadows::Off,
-    Shadows::Eco,
+const ORDER: [Shadows; 6] = [
     Shadows::Quality,
     Shadows::Ray,
+    Shadows::Adaptive,
+    Shadows::Adaptive,
     Shadows::Ray,
     Shadows::Quality,
-    Shadows::Eco,
-    Shadows::Off,
 ];
 const TICKS: usize = 900;
 
@@ -24,9 +22,15 @@ pub struct Benchmark {
     start: Option<Instant>,
     phase: usize,
     sample: Sample,
-    results: [(f64, f64); 4],
+    results: [(f64, f64); 5],
+    tails: [(f64, f64); 5],
     report: String,
     reading: crate::monitor::hardware::Reading,
+    endurance: bool,
+    last_stage: Option<Shadows>,
+    log_at: Option<Instant>,
+    duration: std::time::Duration,
+    current: Shadows,
 }
 
 // Один и тот же 15-секундный маршрут на каждом режиме. Игровой персонаж
@@ -74,14 +78,64 @@ impl Benchmark {
             start: None,
             phase: 0,
             sample: Sample::default(),
-            results: [(0., 0.); 4],
+            results: [(0., 0.); 5],
+            tails: [(0., 0.); 5],
             report: String::from("K3 shadow test / SUBMIT / 5s + 30s\n"),
             reading: Default::default(),
+            endurance: false,
+            last_stage: None,
+            log_at: None,
+            duration: std::time::Duration::from_secs(600),
+            current: Shadows::Adaptive,
         }
     }
 
+    pub fn set_budget(&mut self, budget: std::time::Duration) {
+        self.sample.budget = Some(budget);
+    }
     pub fn mode(&self) -> Shadows {
+        if self.endurance {
+            return self.current;
+        }
         ORDER[self.phase]
+    }
+
+    pub fn endurance(&mut self) {
+        self.endurance = true;
+        self.report = "K3 adaptive / SUBMIT / 600 s\n".to_owned();
+    }
+
+    pub fn long(&self) -> bool {
+        self.endurance
+    }
+
+    pub fn change_quality(&mut self, mode: Shadows, reason: &str, now: Instant) {
+        if self.endurance && self.current != mode {
+            let elapsed = self
+                .start
+                .map_or(0., |t| now.duration_since(t).as_secs_f64());
+            let _ = writeln!(
+                self.report,
+                "{elapsed:.2}s {} -> {} / {reason}",
+                self.current.short(),
+                mode.short()
+            );
+            self.current = mode;
+        }
+    }
+
+    pub fn interrupted(&mut self, counts: Counts) -> String {
+        self.sample.interrupt(counts);
+        format!(
+            "{}\nIncomplete / {}\n{}",
+            self.report,
+            self.mode().short(),
+            self.sample.summary()
+        )
+    }
+
+    pub fn snapshot(&self) -> &str {
+        &self.report
     }
 
     pub fn pose(&self, now: Instant) -> Pose {
@@ -102,12 +156,63 @@ impl Benchmark {
 
     pub fn record(&mut self, now: Instant, counts: Counts, status: &str) -> Option<String> {
         let mode = self.mode();
+        if matches!(
+            self.reading.thermal,
+            Some("CRITICAL" | "EMERGENCY" | "SHUTDOWN")
+        ) {
+            return Some(format!(
+                "{}\nThermal stop {:?}",
+                self.interrupted(counts),
+                self.reading.thermal
+            ));
+        }
         if mode != Shadows::Off && status.starts_with("OFF") {
-            return Some(format!("K3 shadow test unavailable / {status}"));
+            return Some(format!(
+                "{}\nUnavailable / {status}",
+                self.interrupted(counts)
+            ));
         }
         self.start.get_or_insert(now);
         self.sample.record(now, counts);
+        if self.endurance {
+            let elapsed = now.duration_since(self.start.unwrap());
+            if self.last_stage != Some(mode)
+                || self
+                    .log_at
+                    .is_none_or(|t| now.duration_since(t) >= std::time::Duration::from_secs(10))
+            {
+                self.last_stage = Some(mode);
+                self.log_at = Some(now);
+                let temp =
+                    |v: Option<f64>| v.map_or_else(|| "N/A".to_owned(), |v| format!("{v:.1}"));
+                let _ = writeln!(
+                    self.report,
+                    "{:.1}s {} / CPU {} C GPU {} C / {} / RSS {} MB",
+                    elapsed.as_secs_f64(),
+                    mode.short(),
+                    temp(self.reading.cpu_temp),
+                    temp(self.reading.gpu_temp),
+                    self.reading.thermal.unwrap_or("N/A"),
+                    temp(self.reading.ram)
+                );
+            }
+            if self.sample.measured.is_some() {
+                let _ = writeln!(self.report, "{}\n{}", status, self.sample.summary());
+                self.sample.restart();
+            }
+            if elapsed >= self.duration {
+                self.sample.interrupt(counts);
+                return Some(format!(
+                    "{}\nEndurance complete {:.1}s\nFinal partial sample\n{}",
+                    self.report,
+                    elapsed.as_secs_f64(),
+                    self.sample.summary()
+                ));
+            }
+            return None;
+        }
         self.results[mode as usize] = self.sample.measured?;
+        self.tails[mode as usize] = self.sample.tail?;
         let _ = writeln!(self.report, "{}\n{}", status, self.sample.summary());
         self.phase += 1;
         let sensor = |n: Option<f64>| n.map_or_else(|| "N/A".into(), |v| format!("{v:.1}"));
@@ -119,18 +224,32 @@ impl Benchmark {
             sensor(self.reading.gpu_temp),
             self.reading.thermal.unwrap_or("N/A")
         );
-        if self.phase == 4 || self.phase == 8 {
+        if self.phase == 3 || self.phase == 6 {
+            let (low8, p998) = self.tails[Shadows::Ray as usize];
+            let (low9, p999) = self.tails[Shadows::Adaptive as usize];
+            let _ = writeln!(
+                self.report,
+                "009 vs 008 1% Low {:+.2}% p99 {:+.2}%",
+                100. * (low9 / low8 - 1.),
+                100. * (p999 / p998 - 1.)
+            );
             let (fps, p95) = self.results[Shadows::Quality as usize];
-            for (name, mode) in [("PCSS", Shadows::Eco), ("RT", Shadows::Ray)] {
+            for (name, mode) in [("RT 008", Shadows::Ray), ("RT 009", Shadows::Adaptive)] {
                 let (rate, tail) = self.results[mode as usize];
                 let loss = 100. * (1. - rate / fps);
                 let increase = 100. * (tail / p95 - 1.);
+                let criterion = if rate >= fps * 0.9 && tail <= p95 * 1.1 {
+                    "PASS"
+                } else {
+                    "FAIL"
+                };
                 let _ = writeln!(
                     self.report,
-                    "vs 007 {name} loss {loss:.2}% / p95 {increase:+.2}%"
+                    "vs 007 {name} loss {loss:.2}% / p95 {increase:+.2}% / limit {:.2} ms / {criterion}",
+                    p95 * 1.1
                 );
             }
-            if self.phase == 8 {
+            if self.phase == 6 {
                 return Some(std::mem::take(&mut self.report));
             }
             self.report.push_str("Reverse order\n");
@@ -138,6 +257,41 @@ impl Benchmark {
         self.sample.restart();
         self.start = None;
         None
+    }
+}
+
+#[test]
+fn endurance_checkpoints_and_stop() {
+    use std::time::Duration;
+    let start = Instant::now();
+    let mut test = Benchmark::new(&Level::new(), 20. / 9.);
+    test.endurance();
+    let counts = Counts::default();
+    let mut result = None;
+    for i in 0..=18000 {
+        let now = start + Duration::from_secs_f64(i as f64 / 30.);
+        if i == 900 {
+            test.change_quality(Shadows::Fast, "THERMAL", now);
+        }
+        result = test.record(now, counts, "test");
+        if i < 18000 {
+            assert!(result.is_none());
+        }
+    }
+    let report = result.unwrap();
+    assert!(report.contains("Endurance complete 600.0s"));
+    assert!(report.contains("30.00s 009 -> RT2 / THERMAL"));
+    assert!(report.contains("590.0s RT2"));
+    assert!(report.contains("p95"));
+    for heat in ["CRITICAL", "EMERGENCY", "SHUTDOWN"] {
+        let mut test = Benchmark::new(&Level::new(), 20. / 9.);
+        test.endurance();
+        test.observe(crate::monitor::hardware::Reading {
+            thermal: Some(heat),
+            ..Default::default()
+        });
+        let stopped = test.record(start, counts, "test").unwrap();
+        assert!(stopped.contains("Incomplete") && stopped.contains("Thermal stop"));
     }
 }
 
@@ -181,7 +335,7 @@ fn paired_samples_reverse_when_over_limit() {
     for slow in [false, true] {
         let mut test = Benchmark::new(&Level::new(), 20. / 9.);
         let mut now = Instant::now();
-        for phase in 0..8 {
+        for phase in 0..6 {
             assert_eq!(test.mode(), ORDER[phase]);
             let millis = if slow && test.mode() == Shadows::Ray {
                 20
@@ -199,7 +353,7 @@ fn paired_samples_reverse_when_over_limit() {
             }
             if let Some(report) = result {
                 assert!(report.contains("Reverse order"));
-                assert_eq!(report.contains("RT loss 20.00%"), slow);
+                assert_eq!(report.contains("RT 008 loss 20.00%"), slow);
                 assert_eq!(report.matches("Complete").count(), phase + 1);
                 break;
             }

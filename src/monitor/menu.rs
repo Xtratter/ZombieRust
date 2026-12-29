@@ -19,9 +19,22 @@ pub enum Choice {
     Copy,
     Diagnostics,
     Close,
+    Options,
+    Back,
+    Target,
+    Priority,
+    Load,
+    Thermal,
+    Sensitivity,
+    Min,
+    Max,
+    Pcss,
+    Temporal,
+    Reset,
+    Endurance,
 }
 
-const KEYS: [Choice; 24] = [
+const KEYS: [Choice; 25] = [
     Choice::Setting(0),
     Choice::Setting(1),
     Choice::Setting(2),
@@ -42,27 +55,48 @@ const KEYS: [Choice; 24] = [
     Choice::Azimuth,
     Choice::Elevation,
     Choice::Radius,
+    Choice::Options,
     Choice::Benchmark,
     Choice::Copy,
     Choice::Diagnostics,
     Choice::Close,
 ];
 
-fn bounds(layout: Layout, index: usize) -> (Vec2, Vec2) {
+const TUNING: [Choice; 14] = [
+    Choice::Target,
+    Choice::Priority,
+    Choice::Load,
+    Choice::Thermal,
+    Choice::Sensitivity,
+    Choice::Min,
+    Choice::Max,
+    Choice::Pcss,
+    Choice::Temporal,
+    Choice::Reset,
+    Choice::Endurance,
+    Choice::Benchmark,
+    Choice::Copy,
+    Choice::Back,
+];
+
+fn bounds(layout: Layout, index: usize, tuning: bool) -> (Vec2, Vec2) {
     let area = layout.safe_max - layout.safe_min;
     let width = (area.x * 0.42).min(layout.unit * 0.76);
-    let height = area.y * 0.071;
+    let rows = if tuning { 7 } else { 13 };
+    let gap = 0.92 / rows as f32;
+    let height = area.y * gap * 0.92;
     let left = layout.safe_min.x + area.x * 0.5 - width - layout.unit * 0.01;
     let min = vec2(
-        left + (index / 12) as f32 * (width + layout.unit * 0.02),
-        layout.safe_min.y + area.y * 0.04 + (index % 12) as f32 * area.y * 0.077,
+        left + (index / rows) as f32 * (width + layout.unit * 0.02),
+        layout.safe_min.y + area.y * 0.04 + (index % rows) as f32 * area.y * gap,
     );
     (min, min + vec2(width, height))
 }
 
-pub fn hit(layout: Layout, p: Vec2) -> Option<Choice> {
-    KEYS.into_iter().enumerate().find_map(|(i, key)| {
-        let (min, max) = bounds(layout, i);
+pub fn hit(layout: Layout, p: Vec2, tuning: bool) -> Option<Choice> {
+    let keys = if tuning { &TUNING[..] } else { &KEYS[..] };
+    keys.iter().copied().enumerate().find_map(|(i, key)| {
+        let (min, max) = bounds(layout, i, tuning);
         (p.cmpge(min).all() && p.cmple(max).all()).then_some(key)
     })
 }
@@ -76,7 +110,10 @@ pub fn render(
     resting: bool,
     save_error: bool,
     sun: Sun,
+    tuning: bool,
 ) {
+    let options = s.options;
+    let state = |enabled| if enabled { "ВКЛ" } else { "ВЫКЛ" };
     let labels = [
         "МОНИТОР",
         "ВЕРСИЯ",
@@ -94,8 +131,9 @@ pub fn render(
         "ОБНОВЛЕНИЕ",
     ];
     font.vertices.clear();
-    for (i, key) in KEYS.into_iter().enumerate() {
-        let (min, max) = bounds(layout, i);
+    let keys = if tuning { &TUNING[..] } else { &KEYS[..] };
+    for (i, key) in keys.iter().copied().enumerate() {
+        let (min, max) = bounds(layout, i, tuning);
         let on = match key {
             Choice::Setting(0) => s.enabled,
             Choice::Setting(n) if n <= 9 => s.mask & (1 << (n - 1)) != 0,
@@ -114,7 +152,8 @@ pub fn render(
                     Shadows::Off => "ВЫКЛ",
                     Shadows::Eco => "PCSS",
                     Shadows::Quality => "КАРТА 007",
-                    Shadows::Ray => "RT GPU",
+                    Shadows::Ray => "RT 008",
+                    _ => "RT 009",
                 }
             ),
             Choice::Azimuth => format!("АЗИМУТ  {}°", sun.azimuth()),
@@ -122,6 +161,31 @@ pub fn render(
             Choice::Radius => format!("СОЛНЦЕ  {:.2}°", sun.angle()),
             Choice::Benchmark => "ТЕСТ ТЕНЕЙ".to_owned(),
             Choice::Copy => "КОПИРОВАТЬ ТЕСТ".to_owned(),
+            Choice::Options => "КАЧЕСТВО И FPS".to_owned(),
+            Choice::Back => "НАЗАД".to_owned(),
+            Choice::Target => {
+                if options.hz() == 0 {
+                    "ЦЕЛЬ  БЕЗ ЛИМИТА".to_owned()
+                } else {
+                    format!("ЦЕЛЬ  {} FPS", options.hz())
+                }
+            }
+            Choice::Priority => format!(
+                "ПРИОРИТЕТ  {}",
+                crate::adaptive::PRIORITIES[options.priority]
+            ),
+            Choice::Load => format!("ВРЕМЯ КАДРА  {}", state(options.load)),
+            Choice::Thermal => format!("НАГРЕВ  {}", state(options.thermal)),
+            Choice::Sensitivity => format!(
+                "ЧУВСТВ.  {}",
+                crate::adaptive::SENSITIVITY[options.sensitivity]
+            ),
+            Choice::Min => format!("МИНИМУМ RT  {}", options.min + 1),
+            Choice::Max => format!("МАКСИМУМ RT  {}", options.max + 1),
+            Choice::Pcss => format!("ПЕРЕХОД PCSS  {}", state(options.allow_pcss)),
+            Choice::Temporal => format!("ИСТОРИЯ  {}", state(options.temporal)),
+            Choice::Reset => "СБРОС НАСТРОЕК".to_owned(),
+            Choice::Endurance => "ТЕСТ 10 МИН".to_owned(),
             Choice::Brake => format!(
                 "ТОРМОЖЕНИЕ  {}",
                 if profile == Profile::A { "А" } else { "Б" }
@@ -134,13 +198,13 @@ pub fn render(
             }
             .to_owned(),
         };
-        let label = if i < ROWS {
+        let label = if !tuning && i < ROWS {
             format!("{}  {}", labels[i], value)
         } else {
             value
         };
         let color = match key {
-            Choice::Close => vec3(0.12, 0.43, 0.40),
+            Choice::Close | Choice::Back | Choice::Options => vec3(0.12, 0.43, 0.40),
             Choice::Diagnostics => vec3(0.16, 0.35, 0.55),
             Choice::Benchmark if mode == Mode::K2 => vec3(0.18, 0.20, 0.22),
             Choice::Brake if !resting => vec3(0.18, 0.20, 0.22),
@@ -164,18 +228,21 @@ fn menu_buttons_are_separate_and_reachable() {
         true,
         false,
         Sun::default(),
+        false,
     );
     for (i, key) in KEYS.into_iter().enumerate() {
-        let (a, b) = bounds(layout, i);
+        let (a, b) = bounds(layout, i, false);
         assert!(a.cmpge(layout.safe_min).all() && b.cmple(layout.safe_max).all());
-        assert_eq!(hit(layout, (a + b) * 0.5), Some(key));
+        assert_eq!(hit(layout, (a + b) * 0.5, false), Some(key));
     }
     assert!(font.vertices.len() < 2400);
 }
 
 #[cfg(test)]
 pub fn center(layout: Layout, key: Choice) -> Vec2 {
-    let i = KEYS.iter().position(|v| *v == key).unwrap();
-    let (a, b) = bounds(layout, i);
+    let tuning = !KEYS.contains(&key);
+    let keys = if tuning { &TUNING[..] } else { &KEYS[..] };
+    let i = keys.iter().position(|v| *v == key).unwrap();
+    let (a, b) = bounds(layout, i, tuning);
     (a + b) * 0.5
 }
