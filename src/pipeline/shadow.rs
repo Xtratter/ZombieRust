@@ -3,6 +3,7 @@ use std::mem::size_of;
 
 #[derive(Default)]
 pub(super) struct Map {
+    pub mask: Option<super::mask::Mask>,
     pub bits: u32,
     pub bytes: u64,
     image: vk::Image,
@@ -175,8 +176,16 @@ impl Map {
             )?;
             self.depth_pipeline =
                 create_pipeline(device, self.pass, self.layout, self.extent, Kind::Depth)?;
-            self.pipeline =
-                create_pipeline(device, main_pass, self.layout, screen, Kind::Shadowed)?;
+            let (layout, kind) = match mode {
+                Shadows::Ray => {
+                    let mask = self.mask.insert(super::mask::Mask::default());
+                    mask.setup(device, instance, gpu, screen, self.set_layout, self.sampler)?;
+                    (mask.layout, Kind::Hybrid)
+                }
+                Shadows::Eco => (self.layout, Kind::Pcss),
+                _ => (self.layout, Kind::Shadowed),
+            };
+            self.pipeline = create_pipeline(device, main_pass, layout, screen, kind)?;
         }
         Ok(())
     }
@@ -207,6 +216,9 @@ impl Map {
     pub fn destroy(&self, device: &Device) {
         unsafe {
             device.destroy_pipeline(self.pipeline, None);
+            if let Some(mask) = &self.mask {
+                mask.destroy(device);
+            }
             device.destroy_pipeline(self.depth_pipeline, None);
             device.destroy_framebuffer(self.framebuffer, None);
             device.destroy_render_pass(self.pass, None);

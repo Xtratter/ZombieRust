@@ -11,6 +11,7 @@ mod scene;
 mod sim;
 mod state;
 mod sun;
+mod trace;
 mod vulkan;
 
 use android_activity::{
@@ -173,7 +174,7 @@ impl Game {
                     self.monitor.close();
                     self.sample = Sample::default();
                 }
-                Some(Choice::Shadows | Choice::Azimuth | Choice::Elevation) => {
+                Some(Choice::Shadows | Choice::Azimuth | Choice::Elevation | Choice::Radius) => {
                     self.sample = Sample::default();
                 }
                 Some(Choice::Close) => {
@@ -320,7 +321,7 @@ impl Game {
             })
             .unwrap_or_else(|| "-".into());
         let text = format!(
-            "ZombieRust 007 / {:?} / Brake {:?}\nMonitor {}\nShadows {}\nSun {} / {} deg\nLast stop: {}\n{:?} {}\nProcess {} / instance {} (#{})\nFirst Resume {} / pairs {}\nWindows {} / recreated {}\nPresent {} / first after {}\nUnique suboptimal {}\n{}\n{}\n{}\nTicks {} / stick {}\nPosition {:.2} {:.2} {:.2}\n{}\n{}",
+            "ZombieRust 008 / {:?} / Brake {:?}\nMonitor {}\nShadows {}\nSun {} / {} deg r {:.2}\nLast stop: {}\n{:?} {}\nProcess {} / instance {} (#{})\nFirst Resume {} / pairs {}\nWindows {} / recreated {}\nPresent {} / first after {}\nUnique suboptimal {}\n{}\n{}\n{}\nTicks {} / stick {}\nPosition {:.2} {:.2} {:.2}\n{}\n{}",
             self.scene.mode,
             self.player.profile,
             self.monitor.status(),
@@ -329,6 +330,7 @@ impl Game {
                 .map_or("pending", Renderer::shadow_status),
             self.monitor.sun.azimuth(),
             self.monitor.sun.elevation(),
+            self.monitor.sun.angle(),
             stop,
             self.scene.mode,
             self.sample.summary(),
@@ -360,6 +362,9 @@ impl Game {
         };
         if let Some(path) = app.internal_data_path() {
             let _ = std::fs::write(path.join("vulkan.txt"), &text);
+            if !self.bench_result.is_empty() {
+                let _ = std::fs::write(path.join("shadow-test.txt"), &self.bench_result);
+            }
         }
         dialog::show(app, &text);
     }
@@ -413,7 +418,8 @@ impl Game {
             self.player.profile,
             self.player.at_rest(),
         );
-        let vertices = self.scene.add_overlay(overlay);
+        self.scene.add_overlay(overlay);
+        let (vertices, nodes) = self.scene.data();
         let renderer = self.renderer.as_mut().unwrap();
         let shadows = self
             .benchmark
@@ -423,6 +429,7 @@ impl Game {
         renderer.track_frames(self.monitor.track_frames());
         renderer.draw(
             vertices,
+            nodes,
             mode,
             static_count,
             pose.projection(self.player.aspect),
@@ -460,6 +467,7 @@ impl Game {
                 if self.focused && !self.monitor.menu {
                     let now = Instant::now();
                     if let Some(test) = &mut self.benchmark {
+                        test.observe(self.monitor.reading());
                         let status = self
                             .renderer
                             .as_ref()
@@ -857,6 +865,8 @@ fn shadow_menu_resets_sample_and_benchmark_preserves_player() {
     };
     let original = game.player.pose;
     assert_eq!(game.monitor.shadows(), Shadows::Quality);
+    tap(&mut game, Choice::Shadows);
+    assert_eq!(game.monitor.shadows(), Shadows::Ray);
     tap(&mut game, Choice::Shadows);
     assert_eq!(game.monitor.shadows(), Shadows::Off);
     assert_eq!(game.sample.summary(), "Present sample: pending");

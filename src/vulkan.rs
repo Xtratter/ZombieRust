@@ -568,6 +568,7 @@ impl Renderer {
     pub fn draw(
         &mut self,
         vertices: &[Vertex],
+        nodes: &[crate::trace::Node],
         mode: Mode,
         static_count: usize,
         matrix: Mat4,
@@ -575,7 +576,7 @@ impl Renderer {
         counts: &mut Counts,
     ) -> Result<Frame> {
         let mut frame =
-            frame_result(self.submit(vertices, mode, static_count, matrix, camera, counts))?;
+            frame_result(self.submit(vertices, nodes, mode, static_count, matrix, camera, counts))?;
         if let Frame::Presented {
             suboptimal: true,
             changed,
@@ -597,6 +598,7 @@ impl Renderer {
     fn submit(
         &mut self,
         vertices: &[Vertex],
+        nodes: &[crate::trace::Node],
         mode: Mode,
         static_count: usize,
         matrix: Mat4,
@@ -630,7 +632,7 @@ impl Renderer {
             let (index, suboptimal) = acquired?;
             let image = &self.images[index as usize];
             self.graphics
-                .upload(&self.device, vertices, mode, static_count)?;
+                .upload(&self.device, vertices, nodes, mode, static_count)?;
             let begin = vk::CommandBufferBeginInfo::default()
                 .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
             self.device.begin_command_buffer(self.command, &begin)?;

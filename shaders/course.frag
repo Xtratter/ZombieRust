@@ -28,6 +28,58 @@ layout(set=0, binding=0) uniform sampler2D shadowMap;
 layout(location=5) in vec3 lightPoint;
 layout(location=6) flat in vec2 slope;
 
+#ifdef PCSS
+float softVisibility() {
+    vec2 p = lightPoint.xy;
+    ivec2 base=ivec2(floor(p));
+    float block=0.0;
+    float count=0.0;
+    const vec2 taps[8]=vec2[8](vec2(1,0),vec2(-1,0),vec2(0,1),vec2(0,-1),vec2(0.707,0.707),vec2(-0.707,0.707),vec2(0.707,-0.707),vec2(-0.707,-0.707));
+    float search = clamp(view.map.z*8.0/view.map.y,1.0,3.0);
+    for(int i=0;i<8;i++){
+        ivec2 tap=base+ivec2(round(taps[i]*search));
+        float gap=lightPoint.z+dot(slope,vec2(tap)-p)-texelFetch(shadowMap,tap,0).r;
+        if(gap>0.0){ block+=gap; count+=1.0; }
+    }
+    float radius=clamp(block / max(count,1.0) / view.sun.w * view.map.z / view.map.y,0.0,3.0);
+    float sum=0.0;
+    for(int i=0;i<8;i++){
+        ivec2 tap=ivec2(round(p+taps[i]*max(radius,0.63)));
+        float z=lightPoint.z+dot(slope,vec2(tap)-p);
+        sum+=step(z,texelFetch(shadowMap,tap,0).r);
+    }
+    return sum*0.125;
+}
+#endif
+#ifdef HYBRID
+layout(set=1,binding=1) uniform sampler2D visibilityMask;
+layout(location=7) in vec4 clipPosition;
+float hybridVisibility() {
+    float distanceToPlayer=distance(world.xz,view.focus);
+    if(distanceToPlayer>=5.5) return softVisibility();
+    ivec2 size=textureSize(visibilityMask,0);
+    vec2 p=(clipPosition.xy/clipPosition.w*0.5+0.5)*vec2(size)-0.5;
+    ivec2 base=ivec2(floor(p));
+    vec2 f=fract(p);
+    vec2 normal=encodeNormal(axis);
+    float z=length(world-eye);
+    float weight=0.0;
+    float value=0.0;
+    for(int j=0;j<4;j++){
+        ivec2 offset=ivec2(j%2,j/2);
+        vec4 m=texelFetch(visibilityMask,clamp(base+offset,ivec2(0),size-1),0);
+        vec2 w=1.0-abs(vec2(offset)-f);
+        float depthWeight=1.0-smoothstep(0.025,0.10,abs(m.y-z));
+        float normalWeight=1.0-smoothstep(0.06,0.18,length(normal-m.zw));
+        float v=w.x*w.y*depthWeight*normalWeight;
+        weight+=v; value+=v*m.x;
+    }
+    if(weight<0.001) return softVisibility();
+    float visibility=value/weight;
+    if(distanceToPlayer<=3.5) return visibility;
+    return mix(visibility,softVisibility(),smoothstep(3.5,5.5,distanceToPlayer));
+}
+#endif
 float visibility() {
     // Углы одного texel-квадрата. Смещение учитывает наклон плоскости.
     vec2 fraction = fract(lightPoint.xy);
@@ -94,7 +146,15 @@ void main() {
     float facing = max(dot(axis, sun), 0.0);
     float visible = 1.0;
 #ifdef SHADOWS
-    if (facing > 0.0) visible = visibility();
+    if (facing > 0.0) {
+#ifdef HYBRID
+        visible = hybridVisibility();
+#elif defined(PCSS)
+        visible = softVisibility();
+#else
+        visible = visibility();
+#endif
+    }
 #endif
     vec3 ambient = surface == 9u ? vec3(0.54,0.58,0.64) : vec3(0.36,0.41,0.48);
     vec3 direct = surface == 9u ? vec3(0.55) : vec3(0.69, 0.62, 0.51);

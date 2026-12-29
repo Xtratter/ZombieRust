@@ -71,6 +71,7 @@ impl Pose {
 pub struct Scene {
     vertices: Vec<Vertex>,
     static_count: usize,
+    tree: crate::trace::Tree,
     pub mode: Mode,
     material: Material,
 }
@@ -92,6 +93,7 @@ impl Scene {
         let mut scene = Self {
             vertices: Vec::new(),
             static_count: 0,
+            tree: crate::trace::Tree::default(),
             mode,
             material: Material::Classic,
         };
@@ -165,6 +167,7 @@ impl Scene {
                 );
             }
         }
+        scene.tree.seal();
         scene.static_count = scene.vertices.len();
         scene
     }
@@ -207,6 +210,14 @@ impl Scene {
 
     fn box_faces(&mut self, b: Solid, rot: Quat, offset: Vec3) {
         let (a, t) = (b.min, b.max);
+        let cast =
+            self.mode == Mode::K3 && matches!(self.material, Material::Steel | Material::Hero);
+        if cast && b.rise == 0. {
+            self.tree
+                .leaves
+                .push(crate::trace::Node::cuboid(b, rot, offset));
+        }
+        let first = self.vertices.len();
         let mut points = [
             a,
             vec3(t.x, a.y, a.z),
@@ -231,6 +242,20 @@ impl Scene {
         ] {
             self.quad(face.map(|i| points[i]), rot * n, b.color);
         }
+        if cast && b.rise != 0. {
+            self.trace_triangles(first);
+        }
+    }
+
+    fn trace_triangles(&mut self, first: usize) {
+        for tri in self.vertices[first..].chunks_exact(3) {
+            let [a, b, c] = [0, 1, 2].map(|i| Vec3::from(tri[i].position));
+            self.tree.leaves.push(crate::trace::Node::triangle(a, b, c));
+        }
+    }
+
+    pub fn data(&self) -> (&[Vertex], &[crate::trace::Node]) {
+        (&self.vertices, &self.tree.nodes)
     }
 
     fn mannequin(&mut self, pose: Pose) {
@@ -320,6 +345,7 @@ impl Scene {
             self.material = Material::Hero;
         }
         self.mannequin(pose);
+        self.tree.update(pose.feet);
         self.material = Material::Classic;
         let (anchor, pos) = input.stick.map(|(_, a, p)| (a, p)).unwrap_or_else(|| {
             let p = vec2(layout.safe_min.x, layout.safe_max.y) + vec2(0.19, -0.19) * layout.unit;

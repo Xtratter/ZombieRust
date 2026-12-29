@@ -3,6 +3,7 @@ use crate::sun::{DEPTH, Shadows, Sun, WIDTH};
 use ash::{Device, vk};
 use glam::Mat4;
 use std::{io::Cursor, mem::size_of};
+mod mask;
 #[cfg(test)]
 mod probe;
 mod shadow;
@@ -14,7 +15,7 @@ pub const CAPACITY: usize = 16384;
 struct View {
     matrix: [f32; 16],
     rotation: [f32; 2],
-    padding: [f32; 2],
+    focus: [f32; 2],
     camera: [f32; 4],
     sun: [f32; 4],
     map: [f32; 4],
@@ -34,6 +35,7 @@ pub struct Graphics {
     shadow: Option<shadow::Map>,
     requested: Shadows,
     sun: Sun,
+    focus: [f32; 2],
     status: String,
 }
 
@@ -158,13 +160,28 @@ impl Graphics {
         let mut map = shadow::Map::default();
         match map.setup(device, instance, gpu, pass, extent, mode) {
             Ok(()) => {
+                let algorithm = match mode {
+                    Shadows::Quality => "Map 007",
+                    Shadows::Eco => "PCSS",
+                    Shadows::Ray => "RT GPU + PCSS",
+                    Shadows::Off => "OFF",
+                };
                 self.status = format!(
-                    "{mode:?} {}x{} D{} {} B / 2 passes",
+                    "{algorithm} {}x{} D{} {} B / 2 passes",
                     mode.size(),
                     mode.size(),
                     map.bits,
                     map.bytes
                 );
+                if let Some(mask) = &map.mask {
+                    self.status = format!(
+                        "RT GPU {} rays 0-3.5m / blend to 5.5m / PCSS far\nMask {}x{} / {} B total / 3 passes",
+                        if sun.radius == 2 { 1 } else { 8 },
+                        mask.extent.width,
+                        mask.extent.height,
+                        mask.bytes + map.bytes
+                    );
+                }
                 self.shadow = Some(map);
             }
             Err(error) => {
@@ -182,11 +199,16 @@ impl Graphics {
         &mut self,
         device: &Device,
         vertices: &[Vertex],
+        nodes: &[crate::trace::Node],
         mode: Mode,
         static_count: usize,
     ) -> Result<()> {
         if vertices.len() > CAPACITY {
             return Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY);
+        }
+        if let Some(mask) = self.shadow.as_ref().and_then(|map| map.mask.as_ref()) {
+            mask.upload(device, nodes)?;
+            self.focus = nodes[0].focus();
         }
         // Fence прошлого кадра уже сигнализирован. HOST_COHERENT позволяет
         // передать записанные данные через последующий submit без flush.
@@ -223,7 +245,7 @@ impl Graphics {
         let data = View {
             matrix: matrix.to_cols_array(),
             rotation,
-            padding: [0.; 2],
+            focus: self.focus,
             camera,
             sun: self.sun.direction().extend(1. / DEPTH).to_array(),
             map: [0., 0., 0., 1. / WIDTH],
@@ -236,10 +258,27 @@ impl Graphics {
             device.cmd_bind_vertex_buffers(cmd, 0, &[self.buffer], &[0]);
             if let Some(map) = &self.shadow {
                 let size = self.requested.size() as f32;
-                data.map = [1. / size, WIDTH / size, 0., 1. / WIDTH];
+                data.map = [
+                    1. / size,
+                    WIDTH / size,
+                    self.sun.angle().to_radians().tan(),
+                    1. / WIDTH,
+                ];
                 map.record(device, cmd, &data, count);
                 layout = map.layout;
                 pipeline = map.pipeline;
+                if let Some(mask) = &map.mask {
+                    mask.record(device, cmd, &data, count);
+                    layout = mask.layout;
+                    device.cmd_bind_descriptor_sets(
+                        cmd,
+                        vk::PipelineBindPoint::GRAPHICS,
+                        layout,
+                        1,
+                        &[mask.set],
+                        &[],
+                    );
+                }
                 device.cmd_bind_descriptor_sets(
                     cmd,
                     vk::PipelineBindPoint::GRAPHICS,
@@ -287,6 +326,9 @@ fn shader(device: &Device, binary: &[u8]) -> Result<vk::ShaderModule> {
 enum Kind {
     Plain,
     Shadowed,
+    Pcss,
+    Rays,
+    Hybrid,
     Depth,
 }
 
@@ -301,8 +343,13 @@ fn create_pipeline(
         device,
         match kind {
             Kind::Depth => include_bytes!(concat!(env!("OUT_DIR"), "/sun.vert.spv")),
-            Kind::Plain => include_bytes!(concat!(env!("OUT_DIR"), "/course.vert.spv")),
-            Kind::Shadowed => include_bytes!(concat!(env!("OUT_DIR"), "/shadowed.vert.spv")),
+            Kind::Plain | Kind::Rays => {
+                include_bytes!(concat!(env!("OUT_DIR"), "/course.vert.spv"))
+            }
+            Kind::Shadowed | Kind::Pcss => {
+                include_bytes!(concat!(env!("OUT_DIR"), "/shadowed.vert.spv"))
+            }
+            Kind::Hybrid => include_bytes!(concat!(env!("OUT_DIR"), "/hybrid.vert.spv")),
         },
     )?;
     let fragment = match kind {
@@ -315,6 +362,18 @@ fn create_pipeline(
             include_bytes!(concat!(env!("OUT_DIR"), "/shadowed.frag.spv")),
         ),
         Kind::Depth => Ok(vk::ShaderModule::null()),
+        Kind::Pcss => shader(
+            device,
+            include_bytes!(concat!(env!("OUT_DIR"), "/pcss.frag.spv")),
+        ),
+        Kind::Rays => shader(
+            device,
+            include_bytes!(concat!(env!("OUT_DIR"), "/rays.frag.spv")),
+        ),
+        Kind::Hybrid => shader(
+            device,
+            include_bytes!(concat!(env!("OUT_DIR"), "/hybrid.frag.spv")),
+        ),
     };
     // Оба модуля нужны только при создании pipeline.
     unsafe {
@@ -373,7 +432,7 @@ fn create_pipeline(
             .depth_write_enable(true)
             .depth_compare_op(vk::CompareOp::LESS_OR_EQUAL);
         let writes = [vk::PipelineColorBlendAttachmentState::default()
-            .blend_enable(true)
+            .blend_enable(kind != Kind::Rays)
             .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
             .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
             .color_blend_op(vk::BlendOp::ADD)
@@ -425,6 +484,10 @@ fn shader_headers_and_vertex_layout() {
         include_bytes!(concat!(env!("OUT_DIR"), "/shadowed.vert.spv")).as_slice(),
         include_bytes!(concat!(env!("OUT_DIR"), "/shadowed.frag.spv")).as_slice(),
         include_bytes!(concat!(env!("OUT_DIR"), "/sun.vert.spv")).as_slice(),
+        include_bytes!(concat!(env!("OUT_DIR"), "/pcss.frag.spv")).as_slice(),
+        include_bytes!(concat!(env!("OUT_DIR"), "/rays.frag.spv")).as_slice(),
+        include_bytes!(concat!(env!("OUT_DIR"), "/hybrid.vert.spv")).as_slice(),
+        include_bytes!(concat!(env!("OUT_DIR"), "/hybrid.frag.spv")).as_slice(),
     ] {
         let words = ash::util::read_spv(&mut Cursor::new(binary)).unwrap();
         assert_eq!(words[0], 0x07230203);

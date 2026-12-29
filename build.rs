@@ -8,13 +8,26 @@ fn main() {
         ("course.vert", "shadowed.vert"),
         ("course.frag", "course.frag"),
         ("course.frag", "shadowed.frag"),
+        ("rays.frag", "rays.frag"),
+        ("course.vert", "hybrid.vert"),
+        ("course.frag", "hybrid.frag"),
+        ("course.frag", "pcss.frag"),
         ("sun.vert", "sun.vert"),
     ] {
         let file = format!("shaders/{name}");
         println!("cargo:rerun-if-changed={file}");
         let mut compiler = Command::new("glslang");
-        if binary.starts_with("shadowed.") {
+        if binary.starts_with("shadowed.")
+            || binary.starts_with("hybrid.")
+            || binary.starts_with("pcss.")
+        {
             compiler.arg("-DSHADOWS=1");
+        }
+        if binary.starts_with("hybrid.") {
+            compiler.arg("-DHYBRID=1");
+        }
+        if binary.starts_with("hybrid.") || binary.starts_with("pcss.") {
+            compiler.arg("-DPCSS=1");
         }
         let status = compiler
             .args(["-V", "--target-env", "vulkan1.1", "-o"])

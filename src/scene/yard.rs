@@ -177,6 +177,7 @@ impl Scene {
     }
 
     fn perimeter(&mut self, level: &Level) {
+        let panels = self.vertices.len();
         for (i, b) in level.solids[..4].iter().enumerate() {
             let along = if i < 2 { Vec3::X } else { Vec3::Z };
             let inward = if i < 2 { Vec3::Z } else { Vec3::X } * if i % 2 == 0 { 1. } else { -1. };
@@ -221,6 +222,7 @@ impl Scene {
                 }
             }
         }
+        self.trace_triangles(panels);
         // За пределами стен остаются только силуэты. Внутренние панели
         // и крепёж — накладки на уже существующие препятствия.
         for x in [-12., 0., 12.] {
@@ -242,6 +244,7 @@ impl Scene {
         for y in [4., 8., 11.] {
             self.block(box_at(vec3(-7.5, y, 37.5), vec3(3.2, 0.2, 3.2), STEEL));
         }
+        let tank = self.vertices.len();
         for i in 0..16 {
             let ring = |k: i32, y: f32, r: f32| {
                 let v = Vec2::from_angle(k as f32 * std::f32::consts::TAU / 16.) * r;
@@ -265,6 +268,7 @@ impl Scene {
                 );
             }
         }
+        self.trace_triangles(tank);
         for x in [-14., -10., -6.] {
             self.block(box_at(
                 vec3(x, 5., -36.),
@@ -333,7 +337,11 @@ fn shadow_projection_precision_at_rest() {
     let mut margin = 1.;
     for quarter in 0..4 {
         for low in [false, true] {
-            let sun = Sun { quarter, low };
+            let sun = Sun {
+                quarter,
+                low,
+                ..Default::default()
+            };
             for v in &scene.vertices {
                 if v.material != Material::Steel as u32 {
                     continue;

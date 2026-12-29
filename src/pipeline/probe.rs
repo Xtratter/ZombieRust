@@ -10,19 +10,12 @@ use crate::{
 use ash::{Device, Entry, Instance};
 use glam::{Mat4, Vec2, Vec3, vec2, vec3};
 const SIDE: u32 = 768;
-const SIZE: u64 = (SIDE * SIDE * 4) as u64;
-const EXTENT: vk::Extent2D = vk::Extent2D {
-    width: SIDE,
-    height: SIDE,
-};
-const FULL: vk::Extent3D = vk::Extent3D {
-    width: SIDE,
-    height: SIDE,
-    depth: 1,
-};
 const COLOR: vk::Format = vk::Format::R8G8B8A8_UNORM;
 
 struct Probe {
+    size: u64,
+    extent: vk::Extent2D,
+    full: vk::Extent3D,
     _entry: Entry,
     instance: Instance,
     gpu: vk::PhysicalDevice,
@@ -41,10 +34,22 @@ struct Probe {
     fence: vk::Fence,
     level: Level,
     scene: Scene,
+    fixture: Option<crate::trace::Tree>,
 }
 
 impl Probe {
     fn new() -> Self {
+        Self::with_size(SIDE, SIDE)
+    }
+
+    fn with_size(width: u32, height: u32) -> Self {
+        let size = (width * height * 4) as u64;
+        let extent = vk::Extent2D { width, height };
+        let full = vk::Extent3D {
+            width,
+            height,
+            depth: 1,
+        };
         unsafe {
             let entry = Entry::load().unwrap();
             let app = vk::ApplicationInfo::default()
@@ -98,14 +103,14 @@ impl Probe {
             .unwrap();
             let mut graphics = Graphics::default();
             graphics
-                .setup(&device, &types, EXTENT, depth, pass)
+                .setup(&device, &types, extent, depth, pass)
                 .unwrap();
             let image = device
                 .create_image(
                     &vk::ImageCreateInfo::default()
                         .image_type(vk::ImageType::TYPE_2D)
                         .format(COLOR)
-                        .extent(FULL)
+                        .extent(full)
                         .mip_levels(1)
                         .array_layers(1)
                         .samples(vk::SampleCountFlags::TYPE_1)
@@ -140,8 +145,8 @@ impl Probe {
                     &vk::FramebufferCreateInfo::default()
                         .render_pass(pass)
                         .attachments(&[view, graphics.depth_view])
-                        .width(SIDE)
-                        .height(SIDE)
+                        .width(width)
+                        .height(height)
                         .layers(1),
                     None,
                 )
@@ -149,7 +154,7 @@ impl Probe {
             let buffer = device
                 .create_buffer(
                     &vk::BufferCreateInfo::default()
-                        .size(SIZE)
+                        .size(size)
                         .usage(vk::BufferUsageFlags::TRANSFER_DST),
                     None,
                 )
@@ -184,6 +189,9 @@ impl Probe {
             let scene = Scene::yard(&level);
             Self {
                 _entry: entry,
+                size,
+                extent,
+                full,
                 instance,
                 gpu,
                 device,
@@ -201,6 +209,7 @@ impl Probe {
                 fence,
                 level,
                 scene,
+                fixture: None,
             }
         }
     }
@@ -228,17 +237,34 @@ impl Probe {
         let d = &self.device;
         let cmd = self.cmd;
         let g = &mut self.graphics;
-        g.configure(d, &self.instance, self.gpu, self.pass, EXTENT, mode, sun);
+        g.configure(
+            d,
+            &self.instance,
+            self.gpu,
+            self.pass,
+            self.extent,
+            mode,
+            sun,
+        );
         assert_eq!(g.shadow.is_some(), mode != Shadows::Off, "{}", g.status());
         let fixed = self.scene.static_count();
-        let data = self.scene.update(
+        self.scene.update(
             &self.level,
             pose,
             &Input::default(),
-            Layout::new(Vec2::splat(SIDE as f32), Vec2::ZERO, Vec2::ZERO),
+            Layout::new(
+                vec2(self.extent.width as f32, self.extent.height as f32),
+                Vec2::ZERO,
+                Vec2::ZERO,
+            ),
         );
+        let (data, nodes) = self.scene.data();
+        let nodes = self
+            .fixture
+            .as_ref()
+            .map_or(nodes, |tree| tree.nodes.as_slice());
         let world_count = data.iter().position(|v| v.normal == [0.; 3]).unwrap();
-        g.upload(d, data, Mode::K3, fixed).unwrap();
+        g.upload(d, data, nodes, Mode::K3, fixed).unwrap();
         unsafe {
             d.reset_fences(&[self.fence]).unwrap();
             d.begin_command_buffer(
@@ -263,7 +289,7 @@ impl Probe {
             let pass = vk::RenderPassBeginInfo::default()
                 .render_pass(self.pass)
                 .framebuffer(self.frame)
-                .render_area(vk::Rect2D::default().extent(EXTENT))
+                .render_area(vk::Rect2D::default().extent(self.extent))
                 .clear_values(&clear);
             g.record(
                 d,
@@ -299,7 +325,7 @@ impl Probe {
                             .aspect_mask(vk::ImageAspectFlags::COLOR)
                             .layer_count(1),
                     )
-                    .image_extent(FULL);
+                    .image_extent(self.full);
                 d.cmd_copy_image_to_buffer(
                     cmd,
                     self.image,
@@ -321,9 +347,9 @@ impl Probe {
                 return Vec::new();
             }
             let ptr = d
-                .map_memory(self.memory, 0, SIZE, vk::MemoryMapFlags::empty())
+                .map_memory(self.memory, 0, self.size, vk::MemoryMapFlags::empty())
                 .unwrap();
-            let pixels = std::slice::from_raw_parts(ptr.cast::<u8>(), SIZE as usize).to_vec();
+            let pixels = std::slice::from_raw_parts(ptr.cast::<u8>(), self.size as usize).to_vec();
             d.unmap_memory(self.memory);
             pixels
         }
@@ -464,6 +490,8 @@ fn gpu_shadow_readback() {
         pose,
         column,
         Sun {
+            vertical: false,
+            radius: 0,
             quarter: 1,
             low: false,
         },
@@ -505,6 +533,8 @@ fn gpu_shadow_readback() {
         pose,
         column,
         Sun {
+            vertical: false,
+            radius: 0,
             low: true,
             quarter: 0,
         },
@@ -556,6 +586,12 @@ fn gpu_fence_cost() {
     use std::time::Instant;
     let mut gpu = Probe::new();
     let mut bench = Benchmark::new(&gpu.level, 1.);
+    let sensors = crate::monitor::hardware::Worker::start(
+        crate::monitor::hardware::RAM
+            | crate::monitor::hardware::CPU_TEMP
+            | crate::monitor::hardware::GPU_TEMP
+            | crate::monitor::hardware::THERMAL,
+    );
     let mut mode = None;
     loop {
         let now = Instant::now();
@@ -573,6 +609,9 @@ fn gpu_fence_cost() {
             current,
             false,
         );
+        if let Some(data) = sensors.as_ref().and_then(|w| w.read()) {
+            bench.observe(data);
+        }
         if let Some(report) = bench.record(Instant::now(), Counts::default(), gpu.graphics.status())
         {
             println!(
@@ -634,6 +673,234 @@ fn gpu_route_checkpoints() {
             reference = frames;
         } else {
             assert_eq!(reference, frames);
+        }
+    }
+}
+
+#[test]
+#[ignore = "Программная трассировка на устройстве"]
+fn gpu_ray_visibility() {
+    let mut gpu = Probe::new();
+    let mut pose = Player::new(&gpu.level, 1.).pose;
+    let sun = Sun::default();
+    let center = vec2(0., -23.);
+    pose.feet = vec3(center.x, 0., center.y);
+    let plain = gpu.overhead(pose, center, sun, Shadows::Off);
+    let map = gpu.overhead(pose, center, sun, Shadows::Quality);
+    let ray = gpu.overhead(pose, center, sun, Shadows::Ray);
+    println!(
+        "{} nodes {}",
+        gpu.graphics.status(),
+        gpu.scene.data().1.len()
+    );
+    assert!(gpu.graphics.shadow.as_ref().unwrap().mask.is_some());
+    let repeat = gpu.overhead(pose, center, sun, Shadows::Ray);
+    assert_eq!(repeat, ray);
+    for p in [
+        vec2(-0.9, 0.6),
+        vec2(0.35, 0.2),
+        vec2(-0.25, 0.01),
+        vec2(-0.95, 0.56),
+        vec2(-1.1, 0.72),
+    ] {
+        println!(
+            "{p:?} off {:?} map {:?} ray {:?}",
+            pixel(&plain, p),
+            pixel(&map, p),
+            pixel(&ray, p)
+        );
+    }
+    assert!(pixel(&ray, vec2(-0.9, 0.6))[0] < pixel(&plain, vec2(-0.9, 0.6))[0]);
+    assert_eq!(pixel(&ray, vec2(0.35, 0.2)), pixel(&plain, vec2(0.35, 0.2)));
+    pose.feet.y = 0.8;
+    let jump = gpu.overhead(pose, center, sun, Shadows::Ray);
+    assert!(pixel(&jump, vec2(-1.55, 1.03))[0] < pixel(&ray, vec2(-1.55, 1.03))[0]);
+    pose.feet.y = 0.;
+    let landed = gpu.overhead(pose, center, sun, Shadows::Ray);
+    assert_eq!(landed, ray);
+    let column = vec2(-1.6, -2.);
+    pose.feet = vec3(-2., 0., -3.);
+    let shadow = gpu.overhead(pose, column, sun, Shadows::Ray);
+    println!(
+        "column {:?} lit {:?}",
+        pixel(&shadow, vec2(-1.5, 1.)),
+        pixel(&shadow, vec2(1., 1.5))
+    );
+    assert!(pixel(&shadow, vec2(-1.5, 1.))[0] < 80);
+    assert!(pixel(&shadow, vec2(1., 1.5))[0] > 90);
+    let edge = gpu.overhead(pose, column + vec2(-3.1, 1.), sun, Shadows::Ray);
+    let probe = vec2(1.6, 0.);
+    assert!(pixel(&edge, probe)[0] < 80);
+}
+
+// Контрольная пластина вне камеры. В тесте передаётся только её геометрия,
+// а приёмником служит реальный бетон двора.
+fn plate_width(gpu: &mut Probe, height: f32, radius: u8, distance: f32) -> f32 {
+    use crate::{
+        level::Solid,
+        trace::{Node, Tree},
+    };
+    let center = vec3(6., 0., -23.);
+    let plate = Solid {
+        min: center + vec3(-2., height, -2.),
+        max: center + vec3(0., height + 0.001, 2.),
+        rise: 0.,
+        color: Vec3::ONE,
+    };
+    let mut tree = Tree::default();
+    tree.leaves
+        .push(Node::cuboid(plate, glam::Quat::IDENTITY, Vec3::ZERO));
+    tree.seal();
+    tree.update(center);
+    gpu.fixture = Some(tree);
+    let mut pose = Player::new(&gpu.level, 1.).pose;
+    pose.feet = vec3(0., 0., -25.);
+    let sun = Sun {
+        vertical: true,
+        radius,
+        ..Default::default()
+    };
+    let half = height * 0.55f32.to_radians().tan() * 3.;
+    let eye = center + Vec3::Y * distance;
+    let matrix = Mat4::orthographic_lh(-half, half, -half, half, 0.1, 24.)
+        * Mat4::look_to_lh(eye, -Vec3::Y, Vec3::Z);
+    let pixels = gpu.render(pose, eye, matrix, sun, Shadows::Ray);
+    let row = &pixels[(SIDE * SIDE * 2) as usize..][..SIDE as usize * 4];
+    let a = row[0] as f32;
+    let b = row[row.len() - 4] as f32;
+    assert!(b - a > 60., "plate endpoints {a} {b}");
+    let threshold = |v: f32| {
+        row.chunks_exact(4)
+            .position(|rgba| rgba[0] as f32 >= a + v * (b - a))
+            .unwrap()
+    };
+    let width = (threshold(0.9) - threshold(0.1)) as f32 * 2. * half / SIDE as f32;
+    println!(
+        "height {height} radius {} camera {distance} width {width:.7} mask step {:.7}",
+        sun.angle(),
+        2. * half / 256.
+    );
+    width
+}
+
+#[test]
+#[ignore = "Реальный GPU, контрольная пластина"]
+fn gpu_plate_penumbra() {
+    let mut gpu = Probe::new();
+    let mut disk = Vec::new();
+    for i in 0..65536 {
+        let r = ((i as f64 + 0.5) / 65536.).sqrt();
+        let angle = i as f64 * 2.399963229728653;
+        disk.push((r * angle.cos()) as f32);
+    }
+    disk.sort_unstable_by(f32::total_cmp);
+    let factor = disk[58982] - disk[6553];
+    println!("reference factor {factor:.6}");
+    let mut previous = [0.; 2];
+    for h in [0.1, 1., 4.] {
+        let step = h * 0.55f32.to_radians().tan() * 6. / 256.;
+        let mut widths = [0.; 2];
+        for radius in 0..2 {
+            let sun = Sun {
+                radius,
+                ..Default::default()
+            };
+            let expected = factor * h * sun.angle().to_radians().tan();
+            let a = plate_width(&mut gpu, h, radius, 8.);
+            let b = plate_width(&mut gpu, h, radius, 16.);
+            println!(
+                "reference {expected:.7} error {:.3}%",
+                100. * (a / expected - 1.)
+            );
+            assert!((a - expected).abs() <= 0.20 * expected + step * 2.);
+            assert!((a - b).abs() <= step * 2.);
+            assert!(a > previous[radius as usize]);
+            widths[radius as usize] = a;
+        }
+        assert!(widths[1] > widths[0]);
+        assert!(plate_width(&mut gpu, h, 2, 8.) <= step * 2.);
+        previous = widths;
+    }
+}
+
+#[test]
+#[ignore = "Вывод контрольных кадров Vulkan в локальный каталог"]
+fn gpu_visual_export() {
+    let output = std::env::var_os("ZR_CAPTURE_DIR").expect("ZR_CAPTURE_DIR");
+    let path = std::path::Path::new(&output);
+    let mut gpu = Probe::with_size(1600, 720);
+    let aspect = 20. / 9.;
+    let mut player = Player::new(&gpu.level, aspect);
+    for (name, feet, yaw, pitch) in [
+        ("column", vec3(0.39, 0., -2.0), 0.19, -0.27),
+        (
+            "barrier",
+            vec3(-9.85, 0., 15.4),
+            std::f32::consts::PI,
+            -0.22,
+        ),
+        ("blue", vec3(-9.8, 0., -13.2), std::f32::consts::PI, -0.24),
+    ] {
+        player.pose.feet = feet;
+        player.pose.yaw = yaw;
+        player.pose.pitch = pitch;
+        player.camera(&gpu.level);
+        let pose = player.pose;
+        println!("{name} feet {feet:?} yaw {yaw} pitch {pitch}");
+        for (tag, mode) in [("007", Shadows::Quality), ("rt", Shadows::Ray)] {
+            let buffer = gpu.render(
+                pose,
+                pose.camera,
+                pose.projection(aspect),
+                Sun::default(),
+                mode,
+            );
+            std::fs::write(path.join(format!("{name}-{tag}.raw")), buffer).unwrap();
+            println!("{}", gpu.graphics.status());
+        }
+    }
+    let frames = std::env::var("ZR_CAPTURE_FRAMES")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(0);
+    if frames > 0 {
+        use std::io::Write;
+        let mut file = std::fs::File::create(path.join("turn.raw")).unwrap();
+        let mut actor = Player::new(&gpu.level, aspect);
+        actor.pose.feet = vec3(0.39, 0., -2.);
+        actor.pose.yaw = 0.1;
+        actor.pose.pitch = -0.27;
+        actor.camera(&gpu.level);
+        for i in 0..frames {
+            let look = if i < frames / 3 {
+                vec2(0., 0.)
+            } else {
+                vec2(0.003, 0.)
+            };
+            let stick = if i < frames / 3 {
+                vec2(0., 0.27)
+            } else {
+                Vec2::ZERO
+            };
+            for _ in 0..2 {
+                actor.step(
+                    &gpu.level,
+                    crate::sim::Command {
+                        look,
+                        stick,
+                        ..Default::default()
+                    },
+                );
+            }
+            let pose = actor.pose;
+            let data = gpu.render(
+                pose,
+                pose.camera,
+                pose.projection(aspect),
+                Sun::default(),
+                Shadows::Ray,
+            );
+            file.write_all(&data).unwrap();
         }
     }
 }

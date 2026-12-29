@@ -6,6 +6,7 @@ pub enum Shadows {
     Eco,
     #[default]
     Quality,
+    Ray,
 }
 
 impl Shadows {
@@ -13,7 +14,7 @@ impl Shadows {
         match self {
             Self::Off => 0,
             Self::Eco => 1024,
-            Self::Quality => 2048,
+            Self::Quality | Self::Ray => 2048,
         }
     }
 
@@ -21,7 +22,8 @@ impl Shadows {
         match self {
             Self::Off => Self::Eco,
             Self::Eco => Self::Quality,
-            Self::Quality => Self::Off,
+            Self::Quality => Self::Ray,
+            Self::Ray => Self::Off,
         }
     }
 }
@@ -30,10 +32,17 @@ impl Shadows {
 pub struct Sun {
     pub quarter: u8,
     pub low: bool,
+    pub radius: u8,
+    #[cfg(test)]
+    pub vertical: bool,
 }
 
 impl Sun {
     pub fn direction(self) -> Vec3 {
+        #[cfg(test)]
+        if self.vertical {
+            return Vec3::Y;
+        }
         let v = vec3(0.65, if self.low { 0.6 } else { 1. }, -0.43);
         match self.quarter % 4 {
             0 => v,
@@ -47,6 +56,10 @@ impl Sun {
     pub fn azimuth(self) -> u16 {
         let dir = self.direction();
         dir.x.atan2(dir.z).to_degrees().rem_euclid(360.).round() as u16
+    }
+
+    pub fn angle(self) -> f32 {
+        [0.27, 0.55, 0.][self.radius as usize % 3]
     }
 
     pub fn elevation(self) -> u16 {
@@ -72,8 +85,16 @@ pub fn project(point: Vec3, sun: Sun) -> Vec3 {
 #[test]
 fn sunlight_angle_length_and_rotation() {
     for low in [false, true] {
-        let sun = Sun { low, quarter: 0 };
-        let next = Sun { low, quarter: 1 };
+        let sun = Sun {
+            low,
+            quarter: 0,
+            ..Default::default()
+        };
+        let next = Sun {
+            low,
+            quarter: 1,
+            ..Default::default()
+        };
         let height = 3.2;
         let endpoint = |s: Sun| {
             let dir = s.direction();

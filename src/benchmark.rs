@@ -7,10 +7,12 @@ use crate::{
 use glam::{Vec2, vec2, vec3};
 use std::{fmt::Write, time::Instant};
 
-const ORDER: [Shadows; 6] = [
+const ORDER: [Shadows; 8] = [
     Shadows::Off,
     Shadows::Eco,
     Shadows::Quality,
+    Shadows::Ray,
+    Shadows::Ray,
     Shadows::Quality,
     Shadows::Eco,
     Shadows::Off,
@@ -22,8 +24,9 @@ pub struct Benchmark {
     start: Option<Instant>,
     phase: usize,
     sample: Sample,
-    results: [(f64, f64); 3],
+    results: [(f64, f64); 4],
     report: String,
+    reading: crate::monitor::hardware::Reading,
 }
 
 // Один и тот же 15-секундный маршрут на каждом режиме. Игровой персонаж
@@ -71,8 +74,9 @@ impl Benchmark {
             start: None,
             phase: 0,
             sample: Sample::default(),
-            results: [(0., 0.); 3],
+            results: [(0., 0.); 4],
             report: String::from("K3 shadow test / SUBMIT / 5s + 30s\n"),
+            reading: Default::default(),
         }
     }
 
@@ -92,6 +96,10 @@ impl Benchmark {
         self.poses[index].interpolate(self.poses[index + 1], tick.fract() as f32)
     }
 
+    pub fn observe(&mut self, data: crate::monitor::hardware::Reading) {
+        self.reading = data;
+    }
+
     pub fn record(&mut self, now: Instant, counts: Counts, status: &str) -> Option<String> {
         let mode = self.mode();
         if mode != Shadows::Off && status.starts_with("OFF") {
@@ -102,16 +110,27 @@ impl Benchmark {
         self.results[mode as usize] = self.sample.measured?;
         let _ = writeln!(self.report, "{}\n{}", status, self.sample.summary());
         self.phase += 1;
-        if self.phase == 3 || self.phase == 6 {
-            let (fps, p95) = self.results[0];
-            let mut repeat = false;
-            for (name, (rate, tail)) in ["Eco", "Quality"].into_iter().zip(&self.results[1..]) {
+        let sensor = |n: Option<f64>| n.map_or_else(|| "N/A".into(), |v| format!("{v:.1}"));
+        let _ = writeln!(
+            self.report,
+            "RSS {} MB CPU {} C GPU {} C thermal {}",
+            sensor(self.reading.ram),
+            sensor(self.reading.cpu_temp),
+            sensor(self.reading.gpu_temp),
+            self.reading.thermal.unwrap_or("N/A")
+        );
+        if self.phase == 4 || self.phase == 8 {
+            let (fps, p95) = self.results[Shadows::Quality as usize];
+            for (name, mode) in [("PCSS", Shadows::Eco), ("RT", Shadows::Ray)] {
+                let (rate, tail) = self.results[mode as usize];
                 let loss = 100. * (1. - rate / fps);
                 let increase = 100. * (tail / p95 - 1.);
-                let _ = writeln!(self.report, "{name} loss {loss:.2}% / p95 {increase:+.2}%");
-                repeat |= loss > 10. || increase > 10.;
+                let _ = writeln!(
+                    self.report,
+                    "vs 007 {name} loss {loss:.2}% / p95 {increase:+.2}%"
+                );
             }
-            if self.phase == 6 || !repeat {
+            if self.phase == 8 {
                 return Some(std::mem::take(&mut self.report));
             }
             self.report.push_str("Reverse order\n");
@@ -162,9 +181,9 @@ fn paired_samples_reverse_when_over_limit() {
     for slow in [false, true] {
         let mut test = Benchmark::new(&Level::new(), 20. / 9.);
         let mut now = Instant::now();
-        for phase in 0..if slow { 6 } else { 3 } {
+        for phase in 0..8 {
             assert_eq!(test.mode(), ORDER[phase]);
-            let millis = if slow && test.mode() == Shadows::Quality {
+            let millis = if slow && test.mode() == Shadows::Ray {
                 20
             } else {
                 16
@@ -179,7 +198,8 @@ fn paired_samples_reverse_when_over_limit() {
                 assert!(i * millis < 35000 + millis * 2);
             }
             if let Some(report) = result {
-                assert_eq!(report.contains("Reverse order"), slow);
+                assert!(report.contains("Reverse order"));
+                assert_eq!(report.contains("RT loss 20.00%"), slow);
                 assert_eq!(report.matches("Complete").count(), phase + 1);
                 break;
             }

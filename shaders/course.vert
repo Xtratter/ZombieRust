@@ -10,6 +10,9 @@ layout(location=1) out vec3 world;
 layout(location=2) out vec3 axis;
 layout(location=3) flat out uint surface;
 layout(location=4) out vec3 eye;
+#ifdef HYBRID
+layout(location=7) out vec4 clipPosition;
+#endif
 #ifdef SHADOWS
 layout(location=5) out vec3 lightPoint;
 layout(location=6) flat out vec2 slope;
@@ -46,4 +49,7 @@ void main() {
     }
     vec2 r = view.rotation;
     gl_Position.xy = mat2(r.x, r.y, -r.y, r.x) * gl_Position.xy;
+#ifdef HYBRID
+    clipPosition=gl_Position;
+#endif
 }

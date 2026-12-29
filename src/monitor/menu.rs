@@ -14,12 +14,13 @@ pub enum Choice {
     Shadows,
     Azimuth,
     Elevation,
+    Radius,
     Benchmark,
     Diagnostics,
     Close,
 }
 
-const KEYS: [Choice; 22] = [
+const KEYS: [Choice; 23] = [
     Choice::Setting(0),
     Choice::Setting(1),
     Choice::Setting(2),
@@ -39,6 +40,7 @@ const KEYS: [Choice; 22] = [
     Choice::Shadows,
     Choice::Azimuth,
     Choice::Elevation,
+    Choice::Radius,
     Choice::Benchmark,
     Choice::Diagnostics,
     Choice::Close,
@@ -47,11 +49,11 @@ const KEYS: [Choice; 22] = [
 fn bounds(layout: Layout, index: usize) -> (Vec2, Vec2) {
     let area = layout.safe_max - layout.safe_min;
     let width = (area.x * 0.42).min(layout.unit * 0.76);
-    let height = area.y * 0.077;
+    let height = area.y * 0.071;
     let left = layout.safe_min.x + area.x * 0.5 - width - layout.unit * 0.01;
     let min = vec2(
-        left + (index / 11) as f32 * (width + layout.unit * 0.02),
-        layout.safe_min.y + area.y * 0.04 + (index % 11) as f32 * area.y * 0.084,
+        left + (index / 12) as f32 * (width + layout.unit * 0.02),
+        layout.safe_min.y + area.y * 0.04 + (index % 12) as f32 * area.y * 0.077,
     );
     (min, min + vec2(width, height))
 }
@@ -108,12 +110,14 @@ pub fn render(
                 "ТЕНИ  {}",
                 match s.shadows {
                     Shadows::Off => "ВЫКЛ",
-                    Shadows::Eco => "ЭКОНОМ",
-                    Shadows::Quality => "КАЧЕСТВО",
+                    Shadows::Eco => "PCSS",
+                    Shadows::Quality => "КАРТА 007",
+                    Shadows::Ray => "RT GPU",
                 }
             ),
             Choice::Azimuth => format!("АЗИМУТ  {}°", sun.azimuth()),
             Choice::Elevation => format!("ВЫСОТА  {}°", sun.elevation()),
+            Choice::Radius => format!("СОЛНЦЕ  {:.2}°", sun.angle()),
             Choice::Benchmark => "ТЕСТ ТЕНЕЙ".to_owned(),
             Choice::Brake => format!(
                 "ТОРМОЖЕНИЕ  {}",

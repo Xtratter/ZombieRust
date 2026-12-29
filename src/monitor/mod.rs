@@ -1,5 +1,5 @@
 mod font;
-mod hardware;
+pub(crate) mod hardware;
 mod menu;
 mod settings;
 
@@ -22,7 +22,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: &str = "0.3.2-K3 #007";
+const VERSION: &str = "0.3.3-K3 #008";
 
 #[derive(Default)]
 struct Rate {
@@ -192,6 +192,7 @@ impl Monitor {
                         Choice::Shadows => self.settings.shadows = self.settings.shadows.next(),
                         Choice::Azimuth => self.sun.quarter = (self.sun.quarter + 1) % 4,
                         Choice::Elevation => self.sun.low = !self.sun.low,
+                        Choice::Radius => self.sun.radius = (self.sun.radius + 1) % 3,
                         _ => {}
                     }
                     if matches!(key, Choice::Setting(_) | Choice::Shadows) {
@@ -253,6 +254,10 @@ impl Monitor {
 
     pub fn status(&self) -> &'static str {
         if self.settings.enabled { "ON" } else { "OFF" }
+    }
+
+    pub fn reading(&self) -> Reading {
+        self.reading
     }
 
     pub fn shadows(&self) -> Shadows {

@@ -74,6 +74,7 @@ impl Settings {
                 "0" => Shadows::Off,
                 "1" => Shadows::Eco,
                 "2" => Shadows::Quality,
+                "3" => Shadows::Ray,
                 _ => return None,
             },
             _ => return None,
@@ -153,11 +154,11 @@ fn shadow_settings_upgrade_and_round_trip() {
     let path = std::env::temp_dir().join(format!("zr-shadow-{}.test", std::process::id()));
     let mut previous = Settings::parse("v1 0 123 0 1 2 0").unwrap();
     assert_eq!(previous.shadows, Shadows::Quality);
-    for mode in [Shadows::Off, Shadows::Eco, Shadows::Quality] {
+    for mode in [Shadows::Off, Shadows::Eco, Shadows::Quality, Shadows::Ray] {
         previous.shadows = mode;
         previous.save(&path).unwrap();
         assert_eq!(Settings::load(&path), previous);
     }
     fs::remove_file(path).unwrap();
-    assert!(Settings::parse("v2 1 511 0 0 0 0 3").is_none());
+    assert!(Settings::parse("v2 1 511 0 0 0 0 4").is_none());
 }
