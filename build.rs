@@ -4,6 +4,7 @@ fn main() {
     let output = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     println!("cargo:rerun-if-changed=shaders/light.glsl");
     println!("cargo:rerun-if-changed=shaders/materials.glsl");
+    println!("cargo:rerun-if-changed=shaders/materials-rc1.glsl");
     for (name, binary) in [
         ("course.vert", "course.vert"),
         ("course.vert", "shadowed.vert"),
@@ -25,6 +26,8 @@ fn main() {
         ("course.vert", "pbr-shadowed.vert"),
         ("course.vert", "pbr-hybrid.vert"),
         ("course.vert", "pbr-adaptive.vert"),
+        ("course-rc1.vert", "pbr-rc1-adaptive.vert"),
+        ("course-rc1.frag", "pbr-rc1-adaptive.frag"),
         ("sun.vert", "sun.vert"),
     ] {
         let file = format!("shaders/{name}");
@@ -35,7 +38,7 @@ fn main() {
             compiler.arg("-DPBR=1");
         }
         let output_name = binary;
-        let binary = binary_name;
+        let binary = binary_name.strip_prefix("rc1-").unwrap_or(binary_name);
         if binary.starts_with("adaptive") {
             compiler.arg("-DADAPTIVE=1");
         }

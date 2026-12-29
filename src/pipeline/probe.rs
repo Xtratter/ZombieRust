@@ -35,6 +35,9 @@ struct Probe {
     level: Level,
     scene: Scene,
     fixture: Option<crate::trace::Tree>,
+    timestamp_bits: u32,
+    timestamp_period: f64,
+    variants: Vec<vk::Pipeline>,
 }
 
 impl Probe {
@@ -81,6 +84,9 @@ impl Probe {
                 .iter()
                 .position(|q| q.queue_flags.contains(vk::QueueFlags::GRAPHICS))
                 .unwrap() as u32;
+            let timestamp_bits = instance.get_physical_device_queue_family_properties(gpu)
+                [family as usize]
+                .timestamp_valid_bits;
             let queues = [vk::DeviceQueueCreateInfo::default()
                 .queue_family_index(family)
                 .queue_priorities(&[1.])];
@@ -211,6 +217,9 @@ impl Probe {
                 level,
                 scene,
                 fixture: None,
+                timestamp_bits,
+                timestamp_period: props.limits.timestamp_period as f64,
+                variants: Vec::new(),
             }
         }
     }
@@ -224,6 +233,74 @@ impl Probe {
         mode: Shadows,
     ) -> Vec<u8> {
         self.submit(pose, camera, matrix, sun, mode, true)
+    }
+
+    fn setup_profile(&mut self) {
+        let d = &self.device;
+        self.graphics.configure(
+            d,
+            &self.instance,
+            self.gpu,
+            self.pass,
+            self.extent,
+            Shadows::Adaptive,
+            Sun::default(),
+        );
+        let layout = self.graphics.materials.as_ref().unwrap().layout;
+        for (normal, mode) in [(true, 0), (false, 0), (true, 1), (true, 2)] {
+            self.variants.push(
+                super::create_variant(
+                    d,
+                    self.pass,
+                    layout,
+                    self.extent,
+                    super::Kind::Adaptive,
+                    Some(normal),
+                    Some(mode),
+                )
+                .unwrap(),
+            );
+        }
+        println!(
+            "Frame {}x{} / {} / {} / valid bits {} / ns per tick {}",
+            self.extent.width,
+            self.extent.height,
+            self.graphics.status(),
+            self.graphics.material_status(),
+            self.timestamp_bits,
+            self.timestamp_period
+        );
+        if self.timestamp_bits > 0 && self.timestamp_period > 0. {
+            let create = vk::QueryPoolCreateInfo::default()
+                .query_type(vk::QueryType::TIMESTAMP)
+                .query_count(4);
+            self.graphics.timing = unsafe { d.create_query_pool(&create, None) }.ok();
+        }
+    }
+
+    fn variant(&mut self, n: usize) {
+        self.graphics.pbr = n != 0;
+        self.graphics.normals = true;
+        self.graphics.diagnostic = n.checked_sub(1).and_then(|i| self.variants.get(i).copied());
+    }
+
+    fn elapsed_gpu(&self) -> Option<[f64; 3]> {
+        let mut ticks = [0u64; 4];
+        let pool = self.graphics.timing?;
+        unsafe {
+            self.device
+                .get_query_pool_results(
+                    pool,
+                    0,
+                    &mut ticks,
+                    vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT,
+                )
+                .ok()?;
+        }
+        let mask = u64::MAX >> (64 - self.timestamp_bits);
+        Some(std::array::from_fn(|i| {
+            (ticks[i + 1].wrapping_sub(ticks[i]) & mask) as f64 * self.timestamp_period / 1e6
+        }))
     }
 
     fn submit(
@@ -379,6 +456,12 @@ impl Drop for Probe {
             d.destroy_fence(self.fence, None);
             d.destroy_command_pool(self.pool, None);
             d.destroy_framebuffer(self.frame, None);
+            for pipeline in self.variants.drain(..) {
+                d.destroy_pipeline(pipeline, None);
+            }
+            if let Some(pool) = self.graphics.timing.take() {
+                d.destroy_query_pool(pool, None);
+            }
             self.graphics.destroy(d);
             d.destroy_render_pass(self.pass, None);
             d.destroy_image_view(self.view, None);
@@ -396,6 +479,91 @@ fn pixel(data: &[u8], offset: Vec2) -> [u8; 3] {
     let pos = (offset + Vec2::splat(4.)) * (SIDE as f32 / 8.);
     let i = (pos.y as usize * SIDE as usize + pos.x as usize) * 4;
     data[i..i + 3].try_into().unwrap()
+}
+
+#[test]
+#[ignore = "Диагностика стоимости материалов на одинаковых позах"]
+fn gpu_profile_materials() {
+    use std::time::{Duration, Instant};
+    for (width, height) in [(768, 768), (2400, 1080)] {
+        let mut gpu = Probe::with_size(width, height);
+        gpu.setup_profile();
+        let aspect = width as f32 / height as f32;
+        let start = Instant::now();
+        let mut bench = crate::benchmark::Benchmark::new(&gpu.level, aspect);
+        bench.record(start, Default::default(), "test");
+        let mut frames = Vec::new();
+        let names = ["Classic", "RC1", "NoNormals", "NoMap", "NoSpecular", "RC2"];
+        for n in 0..names.len() {
+            gpu.variant(n);
+            let p = bench.pose(start + Duration::from_secs(1));
+            let frame = gpu.render(
+                p,
+                p.camera,
+                p.projection(aspect),
+                Sun::default(),
+                Shadows::Adaptive,
+            );
+            let diff = frames.get(1).map_or(0, |base: &Vec<u8>| {
+                frame.iter().zip(base).filter(|(x, y)| x != y).count()
+            });
+            println!("{} changed bytes vs RC1 {diff}", names[n]);
+            if (2..=4).contains(&n) {
+                assert!(diff > 0);
+            }
+            frames.push(frame);
+        }
+        for round in 0..2 {
+            for offset in 0..names.len() {
+                let n = if round == 0 {
+                    offset
+                } else {
+                    names.len() - 1 - offset
+                };
+                gpu.variant(n);
+                let mut times = Vec::new();
+                let mut gpu_times = [0.; 3];
+                for step in 0..72 {
+                    let pose = bench.pose(start + Duration::from_millis(step * 215));
+                    let begin = Instant::now();
+                    gpu.submit(
+                        pose,
+                        pose.camera,
+                        pose.projection(aspect),
+                        Sun::default(),
+                        Shadows::Adaptive,
+                        false,
+                    );
+                    let elapsed = begin.elapsed().as_secs_f64() * 1000.;
+                    if step >= 8 {
+                        times.push(elapsed);
+                        if let Some(dt) = gpu.elapsed_gpu() {
+                            for i in 0..3 {
+                                gpu_times[i] += dt[i];
+                            }
+                        }
+                    }
+                }
+                times.sort_by(f64::total_cmp);
+                let mean = times.iter().sum::<f64>() / times.len() as f64;
+                let p95 = times[(times.len() * 95).div_ceil(100) - 1];
+                let gpu_ms = if gpu_times[2] > 0. {
+                    format!(
+                        "{:.3}/{:.3}/{:.3}",
+                        gpu_times[0] / 64.,
+                        gpu_times[1] / 64.,
+                        gpu_times[2] / 64.
+                    )
+                } else {
+                    "N/A".to_owned()
+                };
+                println!(
+                    "{width}x{height} {round} {} mean {mean:.3} p95 {p95:.3} GPU {gpu_ms}",
+                    names[n]
+                );
+            }
+        }
+    }
 }
 
 #[test]

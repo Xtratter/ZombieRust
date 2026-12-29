@@ -44,6 +44,10 @@ pub struct Graphics {
     material_error: Option<vk::Result>,
     pub pbr: bool,
     pub normals: bool,
+    #[cfg(test)]
+    timing: Option<vk::QueryPool>,
+    #[cfg(test)]
+    diagnostic: Option<vk::Pipeline>,
 }
 
 const STAGES: vk::ShaderStageFlags = vk::ShaderStageFlags::from_raw(
@@ -351,6 +355,11 @@ impl Graphics {
             let mut layout = self.layout;
             let mut pipeline = self.pipeline;
             let materials = self.active_materials();
+            #[cfg(test)]
+            if let Some(pool) = self.timing {
+                device.cmd_reset_query_pool(cmd, pool, 0, 4);
+                device.cmd_write_timestamp(cmd, vk::PipelineStageFlags::TOP_OF_PIPE, pool, 0);
+            }
             device.cmd_bind_vertex_buffers(cmd, 0, &[self.buffer], &[0]);
             if let Some(map) = &self.shadow {
                 let size = self.requested.size() as f32;
@@ -361,6 +370,15 @@ impl Graphics {
                     1. / WIDTH,
                 ];
                 map.record(device, cmd, &data, count);
+                #[cfg(test)]
+                if let Some(pool) = self.timing {
+                    device.cmd_write_timestamp(
+                        cmd,
+                        vk::PipelineStageFlags::BOTTOM_OF_PIPE,
+                        pool,
+                        1,
+                    );
+                }
                 layout = map.layout;
                 pipeline = map.pipeline;
                 if let Some(mask) = &map.mask {
@@ -368,6 +386,15 @@ impl Graphics {
                         data.map[3] = self.requested.tier_index() as f32;
                     }
                     mask.record(device, cmd, &data, count, self.requested, self.temporal);
+                    #[cfg(test)]
+                    if let Some(pool) = self.timing {
+                        device.cmd_write_timestamp(
+                            cmd,
+                            vk::PipelineStageFlags::BOTTOM_OF_PIPE,
+                            pool,
+                            2,
+                        );
+                    }
                     layout = mask.layout;
                     if let Some(m) = materials {
                         layout = m.layout;
@@ -396,6 +423,10 @@ impl Graphics {
             if let Some(m) = materials {
                 layout = m.layout;
                 pipeline = m.pipelines[self.normals as usize];
+                #[cfg(test)]
+                if let Some(variant) = self.diagnostic {
+                    pipeline = variant;
+                }
                 device.cmd_bind_descriptor_sets(
                     cmd,
                     vk::PipelineBindPoint::GRAPHICS,
@@ -425,6 +456,10 @@ impl Graphics {
             device.cmd_push_constants(cmd, layout, STAGES, 0, bytes);
             device.cmd_draw(cmd, count, 1, 0, 0);
             device.cmd_end_render_pass(cmd);
+            #[cfg(test)]
+            if let Some(pool) = self.timing {
+                device.cmd_write_timestamp(cmd, vk::PipelineStageFlags::BOTTOM_OF_PIPE, pool, 3);
+            }
         }
     }
 
@@ -485,9 +520,24 @@ fn create_material_pipeline(
     kind: Kind,
     normals: Option<bool>,
 ) -> Result<vk::Pipeline> {
+    create_variant(device, pass, layout, extent, kind, normals, None)
+}
+
+fn create_variant(
+    device: &Device,
+    pass: vk::RenderPass,
+    layout: vk::PipelineLayout,
+    extent: vk::Extent2D,
+    kind: Kind,
+    normals: Option<bool>,
+    rc1: Option<u32>,
+) -> Result<vk::Pipeline> {
     let vertex = shader(
         device,
         match (kind, normals.is_some()) {
+            (Kind::Adaptive, true) if rc1.is_some() => {
+                include_bytes!(concat!(env!("OUT_DIR"), "/pbr-rc1-adaptive.vert.spv"))
+            }
             (Kind::Plain, true) => include_bytes!(concat!(env!("OUT_DIR"), "/pbr-course.vert.spv")),
             (Kind::Shadowed | Kind::Pcss, true) => {
                 include_bytes!(concat!(env!("OUT_DIR"), "/pbr-shadowed.vert.spv"))
@@ -522,6 +572,9 @@ fn create_material_pipeline(
             Kind::Pcss => include_bytes!(concat!(env!("OUT_DIR"), "/pbr-pcss.frag.spv")).as_slice(),
             Kind::Hybrid => {
                 include_bytes!(concat!(env!("OUT_DIR"), "/pbr-hybrid.frag.spv")).as_slice()
+            }
+            Kind::Adaptive if rc1.is_some() => {
+                include_bytes!(concat!(env!("OUT_DIR"), "/pbr-rc1-adaptive.frag.spv")).as_slice()
             }
             Kind::Adaptive => {
                 include_bytes!(concat!(env!("OUT_DIR"), "/pbr-adaptive.frag.spv")).as_slice()
@@ -581,14 +634,23 @@ fn create_material_pipeline(
                 .module(fragment)
                 .name(c"main"),
         ];
-        let entry = [vk::SpecializationMapEntry {
-            constant_id: 0,
-            offset: 0,
-            size: 4,
-        }];
-        let flag = u32::from(normals.unwrap_or(false)).to_ne_bytes();
+        let entry = [
+            vk::SpecializationMapEntry {
+                constant_id: 0,
+                offset: 0,
+                size: 4,
+            },
+            vk::SpecializationMapEntry {
+                constant_id: 1,
+                offset: 4,
+                size: 4,
+            },
+        ];
+        let mut flag = [0u8; 8];
+        flag[..4].copy_from_slice(&u32::from(normals.unwrap_or(false)).to_ne_bytes());
+        flag[4..].copy_from_slice(&rc1.unwrap_or(0).to_ne_bytes());
         let specialization = vk::SpecializationInfo::default()
-            .map_entries(&entry)
+            .map_entries(&entry[..if rc1.is_some() { 2 } else { 1 }])
             .data(&flag);
         if normals.is_some() {
             stages[1] = stages[1].specialization_info(&specialization);
@@ -706,6 +768,8 @@ fn shader_headers_and_vertex_layout() {
         include_bytes!(concat!(env!("OUT_DIR"), "/pbr-shadowed.vert.spv")).as_slice(),
         include_bytes!(concat!(env!("OUT_DIR"), "/pbr-hybrid.vert.spv")).as_slice(),
         include_bytes!(concat!(env!("OUT_DIR"), "/pbr-adaptive.vert.spv")).as_slice(),
+        include_bytes!(concat!(env!("OUT_DIR"), "/pbr-rc1-adaptive.vert.spv")).as_slice(),
+        include_bytes!(concat!(env!("OUT_DIR"), "/pbr-rc1-adaptive.frag.spv")).as_slice(),
     ] {
         let words = ash::util::read_spv(&mut Cursor::new(binary)).unwrap();
         assert_eq!(words[0], 0x07230203);
