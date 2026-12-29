@@ -158,6 +158,8 @@ struct Image {
 
 pub struct Renderer {
     surface: Surface,
+    gpu: vk::PhysicalDevice,
+    transform: vk::SurfaceTransformFlagsKHR,
     device: Device,
     swap: khr::swapchain::Device,
     chain: vk::SwapchainKHR,
@@ -174,7 +176,7 @@ pub struct Renderer {
 }
 
 pub enum Frame {
-    Presented,
+    Presented { suboptimal: bool, changed: bool },
     Retry,
     Rebuild(Event),
 }
@@ -198,6 +200,8 @@ impl Renderer {
             let queue = device.get_device_queue(family, 0);
             let mut renderer = Self {
                 surface,
+                gpu,
+                transform: vk::SurfaceTransformFlagsKHR::IDENTITY,
                 device,
                 swap,
                 queue,
@@ -263,6 +267,7 @@ impl Renderer {
                 return Err(vk::Result::NOT_READY);
             }
             self.extent = extent;
+            self.transform = caps.current_transform;
             let alpha = [
                 vk::CompositeAlphaFlagsKHR::OPAQUE,
                 vk::CompositeAlphaFlagsKHR::INHERIT,
@@ -416,7 +421,23 @@ impl Renderer {
     }
 
     pub fn draw(&mut self, vertices: &[Vertex], matrix: Mat4) -> Result<Frame> {
-        frame_result(self.submit(vertices, matrix))
+        let mut frame = frame_result(self.submit(vertices, matrix))?;
+        if let Frame::Presented {
+            suboptimal: true,
+            changed,
+        } = &mut frame
+        {
+            // При несовпадении preTransform и currentTransform Android может
+            // постоянно возвращать SUBOPTIMAL. Кадр принят, пересоздаём
+            // swapchain только при изменении реальных параметров поверхности.
+            let caps = unsafe {
+                self.surface
+                    .loader
+                    .get_physical_device_surface_capabilities(self.gpu, self.surface.handle)?
+            };
+            *changed = surface_changed(self.transform, self.extent, &caps);
+        }
+        Ok(frame)
     }
 
     fn submit(&mut self, vertices: &[Vertex], matrix: Mat4) -> Result<bool> {
@@ -488,10 +509,21 @@ impl Renderer {
     }
 }
 
+fn surface_changed(
+    transform: vk::SurfaceTransformFlagsKHR,
+    extent: vk::Extent2D,
+    caps: &vk::SurfaceCapabilitiesKHR,
+) -> bool {
+    transform != caps.current_transform
+        || (caps.current_extent.width != u32::MAX && extent != caps.current_extent)
+}
+
 fn frame_result(result: Result<bool>) -> Result<Frame> {
     match result {
-        Ok(false) => Ok(Frame::Presented),
-        Ok(true) => Ok(Frame::Rebuild(Event::Suboptimal)),
+        Ok(suboptimal) => Ok(Frame::Presented {
+            suboptimal,
+            changed: false,
+        }),
         Err(vk::Result::TIMEOUT | vk::Result::NOT_READY) => Ok(Frame::Retry),
         Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => Ok(Frame::Rebuild(Event::OutOfDate)),
         Err(vk::Result::ERROR_SURFACE_LOST_KHR) => Ok(Frame::Rebuild(Event::SurfaceLost)),
@@ -501,10 +533,19 @@ fn frame_result(result: Result<bool>) -> Result<Frame> {
 
 #[test]
 fn swapchain_results() {
-    assert!(matches!(frame_result(Ok(false)), Ok(Frame::Presented)));
+    assert!(matches!(
+        frame_result(Ok(false)),
+        Ok(Frame::Presented {
+            suboptimal: false,
+            changed: false
+        })
+    ));
     assert!(matches!(
         frame_result(Ok(true)),
-        Ok(Frame::Rebuild(Event::Suboptimal))
+        Ok(Frame::Presented {
+            suboptimal: true,
+            changed: false
+        })
     ));
     assert!(matches!(
         frame_result(Err(vk::Result::ERROR_OUT_OF_DATE_KHR)),
@@ -602,4 +643,30 @@ fn landscape_transform_preserves_game_and_touch_coordinates() {
         assert!(input.command(layout).stick.y > 0.9);
         assert!(layout.center(Action::Info).x > screen.x * 0.5);
     }
+}
+
+#[test]
+fn suboptimal_distinguishes_changed_surface() {
+    let transform = vk::SurfaceTransformFlagsKHR::ROTATE_90;
+    let extent = vk::Extent2D {
+        width: 2400,
+        height: 1080,
+    };
+    let caps = vk::SurfaceCapabilitiesKHR::default()
+        .current_transform(transform)
+        .current_extent(extent);
+    assert!(!surface_changed(transform, extent, &caps));
+    assert!(surface_changed(
+        vk::SurfaceTransformFlagsKHR::IDENTITY,
+        extent,
+        &caps
+    ));
+    assert!(surface_changed(
+        transform,
+        vk::Extent2D {
+            width: 1080,
+            height: 2400
+        },
+        &caps
+    ));
 }

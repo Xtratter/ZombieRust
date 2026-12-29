@@ -39,6 +39,9 @@ struct Game {
     last_tick: Option<Instant>,
     sample: Sample,
     frames: u64,
+    suboptimal: u64,
+    rebuilds: u64,
+    moving_ticks: u64,
     instance: u64,
     process: u64,
     in_process: u64,
@@ -52,6 +55,10 @@ impl Game {
         let instance = instance_id(app, "instance");
         static PROCESS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
         let process = *PROCESS.get_or_init(|| instance_id(app, "process"));
+        Self::with_ids(process, instance, in_process)
+    }
+
+    fn with_ids(process: u64, instance: u64, in_process: u64) -> Self {
         let level = Level::new();
         let scene = Scene::new(&level);
         let player = Player::new(&level, 20. / 9.);
@@ -70,6 +77,9 @@ impl Game {
             last_tick: None,
             sample: Sample::default(),
             frames: 0,
+            suboptimal: 0,
+            rebuilds: 0,
+            moving_ticks: 0,
             instance,
             process,
             in_process,
@@ -78,13 +88,20 @@ impl Game {
     }
 
     fn change(&mut self, event: Event) {
+        let was_active = self.state.active();
         self.state.update(event);
-        self.renderer = None;
-        self.clock.pause();
-        self.last_tick = None;
-        self.previous = self.player.pose;
-        self.sample.reset();
+        if self.renderer.take().is_some() {
+            self.rebuilds += 1;
+        }
         self.failed = false;
+        // Пересоздание swapchain в активном окне не является паузой.
+        // Сохраняем дробный остаток шага даже при повторных ошибках WSI.
+        if was_active != self.state.active() {
+            self.clock.pause();
+            self.last_tick = None;
+            self.previous = self.player.pose;
+            self.sample.reset();
+        }
         if !self.state.active() {
             self.input.clear();
         }
@@ -156,7 +173,7 @@ impl Game {
             .map(|n| n.to_string())
             .unwrap_or_else(|| "-".into());
         let text = format!(
-            "ZombieRust K2\nProcess {} / instance {} (#{})\nFirst Resume {} / pairs {}\nWindows {} / recreated {}\nPresent OK {} / first after {}\n{}\n{}\n{}",
+            "ZombieRust K2.003\nProcess {} / instance {} (#{})\nFirst Resume {} / pairs {}\nWindows {} / recreated {}\nPresent {} / first after {}\nSuboptimal {} / rebuilds {}\nTicks {} / stick {}\nPosition {:.2} {:.2} {:.2}\n{}\n{}\n{}",
             self.process,
             self.instance,
             self.in_process,
@@ -166,6 +183,13 @@ impl Game {
             self.state.windows.saturating_sub(1),
             self.frames,
             after,
+            self.suboptimal,
+            self.rebuilds,
+            self.clock.tick,
+            self.moving_ticks,
+            self.player.pose.feet.x,
+            self.player.pose.feet.y,
+            self.player.pose.feet.z,
             self.sample.summary(),
             self.info,
             self.error
@@ -174,6 +198,28 @@ impl Game {
             let _ = std::fs::write(path.join("vulkan.txt"), &text);
         }
         dialog::show(app, &text);
+    }
+
+    fn advance(&mut self, now: Instant) {
+        if !self.state.active() {
+            return;
+        }
+        let elapsed = self
+            .last_tick
+            .replace(now)
+            .map(|t| now.duration_since(t))
+            .unwrap_or_default();
+        for _ in 0..self.clock.advance(elapsed) {
+            self.previous = self.player.pose;
+            let cmd = self.input.command(self.layout);
+            if cmd.stick != Vec2::ZERO {
+                self.moving_ticks += 1;
+            }
+            self.player.step(&self.level, cmd);
+            if cmd.reset {
+                self.previous = self.player.pose;
+            }
+        }
     }
 
     fn draw(&mut self, app: &AndroidApp) -> Result<Frame, ash::vk::Result> {
@@ -185,22 +231,7 @@ impl Game {
             let renderer = Renderer::new(window, &mut self.info)?;
             self.player.aspect = self.layout.screen.x / self.layout.screen.y;
             self.player.camera(&self.level);
-            self.previous = self.player.pose;
             self.renderer = Some(renderer);
-        }
-        let now = Instant::now();
-        let elapsed = self
-            .last_tick
-            .replace(now)
-            .map(|t| now.duration_since(t))
-            .unwrap_or_default();
-        for _ in 0..self.clock.advance(elapsed) {
-            self.previous = self.player.pose;
-            let cmd = self.input.command(self.layout);
-            self.player.step(&self.level, cmd);
-            if cmd.reset {
-                self.previous = self.player.pose;
-            }
         }
         let pose = self
             .previous
@@ -216,11 +247,29 @@ impl Game {
         if !self.state.active() || self.failed {
             return;
         }
-        match self.draw(app) {
-            Ok(Frame::Presented) => {
+        self.advance(Instant::now());
+        let result = self.draw(app);
+        self.finish_frame(result);
+        if std::mem::take(&mut self.input.info) {
+            self.diagnostics(app);
+        }
+    }
+
+    fn finish_frame(&mut self, result: Result<Frame, ash::vk::Result>) {
+        match result {
+            Ok(Frame::Presented {
+                suboptimal,
+                changed,
+            }) => {
                 self.frames += 1;
                 self.state.presented(self.frames);
                 self.sample.record(Instant::now());
+                if suboptimal {
+                    self.suboptimal += 1;
+                }
+                if changed {
+                    self.change(Event::Suboptimal);
+                }
             }
             Ok(Frame::Retry) => {}
             Ok(Frame::Rebuild(event)) => self.change(event),
@@ -233,9 +282,6 @@ impl Game {
                 self.failed = true;
                 self.input.info = true;
             }
-        }
-        if std::mem::take(&mut self.input.info) {
-            self.diagnostics(app);
         }
     }
 }
@@ -289,5 +335,96 @@ fn android_main(app: AndroidApp) {
         if !done {
             game.frame(&app);
         }
+    }
+}
+
+#[cfg(test)]
+mod game_tests {
+    use super::*;
+    use glam::vec3;
+
+    fn start() -> Game {
+        let mut game = Game::with_ids(1, 1, 1);
+        game.change(Event::Window(true));
+        game.change(Event::Resume);
+        game
+    }
+
+    #[test]
+    fn held_stick_advances_even_during_repeated_surface_events() {
+        let mut game = start();
+        let now = Instant::now();
+        let mark = vec3(0., 0.018, -15.);
+        let first = game
+            .player
+            .pose
+            .projection(game.player.aspect)
+            .project_point3(mark);
+        game.input
+            .touch(game.layout, Touch::Down, 11, vec2(350., 800.));
+        game.input
+            .touch(game.layout, Touch::Move, 11, vec2(350., 610.));
+        for n in 0..=200 {
+            game.advance(now + Duration::from_millis(n * 10));
+            game.finish_frame(Ok(Frame::Presented {
+                suboptimal: true,
+                changed: n % 2 == 0,
+            }));
+        }
+        let last = game
+            .player
+            .pose
+            .projection(game.player.aspect)
+            .project_point3(mark);
+        println!(
+            "WSI frames={} suboptimal={} ticks={} stick={} feet={:?} mark={:?} -> {:?}",
+            game.frames,
+            game.suboptimal,
+            game.clock.tick,
+            game.moving_ticks,
+            game.player.pose.feet,
+            first,
+            last
+        );
+        assert_eq!(game.clock.tick, 120);
+        assert_eq!(game.moving_ticks, 120);
+        assert_eq!(game.suboptimal, 201);
+        assert!(game.player.pose.feet.z > -17. && last.y > first.y + 0.2);
+        game.change(Event::Pause);
+        game.advance(now + Duration::from_secs(8));
+        game.change(Event::Resume);
+        game.advance(now + Duration::from_secs(12));
+        assert_eq!(game.clock.tick, 120);
+        assert!(game.input.stick.is_none());
+    }
+
+    #[test]
+    fn actions_change_pose_and_projection() {
+        let mut game = start();
+        let now = Instant::now();
+        game.advance(now);
+        let before = game.player.pose;
+        let l = game.layout;
+        game.input
+            .touch(l, Touch::Down, 7, l.center(input::Action::Jump));
+        game.input
+            .touch(l, Touch::Up, 7, l.center(input::Action::Jump));
+        game.advance(now + Duration::from_millis(100));
+        assert!(game.player.pose.feet.y > 0.4);
+        game.input
+            .touch(l, Touch::Down, 9, l.center(input::Action::Crouch));
+        game.input.touch(l, Touch::Down, 5, vec2(1600., 500.));
+        game.input.touch(l, Touch::Move, 5, vec2(1750., 500.));
+        game.advance(now + Duration::from_millis(120));
+        assert!(game.player.crouched && game.player.pose.height < before.height);
+        assert!(game.player.pose.yaw > 0.3);
+        assert_ne!(
+            before.projection(game.player.aspect),
+            game.player.pose.projection(game.player.aspect)
+        );
+        game.input
+            .touch(l, Touch::Down, 8, l.center(input::Action::Reset));
+        game.advance(now + Duration::from_millis(140));
+        assert_eq!(game.player.pose.feet, level::START);
     }
 }
