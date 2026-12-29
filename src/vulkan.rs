@@ -1,3 +1,4 @@
+use crate::metrics::Counts;
 use crate::state::Event;
 use crate::{pipeline::Graphics, scene::Vertex};
 use android_activity::ndk::native_window::NativeWindow;
@@ -360,14 +361,19 @@ impl Renderer {
                 None,
             )?;
             info.push_str(&format!(
-                "\n{}x{} FIFO / {}\nColor {} Depth {}\nTransform {} / pre {}",
-                extent.width,
-                extent.height,
+                "\nFIFO / {}  Color {} Depth {}\nTransform {} / supported {} / pre {}\nCurrent {}x{} / image {}x{}\nWindow {}x{}",
                 self.images.len(),
                 format.format.as_raw(),
                 depth.as_raw(),
                 caps.current_transform.as_raw(),
-                transform.as_raw()
+                caps.supported_transforms.as_raw(),
+                transform.as_raw(),
+                caps.current_extent.width,
+                caps.current_extent.height,
+                extent.width,
+                extent.height,
+                self.surface._window.width(),
+                self.surface._window.height()
             ));
         }
         Ok(())
@@ -420,8 +426,13 @@ impl Renderer {
         Ok(())
     }
 
-    pub fn draw(&mut self, vertices: &[Vertex], matrix: Mat4) -> Result<Frame> {
-        let mut frame = frame_result(self.submit(vertices, matrix))?;
+    pub fn draw(
+        &mut self,
+        vertices: &[Vertex],
+        matrix: Mat4,
+        counts: &mut Counts,
+    ) -> Result<Frame> {
+        let mut frame = frame_result(self.submit(vertices, matrix, counts))?;
         if let Frame::Presented {
             suboptimal: true,
             changed,
@@ -440,16 +451,18 @@ impl Renderer {
         Ok(frame)
     }
 
-    fn submit(&mut self, vertices: &[Vertex], matrix: Mat4) -> Result<bool> {
+    fn submit(&mut self, vertices: &[Vertex], matrix: Mat4, counts: &mut Counts) -> Result<bool> {
         // Один кадр в работе. Общая глубина, буфер вершин и команды
         // повторно используются лишь после завершения предыдущего submit.
         unsafe {
             if !self.device.get_fence_status(self.fence)? {
                 return Err(vk::Result::NOT_READY);
             }
-            let (index, suboptimal) =
+            let acquired =
                 self.swap
-                    .acquire_next_image(self.chain, 0, self.acquired, vk::Fence::null())?;
+                    .acquire_next_image(self.chain, 0, self.acquired, vk::Fence::null());
+            counts.acquire.record(acquired.map(|(_, sub)| sub));
+            let (index, suboptimal) = acquired?;
             let image = &self.images[index as usize];
             self.graphics.upload(&self.device, vertices)?;
             let begin = vk::CommandBufferBeginInfo::default()
@@ -503,8 +516,9 @@ impl Renderer {
                 .wait_semaphores(&signals)
                 .swapchains(&chains)
                 .image_indices(&indices);
-            let present_suboptimal = self.swap.queue_present(self.queue, &present)?;
-            Ok(suboptimal || present_suboptimal)
+            let result = self.swap.queue_present(self.queue, &present);
+            counts.present.record(result);
+            Ok(suboptimal || result?)
         }
     }
 }
@@ -669,4 +683,57 @@ fn suboptimal_distinguishes_changed_surface() {
         },
         &caps
     ));
+}
+
+#[test]
+fn prerotation_model_preserves_screen_geometry() {
+    use crate::{
+        input::{Action, Layout},
+        level::Level,
+        sim::Player,
+    };
+    use glam::{Vec2, vec2, vec3};
+    use vk::SurfaceTransformFlagsKHR as T;
+    let screen = vec2(2400., 1080.);
+    let layout = Layout::new(screen, Vec2::ZERO, screen);
+    let player = Player::new(&Level::new(), screen.x / screen.y);
+    let projected = player
+        .pose
+        .projection(player.aspect)
+        .project_point3(vec3(0., 0., -15.));
+    for transform in [T::IDENTITY, T::ROTATE_90, T::ROTATE_180, T::ROTATE_270] {
+        let caps = vk::SurfaceCapabilitiesKHR::default()
+            .current_transform(transform)
+            .supported_transforms(T::IDENTITY | transform);
+        // Путь 003 остаётся активным. Кандидат предварительного поворота
+        // проверяется только на математической модели.
+        assert!(orientation(&caps).unwrap().0 == T::IDENTITY);
+        let (_, [c, s]) = orientation(&caps.supported_transforms(transform)).unwrap();
+        let image = if c == 0. {
+            vec2(screen.y, screen.x)
+        } else {
+            screen
+        };
+        let viewport = image;
+        let scissor = image;
+        let map = |p: Vec2| {
+            let ndc = p / screen * 2. - Vec2::ONE;
+            let clip = vec2(c * ndc.x - s * ndc.y, s * ndc.x + c * ndc.y);
+            let xy = (clip + Vec2::ONE) * viewport * 0.5;
+            assert!(xy.cmpge(Vec2::ZERO).all() && xy.cmple(scissor).all());
+            match transform {
+                T::ROTATE_90 => vec2(xy.y, image.x - xy.x),
+                T::ROTATE_180 => image - xy,
+                T::ROTATE_270 => vec2(image.y - xy.y, xy.x),
+                _ => xy,
+            }
+        };
+        let marker = (vec2(projected.x, projected.y) + Vec2::ONE) * screen * 0.5;
+        let button = layout.center(Action::Jump);
+        for pos in [marker, button, vec2(350., 800.)] {
+            assert!(map(pos).distance(pos) < 0.001);
+        }
+        let edge = button + Vec2::X * layout.radius(Action::Jump);
+        assert!((map(edge).distance(map(button)) - layout.radius(Action::Jump)).abs() < 0.001);
+    }
 }

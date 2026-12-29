@@ -17,7 +17,7 @@ use android_activity::{
 use glam::{Vec2, vec2};
 use input::{Input, Layout, Touch};
 use level::Level;
-use metrics::Sample;
+use metrics::{Counts, Sample};
 use scene::Scene;
 use sim::{Clock, Player, Pose, Profile};
 use state::{Event, State};
@@ -39,9 +39,10 @@ struct Game {
     clock: Clock,
     last_tick: Option<Instant>,
     sample: Sample,
+    counts: Counts,
+    focused: bool,
     frames: u64,
     suboptimal: u64,
-    rebuilds: u64,
     moving_ticks: u64,
     instance: u64,
     process: u64,
@@ -78,9 +79,10 @@ impl Game {
             clock: Clock::default(),
             last_tick: None,
             sample: Sample::default(),
+            counts: Counts::default(),
+            focused: true,
             frames: 0,
             suboptimal: 0,
-            rebuilds: 0,
             moving_ticks: 0,
             instance,
             process,
@@ -93,7 +95,15 @@ impl Game {
         let was_active = self.state.active();
         self.state.update(event);
         if self.renderer.take().is_some() {
-            self.rebuilds += 1;
+            self.counts.rebuilds += 1;
+            match event {
+                Event::Pause => self.counts.pause += 1,
+                Event::Window(_) | Event::Close | Event::Resume => self.counts.window += 1,
+                Event::Resize(_) => self.counts.resize += 1,
+                Event::Suboptimal => self.counts.suboptimal += 1,
+                Event::OutOfDate => self.counts.outdated += 1,
+                Event::SurfaceLost => self.counts.lost += 1,
+            }
         }
         self.failed = false;
         // Пересоздание swapchain в активном окне не является паузой.
@@ -102,7 +112,9 @@ impl Game {
             self.clock.pause();
             self.last_tick = None;
             self.previous = self.player.pose;
-            self.sample.reset();
+            if !self.state.active() {
+                self.sample.interrupt(self.counts);
+            }
         }
         if !self.state.active() {
             self.clear_input();
@@ -198,7 +210,8 @@ impl Game {
         }) {}
     }
 
-    fn diagnostics(&self, app: &AndroidApp) {
+    fn diagnostics(&mut self, app: &AndroidApp) {
+        self.sample.interrupt(self.counts);
         let after = self
             .state
             .first_after_return
@@ -217,9 +230,10 @@ impl Game {
             })
             .unwrap_or_else(|| "-".into());
         let text = format!(
-            "ZombieRust K2.004 / Brake {:?}\nHold i at rest to switch A/B\nLast stop: {}\nProcess {} / instance {} (#{})\nFirst Resume {} / pairs {}\nWindows {} / recreated {}\nPresent {} / first after {}\nSuboptimal {} / rebuilds {}\nTicks {} / stick {}\nPosition {:.2} {:.2} {:.2}\n{}\n{}\n{}",
+            "ZombieRust K2.004 / Brake {:?}\nHold i at rest to switch A/B\nLast stop: {}\n{}\nProcess {} / instance {} (#{})\nFirst Resume {} / pairs {}\nWindows {} / recreated {}\nPresent {} / first after {}\nUnique suboptimal {}\n{}\n{}\n{}\nTicks {} / stick {}\nPosition {:.2} {:.2} {:.2}\n{}\n{}",
             self.player.profile,
             stop,
+            self.sample.summary(),
             self.process,
             self.instance,
             self.in_process,
@@ -230,13 +244,14 @@ impl Game {
             self.frames,
             after,
             self.suboptimal,
-            self.rebuilds,
+            self.counts.acquire.summary("Acquire"),
+            self.counts.present.summary("Present"),
+            self.counts.causes(),
             self.clock.tick,
             self.moving_ticks,
             self.player.pose.feet.x,
             self.player.pose.feet.y,
             self.player.pose.feet.z,
-            self.sample.summary(),
             self.info,
             self.error
         );
@@ -283,10 +298,11 @@ impl Game {
             .previous
             .interpolate(self.player.pose, self.clock.alpha());
         let vertices = self.scene.update(pose, &self.input, self.layout);
-        self.renderer
-            .as_mut()
-            .unwrap()
-            .draw(vertices, pose.projection(self.player.aspect))
+        self.renderer.as_mut().unwrap().draw(
+            vertices,
+            pose.projection(self.player.aspect),
+            &mut self.counts,
+        )
     }
 
     fn frame(&mut self, app: &AndroidApp) {
@@ -309,7 +325,9 @@ impl Game {
             }) => {
                 self.frames += 1;
                 self.state.presented(self.frames);
-                self.sample.record(Instant::now());
+                if self.focused {
+                    self.sample.record(Instant::now(), self.counts);
+                }
                 if suboptimal {
                     self.suboptimal += 1;
                 }
@@ -369,7 +387,15 @@ fn android_main(app: AndroidApp) {
                 | MainEvent::ConfigChanged { .. }
                 | MainEvent::ContentRectChanged { .. } => game.window(&app, false),
                 MainEvent::RedrawNeeded { .. } if !game.state.active() => game.window(&app, false),
-                MainEvent::LostFocus => game.clear_input(),
+                MainEvent::LostFocus => {
+                    game.focused = false;
+                    game.sample.interrupt(game.counts);
+                    game.clear_input();
+                }
+                MainEvent::GainedFocus => {
+                    game.focused = true;
+                    game.sample.restart();
+                }
                 MainEvent::InputAvailable => game.input(&app),
                 MainEvent::Destroy => {
                     game.change(Event::Close);
@@ -494,4 +520,34 @@ fn diagnostics_hold_switches_only_at_rest() {
     assert_eq!(game.player.profile, Profile::B);
     game.clear_input();
     assert!(!game.input.info);
+}
+
+#[test]
+fn surface_errors_and_suboptimal_are_counted_once() {
+    let mut game = Game::with_ids(1, 1, 1);
+    game.change(Event::Window(true));
+    game.change(Event::Resume);
+    let now = Instant::now();
+    for tick in 0..=200 {
+        game.advance(now + Duration::from_millis(tick * 10));
+        game.counts.acquire.record(Ok(true));
+        game.counts.present.record(Ok(true));
+        game.finish_frame(Ok(Frame::Presented {
+            suboptimal: true,
+            changed: false,
+        }));
+    }
+    assert_eq!(game.suboptimal, 201);
+    assert_eq!(game.frames, 201);
+    assert_eq!(game.counts.rebuilds, 0);
+    assert_eq!(game.clock.tick, 120);
+    game.finish_frame(Ok(Frame::Rebuild(Event::OutOfDate)));
+    game.finish_frame(Ok(Frame::Rebuild(Event::SurfaceLost)));
+    assert!(game.state.active());
+    assert_eq!(game.clock.tick, 120);
+    game.change(Event::Pause);
+    game.advance(now + Duration::from_secs(10));
+    game.change(Event::Resume);
+    game.advance(now + Duration::from_secs(15));
+    assert_eq!(game.clock.tick, 120);
 }
