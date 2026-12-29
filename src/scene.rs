@@ -4,13 +4,36 @@ use crate::{
     sim::{FOV, NEAR, Pose},
 };
 use glam::{Mat4, Quat, Vec2, Vec3, vec2, vec3};
+mod yard;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    K2,
+    K3,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+#[repr(u32)]
+enum Material {
+    Classic,
+    Steel,
+    Concrete,
+    Paint,
+    Dry,
+    Wet,
+    Sky,
+    Shade,
+    Contact,
+    Hero,
+}
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Vertex {
     position: [f32; 3],
     normal: [f32; 3],
     color: [f32; 3],
+    material: u32,
 }
 
 impl Pose {
@@ -26,6 +49,8 @@ impl Pose {
 pub struct Scene {
     vertices: Vec<Vertex>,
     static_count: usize,
+    pub mode: Mode,
+    material: Material,
 }
 
 const STRIPE: Vec3 = vec3(1., 0.79, 0.15);
@@ -34,16 +59,31 @@ const DARK: Vec3 = vec3(0.08, 0.14, 0.19);
 
 impl Scene {
     pub fn new(level: &Level) -> Self {
+        Self::build(level, Mode::K2)
+    }
+
+    pub fn yard(level: &Level) -> Self {
+        Self::build(level, Mode::K3)
+    }
+
+    fn build(level: &Level, mode: Mode) -> Self {
         let mut scene = Self {
             vertices: Vec::new(),
             static_count: 0,
+            mode,
+            material: Material::Classic,
         };
-        scene.block(level.floor);
-        for b in &level.pads {
-            scene.block(*b);
-        }
-        for b in &level.solids {
-            scene.block(*b);
+        if mode == Mode::K3 {
+            scene.environment(level);
+            scene.material = Material::Paint;
+        } else {
+            scene.block(level.floor);
+            for b in &level.pads {
+                scene.block(*b);
+            }
+            for b in &level.solids {
+                scene.block(*b);
+            }
         }
         for pair in TRACK.windows(2) {
             let a = pair[0].min(pair[1]) - Vec2::splat(0.14);
@@ -108,12 +148,21 @@ impl Scene {
     }
 
     fn quad(&mut self, p: [Vec3; 4], n: Vec3, c: Vec3) {
-        for i in [0, 1, 2, 0, 2, 3] {
-            self.vertices.push(Vertex {
-                position: p[i].to_array(),
-                normal: n.to_array(),
-                color: c.to_array(),
-            });
+        const INDICES: [usize; 6] = [0, 1, 2, 0, 2, 3];
+        for triangle in INDICES.chunks_exact(3) {
+            let [a, b, d] = [p[triangle[0]], p[triangle[1]], p[triangle[2]]];
+            // На нулевой кромке рампы две точки совпадают.
+            if self.mode == Mode::K3 && (b - a).cross(d - a).length_squared() == 0. {
+                continue;
+            }
+            for position in [a, b, d] {
+                self.vertices.push(Vertex {
+                    position: position.to_array(),
+                    normal: n.to_array(),
+                    color: c.to_array(),
+                    material: self.material as u32,
+                });
+            }
         }
     }
 
@@ -219,6 +268,7 @@ impl Scene {
                     position: p.to_array(),
                     normal: [0.; 3],
                     color: c.to_array(),
+                    material: self.material as u32,
                 });
             }
         }
@@ -230,9 +280,20 @@ impl Scene {
         self.quad(points, Vec3::ZERO, PALE);
     }
 
-    pub fn update(&mut self, pose: Pose, input: &Input, layout: Layout) -> &[Vertex] {
+    pub fn update(
+        &mut self,
+        level: &Level,
+        pose: Pose,
+        input: &Input,
+        layout: Layout,
+    ) -> &[Vertex] {
         self.vertices.truncate(self.static_count);
+        if self.mode == Mode::K3 {
+            self.contact(level, pose);
+            self.material = Material::Hero;
+        }
         self.mannequin(pose);
+        self.material = Material::Classic;
         let (anchor, pos) = input.stick.map(|(_, a, p)| (a, p)).unwrap_or_else(|| {
             let p = vec2(layout.safe_min.x, layout.safe_max.y) + vec2(0.19, -0.19) * layout.unit;
             (p, p)
@@ -291,6 +352,10 @@ impl Scene {
         }
         &self.vertices
     }
+
+    pub fn static_count(&self) -> usize {
+        self.static_count
+    }
 }
 
 #[test]
@@ -300,7 +365,7 @@ fn projection_and_geometry() {
     let mut scene = Scene::new(&level);
     let p = Player::new(&level, 20. / 9.);
     let layout = Layout::new(vec2(2400., 1080.), Vec2::ZERO, vec2(2400., 1080.));
-    let vertices = scene.update(p.pose, &Input::default(), layout);
+    let vertices = scene.update(&level, p.pose, &Input::default(), layout);
     assert!(vertices.len() < 8192 && vertices.len() % 3 == 0);
     assert!(vertices.iter().all(|v| Vec3::from(v.position).is_finite()));
     let projection = p.pose.projection(p.aspect);
@@ -320,7 +385,7 @@ fn head_geometry_only_removed_on_close_camera() {
     let mut p = Player::new(&level, 20. / 9.);
     let layout = Layout::new(vec2(2400., 1080.), Vec2::ZERO, vec2(2400., 1080.));
     let input = Input::default();
-    let initial = scene.update(p.pose, &input, layout).len();
+    let initial = scene.update(&level, p.pose, &input, layout).len();
     p.pose.feet = vec3(0., 0., -29.4);
     p.camera(&level);
     assert!(p.pose.hide_head);
@@ -328,7 +393,7 @@ fn head_geometry_only_removed_on_close_camera() {
     let direction = Quat::from_rotation_x(-p.pose.pitch) * Vec3::Z;
     let front = p.pose.camera + direction * (p.pose.camera.distance(pivot) / direction.z);
     assert!((front.x - pivot.x).abs() < 0.145 && (front.y - pivot.y).abs() < 0.16);
-    let count = scene.update(p.pose, &input, layout).len();
+    let count = scene.update(&level, p.pose, &input, layout).len();
     assert_eq!(initial - count, 72);
     assert_eq!(p.pose.height, STAND);
     p.pose.feet.z = -25.;
@@ -336,5 +401,107 @@ fn head_geometry_only_removed_on_close_camera() {
         p.camera(&level);
     }
     assert!(!p.pose.hide_head);
-    assert_eq!(scene.update(p.pose, &input, layout).len(), initial);
+    assert_eq!(scene.update(&level, p.pose, &input, layout).len(), initial);
+}
+
+#[test]
+fn yard_mesh_is_deterministic_and_fits_shared_buffer() {
+    use crate::{pipeline::CAPACITY, sim::Player};
+    let level = Level::new();
+    let mut scene = Scene::yard(&level);
+    let same = Scene::yard(&level);
+    assert!(scene.vertices == same.vertices);
+    let input = Input::default();
+    let layout = Layout::new(vec2(2400., 1080.), Vec2::ZERO, vec2(2400., 1080.));
+    let pose = Player::new(&level, 20. / 9.).pose;
+    for mesh in [&mut Scene::new(&level), &mut scene] {
+        let mode = mesh.mode;
+        let fixed = mesh.static_count();
+        let data = mesh.update(&level, pose, &input, layout);
+        assert!(data.len() < CAPACITY && data.len() % 3 == 0);
+        let mut degenerate = 0;
+        for (index, triangle) in data.chunks_exact(3).enumerate() {
+            assert!(triangle.iter().all(|v| {
+                v.position
+                    .iter()
+                    .chain(&v.normal)
+                    .chain(&v.color)
+                    .all(|s| s.is_finite())
+            }));
+            assert!(
+                triangle
+                    .iter()
+                    .all(|v| v.material == triangle[0].material
+                        && v.material <= Material::Hero as u32)
+            );
+            let p = Vec3::from(triangle[0].position);
+            let u = Vec3::from(triangle[1].position) - p;
+            let v = Vec3::from(triangle[2].position) - p;
+            if u.cross(v).length_squared() < 1e-14 {
+                degenerate += 1;
+                println!("degenerate {mode:?} #{index} p={p:?} u={u:?} v={v:?}");
+            }
+        }
+        let hud = data.iter().filter(|v| v.normal == [0.; 3]).count();
+        assert_eq!(hud, 780);
+        println!(
+            "mesh {mode:?} static={fixed} vertices={} triangles={} bytes={} dynamic={} HUD={hud} degenerate={degenerate}",
+            data.len(),
+            data.len() / 3,
+            std::mem::size_of_val(data),
+            data.len() - fixed
+        );
+        if mode == Mode::K2 {
+            assert!(data.iter().all(|v| v.material == 0));
+        }
+        if mode == Mode::K3 {
+            assert_eq!(degenerate, 0);
+        }
+    }
+}
+
+#[test]
+fn visual_modes_preserve_colliders_and_route_markers() {
+    let level = Level::new();
+    let classic = Scene::new(&level);
+    let yard = Scene::yard(&level);
+    let markers = |scene: &Scene| {
+        scene
+            .vertices
+            .iter()
+            .filter(|v| v.material == Material::Paint as u32)
+            .map(|v| v.position)
+            .collect::<Vec<_>>()
+    };
+    let paint = markers(&yard);
+    assert!(!paint.is_empty());
+    assert_eq!(
+        paint,
+        classic.vertices[classic.static_count - paint.len()..]
+            .iter()
+            .map(|v| v.position)
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        paint
+            .iter()
+            .any(|v| v[0] == -2.2 && (v[2] + 15.).abs() < 0.061)
+    );
+    for b in &level.solids {
+        let mut mesh = Scene::new(&level);
+        mesh.mode = Mode::K3;
+        mesh.vertices.clear();
+        mesh.block(*b);
+        for vertex in mesh.vertices {
+            assert!(
+                yard.vertices
+                    .iter()
+                    .any(|v| v.position == vertex.position && v.normal == vertex.normal)
+            );
+        }
+    }
+    let fresh = Level::new();
+    assert_eq!(level.solids, fresh.solids);
+    assert_eq!(level.pads, fresh.pads);
+    assert_eq!(level.floor, fresh.floor);
 }

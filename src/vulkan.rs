@@ -1,6 +1,9 @@
 use crate::metrics::Counts;
 use crate::state::Event;
-use crate::{pipeline::Graphics, scene::Vertex};
+use crate::{
+    pipeline::Graphics,
+    scene::{Mode, Vertex},
+};
 use android_activity::ndk::native_window::NativeWindow;
 use ash::{Device, Entry, Instance, khr, vk};
 use glam::Mat4;
@@ -429,10 +432,14 @@ impl Renderer {
     pub fn draw(
         &mut self,
         vertices: &[Vertex],
+        mode: Mode,
+        static_count: usize,
         matrix: Mat4,
+        camera: [f32; 4],
         counts: &mut Counts,
     ) -> Result<Frame> {
-        let mut frame = frame_result(self.submit(vertices, matrix, counts))?;
+        let mut frame =
+            frame_result(self.submit(vertices, mode, static_count, matrix, camera, counts))?;
         if let Frame::Presented {
             suboptimal: true,
             changed,
@@ -451,7 +458,15 @@ impl Renderer {
         Ok(frame)
     }
 
-    fn submit(&mut self, vertices: &[Vertex], matrix: Mat4, counts: &mut Counts) -> Result<bool> {
+    fn submit(
+        &mut self,
+        vertices: &[Vertex],
+        mode: Mode,
+        static_count: usize,
+        matrix: Mat4,
+        camera: [f32; 4],
+        counts: &mut Counts,
+    ) -> Result<bool> {
         // Один кадр в работе. Общая глубина, буфер вершин и команды
         // повторно используются лишь после завершения предыдущего submit.
         unsafe {
@@ -464,7 +479,8 @@ impl Renderer {
             counts.acquire.record(acquired.map(|(_, sub)| sub));
             let (index, suboptimal) = acquired?;
             let image = &self.images[index as usize];
-            self.graphics.upload(&self.device, vertices)?;
+            self.graphics
+                .upload(&self.device, vertices, mode, static_count)?;
             let begin = vk::CommandBufferBeginInfo::default()
                 .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
             self.device.begin_command_buffer(self.command, &begin)?;
@@ -493,6 +509,7 @@ impl Renderer {
                 self.command,
                 matrix,
                 self.rotation,
+                camera,
                 vertices.len() as u32,
             );
             self.device.cmd_end_render_pass(self.command);

@@ -1,15 +1,17 @@
-use crate::scene::Vertex;
+use crate::scene::{Mode, Vertex};
 use ash::{Device, vk};
 use glam::Mat4;
 use std::{io::Cursor, mem::size_of};
 
 type Result<T> = std::result::Result<T, vk::Result>;
-const CAPACITY: usize = 8192;
+pub const CAPACITY: usize = 16384;
 
 #[repr(C)]
 struct View {
     matrix: [f32; 16],
     rotation: [f32; 2],
+    padding: [f32; 2],
+    camera: [f32; 4],
 }
 const BUFFER_SIZE: u64 = (CAPACITY * size_of::<Vertex>()) as u64;
 
@@ -22,6 +24,7 @@ pub struct Graphics {
     memory: vk::DeviceMemory,
     pipeline: vk::Pipeline,
     layout: vk::PipelineLayout,
+    uploaded: Option<Mode>,
 }
 
 fn allocate(
@@ -114,7 +117,13 @@ impl Graphics {
         Ok(())
     }
 
-    pub fn upload(&self, device: &Device, vertices: &[Vertex]) -> Result<()> {
+    pub fn upload(
+        &mut self,
+        device: &Device,
+        vertices: &[Vertex],
+        mode: Mode,
+        static_count: usize,
+    ) -> Result<()> {
         if vertices.len() > CAPACITY {
             return Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY);
         }
@@ -123,8 +132,19 @@ impl Graphics {
         unsafe {
             let dst =
                 device.map_memory(self.memory, 0, BUFFER_SIZE, vk::MemoryMapFlags::empty())?;
-            std::ptr::copy_nonoverlapping(vertices.as_ptr(), dst.cast(), vertices.len());
+            let start = if self.uploaded == Some(mode) {
+                static_count
+            } else {
+                0
+            };
+            let update = &vertices[start..];
+            std::ptr::copy_nonoverlapping(
+                update.as_ptr(),
+                dst.cast::<Vertex>().add(start),
+                update.len(),
+            );
             device.unmap_memory(self.memory);
+            self.uploaded = Some(mode);
         }
         Ok(())
     }
@@ -135,11 +155,14 @@ impl Graphics {
         cmd: vk::CommandBuffer,
         matrix: Mat4,
         rotation: [f32; 2],
+        camera: [f32; 4],
         count: u32,
     ) {
         let data = View {
             matrix: matrix.to_cols_array(),
             rotation,
+            padding: [0.; 2],
+            camera,
         };
         // View содержит только плотно упакованные f32. Вершины уже загружены.
         unsafe {
@@ -209,11 +232,15 @@ fn create_pipeline(
         let bindings = [vk::VertexInputBindingDescription::default()
             .binding(0)
             .stride(size_of::<Vertex>() as u32)];
-        let attributes = [0, 1, 2].map(|i| {
+        let attributes = [0, 1, 2, 3].map(|i| {
             vk::VertexInputAttributeDescription::default()
                 .location(i)
                 .binding(0)
-                .format(vk::Format::R32G32B32_SFLOAT)
+                .format(if i == 3 {
+                    vk::Format::R32_UINT
+                } else {
+                    vk::Format::R32G32B32_SFLOAT
+                })
                 .offset(i * 12)
         });
         let input = vk::PipelineVertexInputStateCreateInfo::default()
@@ -270,8 +297,9 @@ fn create_pipeline(
 
 #[test]
 fn shader_headers_and_vertex_layout() {
-    assert_eq!(size_of::<Vertex>(), 36);
-    assert_eq!(size_of::<View>(), 72);
+    assert_eq!(size_of::<Vertex>(), 40);
+    assert_eq!(size_of::<View>(), 96);
+    assert_eq!(std::mem::offset_of!(View, camera), 80);
     assert_eq!(std::mem::offset_of!(View, rotation), 64);
     for binary in [
         include_bytes!(concat!(env!("OUT_DIR"), "/course.vert.spv")).as_slice(),

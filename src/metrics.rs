@@ -38,6 +38,10 @@ impl Stage {
             self.ok, self.sub, self.retry, self.outdated, self.lost, self.other
         )
     }
+
+    fn errors(self) -> u64 {
+        self.outdated + self.lost + self.other
+    }
 }
 
 #[derive(Default, Clone, Copy)]
@@ -152,14 +156,16 @@ impl Sample {
         let acq = self.current.acquire.share(self.initial.acquire);
         let pres = self.current.present.share(self.initial.present);
         format!(
-            "{state} {:.2}s / {count} presents\n{:.1} sends/s  p95 {:.2} ms  p99 {:.2} ms\nSub acq {:.1}% / present {:.1}%\nRebuilds {}",
+            "{state} {:.2}s / {count} presents\n{:.1} sends/s  p95 {:.2} ms  p99 {:.2} ms\nSub acq {:.1}% / present {:.1}%\nRebuilds {} / errors acq {} present {}",
             duration,
             count as f64 / duration,
             percentile(95),
             percentile(99),
             acq,
             pres,
-            self.current.rebuilds - self.initial.rebuilds
+            self.current.rebuilds - self.initial.rebuilds,
+            self.current.acquire.errors() - self.initial.acquire.errors(),
+            self.current.present.errors() - self.initial.present.errors()
         )
     }
 }
@@ -193,6 +199,9 @@ fn stage_counts_and_frozen_sample() {
         counts.present.record(Ok(i % 4 == 0));
         if i == 12 {
             counts.rebuilds += 1;
+            counts
+                .acquire
+                .record(Err(vk::Result::ERROR_OUT_OF_DATE_KHR));
         }
         sample.record(now + WARMUP + Duration::from_millis(i * 100), counts);
     }
@@ -201,6 +210,7 @@ fn stage_counts_and_frozen_sample() {
     println!("{summary}");
     assert!(summary.contains("Sub acq 50.0% / present 25.0%"));
     assert!(summary.contains("Rebuilds 1"));
+    assert!(summary.contains("errors acq 1 present 0"));
     sample.record(now + Duration::from_secs(80), Counts::default());
     assert_eq!(sample.summary(), summary);
     sample.restart();

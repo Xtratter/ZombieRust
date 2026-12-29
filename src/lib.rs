@@ -28,10 +28,11 @@ struct Game {
     state: State,
     level: Level,
     scene: Scene,
+    other_scene: Scene,
     player: Player,
     previous: Pose,
     input: Input,
-    info_press: Option<(i32, Instant, bool)>,
+    info_press: Option<(i32, Instant, bool, f32)>,
     layout: Layout,
     renderer: Option<Renderer>,
     info: String,
@@ -62,13 +63,15 @@ impl Game {
 
     fn with_ids(process: u64, instance: u64, in_process: u64) -> Self {
         let level = Level::new();
-        let scene = Scene::new(&level);
+        let scene = Scene::yard(&level);
+        let other_scene = Scene::new(&level);
         let player = Player::new(&level, 20. / 9.);
         Self {
             state: State::default(),
             previous: player.pose,
             level,
             scene,
+            other_scene,
             player,
             input: Input::default(),
             info_press: None,
@@ -137,12 +140,18 @@ impl Game {
         }
         let resting = self.player.at_rest() && self.input.stick.is_none();
         if matches!(action, Touch::Down) && std::mem::take(&mut self.input.info) {
-            self.info_press = Some((id, now, resting));
+            self.info_press = Some((id, now, resting, pos.x));
         }
-        if let Some((owner, start, allowed)) = self.info_press {
+        if let Some((owner, start, allowed, start_x)) = self.info_press {
             if matches!(action, Touch::Up) && id == owner {
                 self.info_press = None;
-                if allowed && resting && now.duration_since(start) >= Duration::from_millis(650) {
+                if start_x - pos.x >= self.layout.unit * 0.12 {
+                    std::mem::swap(&mut self.scene, &mut self.other_scene);
+                    self.sample = Sample::default();
+                } else if allowed
+                    && resting
+                    && now.duration_since(start) >= Duration::from_millis(650)
+                {
                     self.player.profile = match self.player.profile {
                         Profile::A => Profile::B,
                         Profile::B => Profile::A,
@@ -232,9 +241,11 @@ impl Game {
             })
             .unwrap_or_else(|| "-".into());
         let text = format!(
-            "ZombieRust K2.004 / Brake {:?}\nHold i at rest to switch A/B\nLast stop: {}\n{}\nProcess {} / instance {} (#{})\nFirst Resume {} / pairs {}\nWindows {} / recreated {}\nPresent {} / first after {}\nUnique suboptimal {}\n{}\n{}\n{}\nTicks {} / stick {}\nPosition {:.2} {:.2} {:.2}\n{}\n{}",
+            "ZombieRust 005 / {:?} / Brake {:?}\nSwipe left from i: K2/K3\nHold i at rest: Brake A/B\nLast stop: {}\n{:?} {}\nProcess {} / instance {} (#{})\nFirst Resume {} / pairs {}\nWindows {} / recreated {}\nPresent {} / first after {}\nUnique suboptimal {}\n{}\n{}\n{}\nTicks {} / stick {}\nPosition {:.2} {:.2} {:.2}\n{}\n{}",
+            self.scene.mode,
             self.player.profile,
             stop,
+            self.scene.mode,
             self.sample.summary(),
             self.process,
             self.instance,
@@ -299,10 +310,17 @@ impl Game {
         let pose = self
             .previous
             .interpolate(self.player.pose, self.clock.alpha());
-        let vertices = self.scene.update(pose, &self.input, self.layout);
+        let mode = self.scene.mode;
+        let static_count = self.scene.static_count();
+        let vertices = self
+            .scene
+            .update(&self.level, pose, &self.input, self.layout);
         self.renderer.as_mut().unwrap().draw(
             vertices,
+            mode,
+            static_count,
             pose.projection(self.player.aspect),
+            pose.camera.extend(pose.pitch).to_array(),
             &mut self.counts,
         )
     }
@@ -552,4 +570,74 @@ fn surface_errors_and_suboptimal_are_counted_once() {
     game.change(Event::Resume);
     game.advance(now + Duration::from_secs(15));
     assert_eq!(game.clock.tick, 120);
+}
+
+#[test]
+fn swipe_changes_only_visual_mode_and_restarts_sample() {
+    use scene::Mode;
+    let mut game = Game::with_ids(1, 1, 1);
+    game.change(Event::Window(true));
+    game.change(Event::Resume);
+    assert_eq!(game.scene.mode, Mode::K3);
+    assert_eq!(game.player.profile, Profile::B);
+    let now = Instant::now();
+    for i in 0..=350 {
+        game.sample
+            .record(now + Duration::from_millis(i * 100), game.counts);
+    }
+    assert!(game.sample.summary().contains("Complete"));
+    let pos = game.layout.center(input::Action::Info);
+    let before = game.player.pose;
+    let v = game.player.velocity;
+    game.touch(Touch::Down, 42, pos, now);
+    game.touch(
+        Touch::Move,
+        42,
+        pos - Vec2::X * 180.,
+        now + Duration::from_millis(100),
+    );
+    game.touch(
+        Touch::Up,
+        42,
+        pos - Vec2::X * 180.,
+        now + Duration::from_millis(900),
+    );
+    assert_eq!(game.scene.mode, Mode::K2);
+    assert_eq!(game.player.profile, Profile::B);
+    assert_eq!(game.player.pose.feet, before.feet);
+    assert_eq!(game.player.pose.camera, before.camera);
+    assert_eq!(game.player.velocity, v);
+    assert!(!game.sample.summary().contains("Complete"));
+    game.sample
+        .record(now + Duration::from_secs(40), game.counts);
+    game.sample
+        .record(now + Duration::from_secs(70), game.counts);
+    assert!(!game.sample.summary().contains("Complete"));
+    game.touch(Touch::Down, 43, pos, now);
+    game.touch(
+        Touch::Up,
+        43,
+        pos - Vec2::X * 150.,
+        now + Duration::from_millis(200),
+    );
+    assert_eq!(game.scene.mode, Mode::K3);
+    assert_eq!(game.player.profile, Profile::B);
+}
+
+#[test]
+fn focus_return_keeps_visual_mode_and_braking() {
+    let mut game = Game::with_ids(1, 1, 1);
+    game.change(Event::Window(true));
+    game.change(Event::Resume);
+    let mode = game.scene.mode;
+    for cycle in 1..=5 {
+        game.change(Event::Pause);
+        assert!(game.renderer.is_none());
+        game.change(Event::Close);
+        game.change(Event::Resume);
+        game.change(Event::Window(true));
+        assert_eq!(game.state.returns, cycle);
+        assert_eq!(game.scene.mode, mode);
+        assert_eq!(game.player.profile, Profile::B);
+    }
 }

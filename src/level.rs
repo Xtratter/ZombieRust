@@ -11,7 +11,7 @@ pub const TRACK: [Vec2; 7] = [
     vec2(0., -25.),
 ];
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Solid {
     pub min: Vec3,
     pub max: Vec3,

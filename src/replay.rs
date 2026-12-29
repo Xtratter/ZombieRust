@@ -308,6 +308,10 @@ fn run_laps(profile: Profile) {
     let l = Level::new();
     let mut player = Player::new(&l, 20. / 9.);
     player.profile = profile;
+    let mut classic = crate::scene::Scene::new(&l);
+    let mut yard = crate::scene::Scene::yard(&l);
+    let layout = Layout::new(vec2(2400., 1080.), Vec2::ZERO, vec2(2400., 1080.));
+    let input = Input::default();
     let points = [
         vec2(0., -20.),
         vec2(0., -15.),
@@ -343,6 +347,14 @@ fn run_laps(profile: Profile) {
             loop {
                 let to = *target - player.pose.feet.xz();
                 if to.length() < 0.26 {
+                    // Одна и та же физическая поза подаётся в оба вида.
+                    // Сравниваем проекцию и проверяем предел буфера в каждой зоне.
+                    let camera = player.pose.projection(player.aspect);
+                    for scene in [&mut classic, &mut yard] {
+                        let data = scene.update(&l, player.pose, &input, layout);
+                        assert!(data.len() <= crate::pipeline::CAPACITY);
+                        assert_eq!(camera, player.pose.projection(player.aspect));
+                    }
                     break;
                 }
                 let cmd = Command {
