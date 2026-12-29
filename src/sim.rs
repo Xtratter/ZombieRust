@@ -17,6 +17,8 @@ const SOFT_BRAKE: f32 = 20.;
 pub const GRAVITY: f32 = 18.;
 pub const JUMP: f32 = 5.65;
 pub const NEAR: f32 = 0.08;
+const HIDE_HEAD: f32 = 0.85;
+const SHOW_HEAD: f32 = 1.10;
 pub const FOV: f32 = 65. * std::f32::consts::PI / 180.;
 
 #[derive(Default, Debug, Clone, Copy)]
@@ -54,6 +56,7 @@ pub struct Pose {
     pub pitch: f32,
     pub height: f32,
     pub camera: Vec3,
+    pub hide_head: bool,
 }
 
 #[derive(Debug)]
@@ -80,6 +83,7 @@ impl Player {
                 pitch: -0.13,
                 height: STAND,
                 camera: Vec3::ZERO,
+                hide_head: false,
             },
             velocity: Vec3::ZERO,
             grounded: true,
@@ -231,7 +235,7 @@ impl Player {
     }
 
     pub fn camera(&mut self, level: &Level) {
-        let pivot = self.pose.feet + Vec3::Y * (self.pose.height - 0.16);
+        let pivot = self.pose.pivot();
         let rotation =
             Quat::from_rotation_y(self.pose.yaw) * Quat::from_rotation_x(-self.pose.pitch);
         let offset = rotation * vec3(0.61, 0.28, -3.1);
@@ -265,6 +269,15 @@ impl Player {
         }
         self.camera_fraction = limit.min(self.camera_fraction + 1.7 * DT);
         self.pose.camera = pivot + offset * self.camera_fraction;
+        // При сжатии плечевого выноса голова попадает в центр кадра.
+        // Гистерезис меняет только видимость, не размеры тела.
+        let distance = self.pose.camera.distance(pivot);
+        self.pose.hide_head = distance
+            < if self.pose.hide_head {
+                SHOW_HEAD
+            } else {
+                HIDE_HEAD
+            };
     }
 }
 
@@ -292,13 +305,24 @@ impl Clock {
 }
 
 impl Pose {
+    pub fn pivot(self) -> Vec3 {
+        self.feet + Vec3::Y * (self.height - 0.16)
+    }
+
     pub fn interpolate(self, next: Self, alpha: f32) -> Self {
+        let inward =
+            next.camera.distance(next.pivot()) < self.camera.distance(self.pivot()) - 0.001;
         Self {
             feet: self.feet.lerp(next.feet, alpha),
             yaw: self.yaw + (next.yaw - self.yaw) * alpha,
             pitch: self.pitch + (next.pitch - self.pitch) * alpha,
             height: next.height,
-            camera: self.camera.lerp(next.camera, alpha),
+            camera: if inward {
+                next.camera
+            } else {
+                self.camera.lerp(next.camera, alpha)
+            },
+            hide_head: next.hide_head,
         }
     }
 }

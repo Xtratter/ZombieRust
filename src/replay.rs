@@ -676,3 +676,143 @@ fn other_modes_keep_original_braking() {
         assert!(b.last_stop.is_none());
     }
 }
+
+#[test]
+fn camera_orbit_and_near_plane_clearance() {
+    let l = Level::new();
+    for (name, x, z) in [
+        ("open", 0., -20.),
+        ("wall", 0., -29.4),
+        ("column", -1.6, -3.0),
+        ("ramp", 10., 16.),
+        ("corner", 19.4, 29.4),
+    ] {
+        let mut p = start(&l, x, z);
+        p.pose.feet.y = l.ground(p.pose.feet.xz(), RADIUS, 1., MAX_SLOPE);
+        let mut hidden = 0;
+        let mut nearest: f32 = 100.;
+        for pitch in [-0.9, -0.13, 0.0, 0.65] {
+            p.pose.pitch = pitch;
+            for step in 0..360 {
+                p.pose.yaw = (step as f32).to_radians();
+                p.camera(&l);
+                let pose = p.pose;
+                nearest = nearest.min(pose.pivot().distance(pose.camera));
+                if name == "open" && pitch == -0.13 {
+                    assert!(pose.pivot().distance(pose.camera) > 3.1);
+                }
+                hidden += pose.hide_head as u32;
+                let half = NEAR * (FOV * 0.5).tan();
+                let q = glam::Quat::from_rotation_y(pose.yaw) * glam::Quat::from_rotation_x(-pitch);
+                for dx in [-1., 1.] {
+                    for dy in [-1., 1.] {
+                        let corner = pose.camera + q * vec3(dx * half * p.aspect, dy * half, NEAR);
+                        for point in [corner, pose.camera, pose.pivot().lerp(pose.camera, 0.5)] {
+                            if point.y < 0.
+                                || l.solids.iter().any(|b| {
+                                    point.x > b.min.x
+                                        && point.x < b.max.x
+                                        && point.z > b.min.z
+                                        && point.z < b.max.z
+                                        && point.y > b.min.y
+                                        && point.y < b.top(point.z)
+                                })
+                            {
+                                failure(
+                                    step,
+                                    Command::default(),
+                                    &p,
+                                    &format!("clear near plane at {name} {point:?}"),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        println!("orbit {name}: min={nearest:.4}m hidden={hidden}/1440");
+        if name == "open" {
+            assert_eq!(hidden, 0);
+            let floor = NEAR * (FOV * 0.5).tan();
+            let radius = vec3(floor * p.aspect, floor, NEAR).length() + 0.04;
+            let max_tilt = 0.65f32;
+            let expected = vec3(0.61, 0.28, -3.1).length() * (STAND - 0.16 - radius)
+                / (3.1 * max_tilt.sin() - 0.28 * max_tilt.cos());
+            assert!((nearest - expected).abs() < 0.0001);
+        }
+        if name == "wall" || name == "column" || name == "corner" {
+            assert!(hidden > 0);
+        }
+    }
+}
+
+#[test]
+fn head_hysteresis_and_repeated_recovery() {
+    let level = Level::new();
+    let mut p = start(&level, 0., -25.);
+    let normal = p.pose.camera.distance(p.pose.pivot());
+    for cycle in 0..4 {
+        let before = p.pose;
+        p.pose.feet.z = -29.4;
+        p.camera(&level);
+        assert!(p.pose.hide_head);
+        assert_eq!(before.interpolate(p.pose, 0.1).camera, p.pose.camera);
+        p.pose.feet.z = -28.7;
+        for _ in 0..15 {
+            p.camera(&level);
+        }
+        let mid = p.pose.camera.distance(p.pose.pivot());
+        assert!(
+            (0.85..1.10).contains(&mid) && p.pose.hide_head,
+            "cycle {cycle}, middle {mid}"
+        );
+        p.pose.feet.z = -25.;
+        let mut last = mid;
+        for _ in 0..60 {
+            p.camera(&level);
+            let d = p.pose.camera.distance(p.pose.pivot());
+            assert!(d >= last - 0.0001 && d - last < 0.10);
+            last = d;
+        }
+        assert!(!p.pose.hide_head && (last - normal).abs() < 0.0001);
+        p.pose.feet.z = -28.7;
+        p.camera(&level);
+        assert!(!p.pose.hide_head);
+    }
+    p.pose.feet.z = -29.4;
+    p.camera(&level);
+    assert!(p.pose.hide_head);
+    p.step(
+        &level,
+        Command {
+            reset: true,
+            ..Default::default()
+        },
+    );
+    assert!(!p.pose.hide_head);
+    assert_eq!(p.pose.feet, START);
+}
+
+#[test]
+fn camera_ramp_exit_and_return() {
+    let l = Level::new();
+    let mut p = start(&l, 10., 14.);
+    p.pose.feet.y = 0.64;
+    let forward = Command {
+        stick: Vec2::Y,
+        ..Default::default()
+    };
+    drive(&l, &mut p, 100, forward);
+    assert!(p.pose.feet.z > 18. && p.pose.feet.y == 0.);
+    assert!(p.pose.camera.distance(p.pose.pivot()) > 3.1 && !p.pose.hide_head);
+    drive(
+        &l,
+        &mut p,
+        100,
+        Command {
+            stick: -Vec2::Y,
+            ..Default::default()
+        },
+    );
+    assert!(p.pose.feet.z < 18. && p.pose.feet.y > 0.);
+}

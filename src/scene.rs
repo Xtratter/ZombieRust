@@ -190,12 +190,14 @@ impl Scene {
             part(vec3(s * 0.32, 1.10, 0.), vec3(0.15, 0.62, 0.21), jacket);
         }
         part(vec3(0., 1.15, 0.), vec3(0.48, 0.64, 0.29), jacket);
-        part(
-            vec3(0., 1.62, 0.),
-            vec3(0.29, 0.32, 0.30),
-            vec3(0.82, 0.69, 0.53),
-        );
-        part(vec3(0., 1.66, 0.16), vec3(0.30, 0.10, 0.06), DARK);
+        if !pose.hide_head {
+            part(
+                vec3(0., 1.62, 0.),
+                vec3(0.29, 0.32, 0.30),
+                vec3(0.82, 0.69, 0.53),
+            );
+            part(vec3(0., 1.66, 0.16), vec3(0.30, 0.10, 0.06), DARK);
+        }
         part(vec3(0., 1.15, -0.16), vec3(0.29, 0.30, 0.07), STRIPE);
     }
 
@@ -308,4 +310,31 @@ fn projection_and_geometry() {
     let body = projection.project_point3(p.pose.feet + Vec3::Y);
     assert!(body.x < 0. && body.x > -1. && body.y.abs() < 1. && (0.0..1.0).contains(&body.z));
     println!("vertices={} body={body:?}", vertices.len());
+}
+
+#[test]
+fn head_geometry_only_removed_on_close_camera() {
+    use crate::sim::{Player, STAND};
+    let level = Level::new();
+    let mut scene = Scene::new(&level);
+    let mut p = Player::new(&level, 20. / 9.);
+    let layout = Layout::new(vec2(2400., 1080.), Vec2::ZERO, vec2(2400., 1080.));
+    let input = Input::default();
+    let initial = scene.update(p.pose, &input, layout).len();
+    p.pose.feet = vec3(0., 0., -29.4);
+    p.camera(&level);
+    assert!(p.pose.hide_head);
+    let pivot = p.pose.pivot();
+    let direction = Quat::from_rotation_x(-p.pose.pitch) * Vec3::Z;
+    let front = p.pose.camera + direction * (p.pose.camera.distance(pivot) / direction.z);
+    assert!((front.x - pivot.x).abs() < 0.145 && (front.y - pivot.y).abs() < 0.16);
+    let count = scene.update(p.pose, &input, layout).len();
+    assert_eq!(initial - count, 72);
+    assert_eq!(p.pose.height, STAND);
+    p.pose.feet.z = -25.;
+    for _ in 0..60 {
+        p.camera(&level);
+    }
+    assert!(!p.pose.hide_head);
+    assert_eq!(scene.update(p.pose, &input, layout).len(), initial);
 }
