@@ -8,3 +8,15 @@
 *.pass
 *.key
 .env*
+*.pem
+*.pfx
+*.log
+*.dump
+*.dmp
+*.mp4
+*.raw
+*.spv
+*.local
+/.cargo/credentials*
+/.cargo/config.local*
+/local.properties
