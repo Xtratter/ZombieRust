@@ -929,6 +929,51 @@ fn local_driver_probe() {
         for gpu in devices {
             let properties = instance.get_physical_device_properties(gpu);
             let names = instance.enumerate_device_extension_properties(gpu).unwrap();
+            for name in [
+                c"VK_KHR_ray_query",
+                c"VK_KHR_acceleration_structure",
+                c"VK_KHR_buffer_device_address",
+                c"VK_EXT_buffer_device_address",
+                c"VK_KHR_deferred_host_operations",
+                c"VK_KHR_spirv_1_4",
+                c"VK_KHR_shader_float_controls",
+                c"VK_EXT_descriptor_indexing",
+                c"VK_KHR_ray_tracing_pipeline",
+                c"VK_KHR_storage_buffer_storage_class",
+            ] {
+                println!("{:?} {}", name, supports(&names, name));
+            }
+            let mut query = vk::PhysicalDeviceRayQueryFeaturesKHR::default();
+            let mut accel = vk::PhysicalDeviceAccelerationStructureFeaturesKHR::default();
+            let mut address = vk::PhysicalDeviceBufferDeviceAddressFeatures::default();
+            let mut features = vk::PhysicalDeviceFeatures2::default();
+            if supports(&names, khr::ray_query::NAME) {
+                features = features.push_next(&mut query);
+            }
+            if supports(&names, khr::acceleration_structure::NAME) {
+                features = features.push_next(&mut accel);
+            }
+            if supports(&names, khr::buffer_device_address::NAME)
+                || properties.api_version >= vk::API_VERSION_1_2
+            {
+                features = features.push_next(&mut address);
+            }
+            instance.get_physical_device_features2(gpu, &mut features);
+            let core = features.features;
+            println!(
+                "core shaderInt64={} fragmentStoresAndAtomics={} storageBuffers={}",
+                core.shader_int64,
+                core.fragment_stores_and_atomics,
+                properties.limits.max_per_stage_descriptor_storage_buffers
+            );
+            println!(
+                "rayQuery={} accelerationStructure={} BDA={} (0 if extension unavailable)",
+                query.ray_query, accel.acceleration_structure, address.buffer_device_address
+            );
+            println!(
+                "driver {} vendor {:#x} device {:#x}",
+                properties.driver_version, properties.vendor_id, properties.device_id
+            );
             println!(
                 "Termux Vulkan {:?} API {}",
                 properties.device_name_as_c_str(),
