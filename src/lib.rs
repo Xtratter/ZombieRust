@@ -41,6 +41,7 @@ struct Game {
     monitor: Monitor,
     benchmark: Option<benchmark::Benchmark>,
     bench_result: String,
+    copy_result: bool,
     open_menu: bool,
     layout: Layout,
     renderer: Option<Renderer>,
@@ -89,6 +90,7 @@ impl Game {
             monitor: Monitor::new(None),
             benchmark: None,
             bench_result: String::new(),
+            copy_result: false,
             open_menu: false,
             layout: Layout::new(vec2(2400., 1080.), Vec2::ZERO, Vec2::ZERO),
             renderer: None,
@@ -167,6 +169,7 @@ impl Game {
                 Some(Choice::View) => self.toggle_view(),
                 Some(Choice::Brake) if self.player.at_rest() => self.toggle_brake(),
                 Some(Choice::Diagnostics) => self.input.info = true,
+                Some(Choice::Copy) => self.copy_result = true,
                 Some(Choice::Benchmark) if self.scene.mode == scene::Mode::K3 => {
                     self.benchmark =
                         Some(benchmark::Benchmark::new(&self.level, self.player.aspect));
@@ -451,6 +454,13 @@ impl Game {
         }
         let result = self.draw(app);
         self.finish_frame(result);
+        if std::mem::take(&mut self.copy_result) {
+            if self.bench_result.is_empty() {
+                dialog::show(app, "Сначала запустите ТЕСТ ТЕНЕЙ");
+            } else {
+                dialog::copy(app, &self.bench_result);
+            }
+        }
         if std::mem::take(&mut self.input.info) {
             self.diagnostics(app);
         }
@@ -872,6 +882,8 @@ fn shadow_menu_resets_sample_and_benchmark_preserves_player() {
     assert_eq!(game.sample.summary(), "Present sample: pending");
     tap(&mut game, Choice::Azimuth);
     tap(&mut game, Choice::Elevation);
+    tap(&mut game, Choice::Radius);
+    assert_eq!(game.monitor.sun.angle(), 0.55);
     assert!(game.monitor.sun.low && game.monitor.sun.quarter == 1);
     assert_eq!(game.player.pose.camera, original.camera);
     tap(&mut game, Choice::Benchmark);
@@ -882,6 +894,8 @@ fn shadow_menu_resets_sample_and_benchmark_preserves_player() {
     assert_eq!(game.player.pose.feet, original.feet);
     assert_eq!(game.monitor.shadows(), Shadows::Off);
     game.enter_menu();
+    tap(&mut game, Choice::Copy);
+    assert!(std::mem::take(&mut game.copy_result));
     tap(&mut game, Choice::View);
     tap(&mut game, Choice::Benchmark);
     assert!(game.benchmark.is_none() && game.monitor.menu);

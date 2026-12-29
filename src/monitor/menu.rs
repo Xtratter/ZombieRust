@@ -16,11 +16,12 @@ pub enum Choice {
     Elevation,
     Radius,
     Benchmark,
+    Copy,
     Diagnostics,
     Close,
 }
 
-const KEYS: [Choice; 23] = [
+const KEYS: [Choice; 24] = [
     Choice::Setting(0),
     Choice::Setting(1),
     Choice::Setting(2),
@@ -42,6 +43,7 @@ const KEYS: [Choice; 23] = [
     Choice::Elevation,
     Choice::Radius,
     Choice::Benchmark,
+    Choice::Copy,
     Choice::Diagnostics,
     Choice::Close,
 ];
@@ -119,6 +121,7 @@ pub fn render(
             Choice::Elevation => format!("ВЫСОТА  {}°", sun.elevation()),
             Choice::Radius => format!("СОЛНЦЕ  {:.2}°", sun.angle()),
             Choice::Benchmark => "ТЕСТ ТЕНЕЙ".to_owned(),
+            Choice::Copy => "КОПИРОВАТЬ ТЕСТ".to_owned(),
             Choice::Brake => format!(
                 "ТОРМОЖЕНИЕ  {}",
                 if profile == Profile::A { "А" } else { "Б" }

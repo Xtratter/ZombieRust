@@ -24,13 +24,27 @@ struct Jni {
     method: unsafe extern "system" fn(Env, Object, *const c_char, *const c_char) -> Object,
     _unused5: [usize; 2],
     call: unsafe extern "system" fn(Env, Object, Object, *const Object) -> Object,
-    _unused6: [usize; 130],
+    _unused6: [usize; 26],
+    call_void: unsafe extern "system" fn(Env, Object, Object, *const Object),
+    _unused7: [usize; 49],
+    static_method: unsafe extern "system" fn(Env, Object, *const c_char, *const c_char) -> Object,
+    _unused8: [usize; 2],
+    call_static: unsafe extern "system" fn(Env, Object, Object, *const Object) -> Object,
+    _unused9: [usize; 50],
     string: unsafe extern "system" fn(Env, *const c_char) -> Object,
-    _unused7: [usize; 60],
+    _unused10: [usize; 60],
     exception: unsafe extern "system" fn(Env) -> u8,
 }
 
 pub fn show(app: &AndroidApp, text: &str) {
+    run(app, text, Jni::dialog);
+}
+
+pub fn copy(app: &AndroidApp, text: &str) {
+    run(app, text, Jni::copy_report);
+}
+
+fn run(app: &AndroidApp, text: &str, action: fn(&Jni, Env, Object, &CString) -> Option<()>) {
     let owner = app.clone();
     let Ok(message) = CString::new(text) else {
         return;
@@ -48,7 +62,7 @@ pub fn show(app: &AndroidApp, text: &str) {
             }
             let api = &**env;
             if (api.push)(env, 12) == 0 {
-                let _ = api.dialog(env, owner.activity_as_ptr(), &message);
+                let _ = action(api, env, owner.activity_as_ptr(), &message);
                 (api.pop)(env, ptr::null_mut());
             }
             if (api.exception)(env) != 0 {
@@ -59,6 +73,73 @@ pub fn show(app: &AndroidApp, text: &str) {
 }
 
 impl Jni {
+    fn copy_report(&self, env: Env, activity: Object, text: &CString) -> Option<()> {
+        unsafe {
+            let context = (self.find_class)(env, c"android/content/Context".as_ptr());
+            if context.is_null() {
+                return None;
+            }
+            let get = (self.method)(
+                env,
+                context,
+                c"getSystemService".as_ptr(),
+                c"(Ljava/lang/String;)Ljava/lang/Object;".as_ptr(),
+            );
+            if get.is_null() {
+                return None;
+            }
+            let service = (self.string)(env, c"clipboard".as_ptr());
+            if service.is_null() {
+                return None;
+            }
+            let manager = (self.call)(env, activity, get, &service);
+            if manager.is_null() {
+                return None;
+            }
+            let clip_class = (self.find_class)(env, c"android/content/ClipData".as_ptr());
+            if clip_class.is_null() {
+                return None;
+            }
+            let create = (self.static_method)(
+                env,
+                clip_class,
+                c"newPlainText".as_ptr(),
+                c"(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Landroid/content/ClipData;"
+                    .as_ptr(),
+            );
+            if create.is_null() {
+                return None;
+            }
+            let label = (self.string)(env, c"ZombieRust K3.008".as_ptr());
+            if label.is_null() {
+                return None;
+            }
+            let message = (self.string)(env, text.as_ptr());
+            if message.is_null() {
+                return None;
+            }
+            let clip = (self.call_static)(env, clip_class, create, [label, message].as_ptr());
+            if clip.is_null() {
+                return None;
+            }
+            let class = (self.find_class)(env, c"android/content/ClipboardManager".as_ptr());
+            if class.is_null() {
+                return None;
+            }
+            let set = (self.method)(
+                env,
+                class,
+                c"setPrimaryClip".as_ptr(),
+                c"(Landroid/content/ClipData;)V".as_ptr(),
+            );
+            if set.is_null() {
+                return None;
+            }
+            (self.call_void)(env, manager, set, &clip);
+            ((self.exception)(env) == 0).then_some(())
+        }
+    }
+
     fn dialog(&self, env: Env, activity: Object, text: &CString) -> Option<()> {
         // JNI возвращает null при исключении. Прерываем цепочку до следующего
         // вызова и очищаем исключение в вызывающем коде.
@@ -112,6 +193,9 @@ fn jni_slots() {
     assert_eq!(offset_of!(Jni, new_object), 30 * 8);
     assert_eq!(offset_of!(Jni, method), 33 * 8);
     assert_eq!(offset_of!(Jni, call), 36 * 8);
+    assert_eq!(offset_of!(Jni, call_void), 63 * 8);
+    assert_eq!(offset_of!(Jni, static_method), 113 * 8);
+    assert_eq!(offset_of!(Jni, call_static), 116 * 8);
     assert_eq!(offset_of!(Jni, string), 167 * 8);
     assert_eq!(offset_of!(Jni, exception), 228 * 8);
 }

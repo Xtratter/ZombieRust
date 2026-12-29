@@ -145,8 +145,14 @@ impl Graphics {
         mode: Shadows,
         sun: Sun,
     ) {
+        let radius_changed = self.sun.radius != sun.radius;
         self.sun = sun;
         if self.requested == mode {
+            if radius_changed
+                && let Some(map) = self.shadow.as_ref().filter(|map| map.mask.is_some())
+            {
+                self.status = map.ray_status(sun);
+            }
             return;
         }
         self.requested = mode;
@@ -173,14 +179,8 @@ impl Graphics {
                     map.bits,
                     map.bytes
                 );
-                if let Some(mask) = &map.mask {
-                    self.status = format!(
-                        "RT GPU {} rays 0-3.5m / blend to 5.5m / PCSS far\nMask {}x{} / {} B total / 3 passes",
-                        if sun.radius == 2 { 1 } else { 8 },
-                        mask.extent.width,
-                        mask.extent.height,
-                        mask.bytes + map.bytes
-                    );
+                if map.mask.is_some() {
+                    self.status = map.ray_status(sun);
                 }
                 self.shadow = Some(map);
             }

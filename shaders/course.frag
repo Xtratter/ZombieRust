@@ -30,25 +30,27 @@ layout(location=6) flat in vec2 slope;
 
 #ifdef PCSS
 float softVisibility() {
-    vec2 p = lightPoint.xy;
+    vec2 p=lightPoint.xy;
+    vec2 fraction=fract(p);
     ivec2 base=ivec2(floor(p));
-    float block=0.0;
-    float count=0.0;
-    const vec2 taps[8]=vec2[8](vec2(1,0),vec2(-1,0),vec2(0,1),vec2(0,-1),vec2(0.707,0.707),vec2(-0.707,0.707),vec2(0.707,-0.707),vec2(-0.707,-0.707));
-    float search = clamp(view.map.z*8.0/view.map.y,1.0,3.0);
-    for(int i=0;i<8;i++){
-        ivec2 tap=base+ivec2(round(taps[i]*search));
-        float gap=lightPoint.z+dot(slope,vec2(tap)-p)-texelFetch(shadowMap,tap,0).r;
-        if(gap>0.0){ block+=gap; count+=1.0; }
+    float z=lightPoint.z-dot(slope,fraction);
+    vec4 depth=vec4(texelFetch(shadowMap,base,0).r,texelFetch(shadowMap,base+ivec2(1,0),0).r,
+        texelFetch(shadowMap,base+ivec2(0,1),0).r,texelFetch(shadowMap,base+ivec2(1,1),0).r);
+    vec4 gap=z+vec4(0,slope.x,slope.y,slope.x+slope.y)-depth;
+    vec4 hits=step(vec4(0.0),gap);
+    float count=dot(hits,vec4(1.0));
+    float radius=dot(max(gap,vec4(0.0)),vec4(1.0))*view.map.z / (max(1.0,count)*view.sun.w*view.map.y);
+    vec2 rows=mix(hits.xz,hits.yw,fraction.x);
+    float center=1.0-mix(rows.x,rows.y,fraction.y);
+    if(radius < 0.5 || count==0.0) return center;
+    float spread=min(radius,3.0)*0.707;
+    float outside=0.0;
+    for(int i=0;i<4;i++){
+        vec2 sign=vec2((i&1)==0?-1.0:1.0,(i&2)==0?-1.0:1.0);
+        ivec2 tap=ivec2(round(p+spread*sign));
+        outside+=step(lightPoint.z+dot(slope,vec2(tap)-p),texelFetch(shadowMap,tap,0).r);
     }
-    float radius=clamp(block / max(count,1.0) / view.sun.w * view.map.z / view.map.y,0.0,3.0);
-    float sum=0.0;
-    for(int i=0;i<8;i++){
-        ivec2 tap=ivec2(round(p+taps[i]*max(radius,0.63)));
-        float z=lightPoint.z+dot(slope,vec2(tap)-p);
-        sum+=step(z,texelFetch(shadowMap,tap,0).r);
-    }
-    return sum*0.125;
+    return mix(center,outside*0.25,smoothstep(0.5,1.5,radius));
 }
 #endif
 #ifdef HYBRID

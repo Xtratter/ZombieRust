@@ -56,6 +56,18 @@ fn select_format(
 }
 
 impl Map {
+    pub fn ray_status(&self, sun: crate::sun::Sun) -> String {
+        let Some(mask) = &self.mask else {
+            return "OFF".to_owned();
+        };
+        format!(
+            "RT GPU {} rays 0-3.5m / blend to 5.5m / PCSS far\nMask {}x{} / {} B total / 3 passes",
+            if sun.radius == 2 { 1 } else { 8 },
+            mask.extent.width,
+            mask.extent.height,
+            mask.bytes + self.bytes
+        )
+    }
     pub fn setup(
         &mut self,
         device: &Device,

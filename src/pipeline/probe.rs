@@ -663,11 +663,25 @@ fn gpu_route_checkpoints() {
             let hash = on
                 .iter()
                 .fold(0u64, |acc, &v| acc.wrapping_mul(31).wrapping_add(v as u64));
-            frames.push((changes, hash));
+            let traced = gpu.render(pose, pose.camera, pose.projection(1.), sun, Shadows::Ray);
+            let ray_changes = off
+                .chunks_exact(4)
+                .zip(traced.chunks_exact(4))
+                .filter(|(a, b)| a[0].saturating_sub(b[0]) > 10)
+                .count();
+            assert!(ray_changes > 0);
+            let ray_hash = traced
+                .iter()
+                .fold(0u64, |acc, &v| acc.wrapping_mul(31).wrapping_add(v as u64));
+            frames.push((changes, hash, ray_changes, ray_hash));
         }
         println!(
             "route {hz} Hz, changed pixels {:?}",
             frames.iter().map(|f| f.0).collect::<Vec<_>>()
+        );
+        println!(
+            "RT {hz} Hz, changed pixels {:?}",
+            frames.iter().map(|f| f.2).collect::<Vec<_>>()
         );
         if reference.is_empty() {
             reference = frames;
@@ -728,8 +742,8 @@ fn gpu_ray_visibility() {
     );
     assert!(pixel(&shadow, vec2(-1.5, 1.))[0] < 80);
     assert!(pixel(&shadow, vec2(1., 1.5))[0] > 90);
-    let edge = gpu.overhead(pose, column + vec2(-3.1, 1.), sun, Shadows::Ray);
-    let probe = vec2(1.6, 0.);
+    let edge = gpu.overhead(pose, column + vec2(-4.85, 1.), sun, Shadows::Ray);
+    let probe = vec2(3.35, 0.);
     assert!(pixel(&edge, probe)[0] < 80);
 }
 
@@ -832,14 +846,14 @@ fn gpu_visual_export() {
     let aspect = 20. / 9.;
     let mut player = Player::new(&gpu.level, aspect);
     for (name, feet, yaw, pitch) in [
-        ("column", vec3(0.39, 0., -2.0), 0.19, -0.27),
+        ("column", vec3(0.50, 0., -1.65), 0.29, -0.32),
         (
             "barrier",
-            vec3(-9.85, 0., 15.4),
+            vec3(-9.76, 0., 14.2),
             std::f32::consts::PI,
-            -0.22,
+            -0.29,
         ),
-        ("blue", vec3(-9.8, 0., -13.2), std::f32::consts::PI, -0.24),
+        ("blue", vec3(-9.68, 0., -13.8), std::f32::consts::PI, -0.30),
     ] {
         player.pose.feet = feet;
         player.pose.yaw = yaw;
@@ -869,7 +883,7 @@ fn gpu_visual_export() {
         let mut actor = Player::new(&gpu.level, aspect);
         actor.pose.feet = vec3(0.39, 0., -2.);
         actor.pose.yaw = 0.1;
-        actor.pose.pitch = -0.27;
+        actor.pose.pitch = -0.30;
         actor.camera(&gpu.level);
         for i in 0..frames {
             let look = if i < frames / 3 {
@@ -903,4 +917,62 @@ fn gpu_visual_export() {
             file.write_all(&data).unwrap();
         }
     }
+}
+
+#[test]
+#[ignore = "Пересечения треугольников, наклонных граней и повёрнутых коробок на GPU"]
+fn gpu_geometry_intersections() {
+    use crate::{
+        level::Solid,
+        trace::{Node, Tree},
+    };
+    let mut gpu = Probe::new();
+    let pose = Player::new(&gpu.level, 1.).pose;
+    let center = vec3(6., 0., -23.);
+    let sun = Sun {
+        vertical: true,
+        radius: 2,
+        ..Default::default()
+    };
+    let capture = |gpu: &mut Probe, leaf: Node| {
+        let mut tree = Tree::default();
+        tree.leaves.push(leaf);
+        tree.seal();
+        tree.update(center);
+        gpu.fixture = Some(tree);
+        gpu.overhead(pose, vec2(center.x, center.z), sun, Shadows::Ray)
+    };
+    let triangle = Node::triangle(
+        center + vec3(-1., 1., -1.),
+        center + vec3(1., 1., -1.),
+        center + vec3(-1., 2., 1.),
+    );
+    let frame = capture(&mut gpu, triangle);
+    assert!(pixel(&frame, vec2(-0.3, -0.3))[0] < 70);
+    assert!(pixel(&frame, vec2(0.5, 0.5))[0] > 90);
+    let box_shape = Solid {
+        min: vec3(-0.8, 1., -0.1),
+        max: vec3(0.8, 1.3, 0.1),
+        rise: 0.,
+        color: Vec3::ONE,
+    };
+    let frame = capture(
+        &mut gpu,
+        Node::cuboid(
+            box_shape,
+            glam::Quat::from_rotation_y(std::f32::consts::FRAC_PI_4),
+            center,
+        ),
+    );
+    assert!(pixel(&frame, vec2(0.3, -0.3))[0] < 70);
+    assert!(pixel(&frame, vec2(0.3, 0.3))[0] > 90);
+    let ground = Solid {
+        min: vec3(-1., -0.3, -1.),
+        max: vec3(1., 0., 1.),
+        rise: 0.,
+        color: Vec3::ONE,
+    };
+    let frame = capture(&mut gpu, Node::cuboid(ground, glam::Quat::IDENTITY, center));
+    assert!(pixel(&frame, vec2(0.3, 0.3))[0] > 90);
+    println!("inclined triangle, oriented box, self-intersection passed");
 }

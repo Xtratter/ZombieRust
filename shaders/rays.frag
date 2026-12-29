@@ -43,23 +43,6 @@ bool hitTriangle(Node node, vec3 origin, vec3 d) {
     return v>=0.0 && u+v<=1.0 && dot(node.c.xyz,q)/det>0.0001;
 }
 
-bool blocked(vec3 origin, vec3 direction) {
-    vec3 inverse = reciprocal(direction);
-    int end = int(nodes[0].lo.w);
-    for(int i=1;i<end;) {
-        Node node=nodes[i];
-        vec2 span=intersection(node.lo.xyz,node.hi.xyz,origin,inverse);
-        if(span.y < max(0.0001,span.x)) {
-            i = node.hi.w == 0.0 ? int(node.lo.w) : i+1;
-        } else {
-            if(node.hi.w==1.0 && hitBox(node,origin,direction)) return true;
-            if(node.hi.w==2.0 && hitTriangle(node,origin,direction)) return true;
-            ++i;
-        }
-    }
-    return false;
-}
-
 // Симметричные пары с равной площадью кольца, без экранного шума.
 const vec2 disk[8] = vec2[8](
     vec2(0.354,0),vec2(-0.354,0),vec2(0,0.612),vec2(0,-0.612),
@@ -67,15 +50,40 @@ const vec2 disk[8] = vec2[8](
 );
 
 float traceSun(vec3 p, vec3 normal) {
-    vec3 start = p + normal * 0.002;
-    if(view.map.z==0.0) return blocked(start,view.sun.xyz) ? 0.0 : 1.0;
+    vec3 origin=p+normal*0.002;
+    vec3 direction=view.sun.xyz;
+    vec3 inverse=reciprocal(direction);
     mat3 basis=lightBasis();
-    float visible=0.0;
-    for(int i=0;i<8;i++){
-        vec3 direction = view.sun.xyz + view.map.z * (basis[0]*disk[i].x + basis[1]*disk[i].y);
-        if(!blocked(start,direction)) visible+=1.0;
+    float radius=view.map.z;
+    int samples=radius==0.0 ? 1 : 8;
+    uint hits=0u;
+    int end=int(nodes[0].lo.w);
+    // Один обход дерева для всего диска. Верхняя граница расширения
+    // зависит от высоты узла и минимальной вертикальной компоненты луча.
+    float spread=radius/max(0.01,direction.y-radius);
+    for(int i=1;i<end;) {
+        vec4 lo=nodes[i].lo;
+        vec4 hi=nodes[i].hi;
+        float expand=max(0.0,hi.y-origin.y)*spread;
+        vec2 span=intersection(lo.xyz-expand,hi.xyz+expand,origin,inverse);
+        if(hi.y<origin.y || span.y<max(0.0,span.x)) {
+            i=hi.w==0.0 ? int(lo.w) : i+1;
+            continue;
+        }
+        if(hi.w!=0.0) {
+            Node leaf=nodes[i];
+            for(int j=0;j<samples;j++) {
+                uint bit=1u<<uint(j);
+                if((hits & bit)!=0u) continue;
+                vec3 ray=direction+radius*(basis[0]*disk[j].x+basis[1]*disk[j].y);
+                bool hit=hi.w==1.0 ? hitBox(leaf,origin,ray) : hitTriangle(leaf,origin,ray);
+                if(hit) hits|=bit;
+            }
+            if(hits==255u || (samples==1 && hits!=0u)) return 0.0;
+        }
+        ++i;
     }
-    return visible * 0.125;
+    return 1.0 - float(bitCount(hits))/float(samples);
 }
 
 void main() {
