@@ -526,9 +526,19 @@ impl Renderer {
         self.graphics.temporal = enabled;
     }
 
-    pub fn materials(&mut self, pbr: bool, normals: bool) {
+    pub fn materials(&mut self, pbr: bool, normals: bool, effects: u32) {
         self.graphics.pbr = pbr;
         self.graphics.normals = normals;
+        self.graphics.effects = effects;
+    }
+
+    pub fn material_frame(&self) -> String {
+        format!(
+            "{}x{} / {}",
+            self.extent.width,
+            self.extent.height,
+            self.material_status()
+        )
     }
 
     pub fn material_status(&self) -> String {

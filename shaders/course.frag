@@ -1,4 +1,7 @@
 #version 450
+#ifdef EARLY
+layout(early_fragment_tests) in;
+#endif
 #extension GL_GOOGLE_include_directive : require
 #include "light.glsl"
 layout(location=0) in vec3 tint;

@@ -244,7 +244,7 @@ impl Game {
                     self.sample.restart();
                     self.last_tick = None;
                 }
-                Some(Choice::Materials | Choice::Normals) => {
+                Some(Choice::Materials | Choice::Normals | Choice::Effect(_)) => {
                     self.sample = Sample::default();
                 }
                 _ => {}
@@ -557,14 +557,9 @@ impl Game {
         );
         self.scene.add_overlay(overlay);
         let (vertices, nodes) = self.scene.data();
-        let (pbr, normals) = self.monitor.materials();
-        let pbr = self
-            .benchmark
-            .as_ref()
-            .and_then(benchmark::Benchmark::pbr)
-            .unwrap_or(pbr);
+        let (pbr, normals, effects) = self.material_selection();
         let renderer = self.renderer.as_mut().unwrap();
-        renderer.materials(mode == scene::Mode::K3 && pbr, normals);
+        renderer.materials(mode == scene::Mode::K3 && pbr, normals, effects);
         renderer.lighting(shadows, self.monitor.sun);
         renderer.temporal(options.temporal && !reduced && !self.monitor.menu);
         renderer.track_frames(self.monitor.track_frames());
@@ -577,6 +572,14 @@ impl Game {
             pose.camera.extend(pose.pitch).to_array(),
             &mut self.counts,
         )
+    }
+
+    fn material_selection(&self) -> (bool, bool, u32) {
+        if let Some(pbr) = self.benchmark.as_ref().and_then(benchmark::Benchmark::pbr) {
+            return (pbr, true, 15);
+        }
+        let (pbr, normals) = self.monitor.materials();
+        (pbr, normals, self.monitor.effects())
     }
 
     fn frame(&mut self, app: &AndroidApp) {
@@ -673,7 +676,7 @@ impl Game {
                             description = if pbr != renderer.pbr_active() {
                                 format!("OFF / {}", renderer.material_status())
                             } else {
-                                format!("{status}\n{}", renderer.material_status())
+                                format!("{status}\n{}", renderer.material_frame())
                             };
                             &description
                         } else {
@@ -1091,18 +1094,21 @@ fn materials_menu_survives_pause_and_test_cancel() {
     tap(&mut game, Choice::Options);
     tap(&mut game, Choice::Load);
     tap(&mut game, Choice::Target);
+    tap(&mut game, Choice::Effect(1));
     tap(&mut game, Choice::Back);
     let options = game.monitor.options();
     tap(&mut game, Choice::Materials);
     tap(&mut game, Choice::Normals);
     assert_eq!(game.monitor.materials(), (false, false));
     tap(&mut game, Choice::MaterialTest);
+    assert_eq!(game.material_selection(), (false, true, 15));
     assert_eq!(game.benchmark.as_ref().unwrap().pbr(), Some(false));
     assert_eq!(game.options().hz(), 0);
     assert!(!game.options().load);
     game.change(Event::Pause);
     game.change(Event::Resume);
     assert_eq!(game.monitor.materials(), (false, false));
+    assert_eq!(game.material_selection(), (false, false, 14));
     assert_eq!(game.monitor.shadows(), sun::Shadows::Ray);
     assert_eq!(game.options(), options);
     assert!(game.bench_result.contains("Incomplete"));

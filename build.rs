@@ -28,6 +28,7 @@ fn main() {
         ("course.vert", "pbr-adaptive.vert"),
         ("course-rc1.vert", "pbr-rc1-adaptive.vert"),
         ("course-rc1.frag", "pbr-rc1-adaptive.frag"),
+        ("course.frag", "pbr-early-adaptive.frag"),
         ("sun.vert", "sun.vert"),
     ] {
         let file = format!("shaders/{name}");
@@ -39,6 +40,10 @@ fn main() {
         }
         let output_name = binary;
         let binary = binary_name.strip_prefix("rc1-").unwrap_or(binary_name);
+        if binary.starts_with("early-") {
+            compiler.arg("-DEARLY=1");
+        }
+        let binary = binary.strip_prefix("early-").unwrap_or(binary);
         if binary.starts_with("adaptive") {
             compiler.arg("-DADAPTIVE=1");
         }

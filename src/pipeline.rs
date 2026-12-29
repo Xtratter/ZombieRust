@@ -8,6 +8,7 @@ mod material;
 #[cfg(test)]
 mod probe;
 mod shadow;
+mod wear;
 
 type Result<T> = std::result::Result<T, vk::Result>;
 pub const CAPACITY: usize = 16384;
@@ -44,6 +45,7 @@ pub struct Graphics {
     material_error: Option<vk::Result>,
     pub pbr: bool,
     pub normals: bool,
+    pub effects: u32,
     #[cfg(test)]
     timing: Option<vk::QueryPool>,
     #[cfg(test)]
@@ -104,6 +106,7 @@ impl Graphics {
             return;
         }
         self.materials = Some(materials);
+        self.effects = 15;
         self.configure_materials(device, pass, size);
     }
 
@@ -123,7 +126,9 @@ impl Graphics {
         } else {
             kind
         };
-        if let Err(error) = materials.configure(device, pass, size, self.shadow.as_ref(), kind) {
+        if let Err(error) =
+            materials.configure(device, pass, size, self.shadow.as_ref(), kind, self.effects)
+        {
             materials.clear(device);
             self.material_error = Some(error);
         } else {
@@ -141,9 +146,9 @@ impl Graphics {
         let bytes = self.materials.as_ref().map_or(0, |m| m.bytes);
         let active = if self.active_materials().is_some() {
             if self.normals {
-                "PBR / normals ON"
+                "PBR RC2 / normals ON"
             } else {
-                "PBR / normals OFF"
+                "PBR RC2 / normals OFF"
             }
         } else if self.pbr && self.uploaded == Some(Mode::K3) {
             "Classic 009 / fallback"
@@ -151,8 +156,8 @@ impl Graphics {
             "Classic 009"
         };
         format!(
-            "{active} / texture {bytes} B / error {:?}",
-            self.material_error
+            "{active} / effects {} / texture {bytes} B / error {:?}",
+            self.effects, self.material_error
         )
     }
 
@@ -245,6 +250,13 @@ impl Graphics {
                 && let Some(map) = self.shadow.as_ref().filter(|map| map.mask.is_some())
             {
                 self.status = map.ray_status(sun, mode);
+            }
+            if self
+                .materials
+                .as_ref()
+                .is_some_and(|m| m.effects != self.effects)
+            {
+                self.configure_materials(device, pass, extent);
             }
             return;
         }
@@ -509,7 +521,7 @@ fn create_pipeline(
     extent: vk::Extent2D,
     kind: Kind,
 ) -> Result<vk::Pipeline> {
-    create_material_pipeline(device, pass, layout, extent, kind, None)
+    create_material_pipeline(device, pass, layout, extent, kind, None, 0)
 }
 
 fn create_material_pipeline(
@@ -519,8 +531,9 @@ fn create_material_pipeline(
     extent: vk::Extent2D,
     kind: Kind,
     normals: Option<bool>,
+    effects: u32,
 ) -> Result<vk::Pipeline> {
-    create_variant(device, pass, layout, extent, kind, normals, None)
+    create_variant(device, pass, layout, extent, kind, normals, None, effects)
 }
 
 fn create_variant(
@@ -531,6 +544,7 @@ fn create_variant(
     kind: Kind,
     normals: Option<bool>,
     rc1: Option<u32>,
+    effects: u32,
 ) -> Result<vk::Pipeline> {
     let vertex = shader(
         device,
@@ -575,6 +589,9 @@ fn create_variant(
             }
             Kind::Adaptive if rc1.is_some() => {
                 include_bytes!(concat!(env!("OUT_DIR"), "/pbr-rc1-adaptive.frag.spv")).as_slice()
+            }
+            Kind::Adaptive if effects & 64 != 0 => {
+                include_bytes!(concat!(env!("OUT_DIR"), "/pbr-early-adaptive.frag.spv")).as_slice()
             }
             Kind::Adaptive => {
                 include_bytes!(concat!(env!("OUT_DIR"), "/pbr-adaptive.frag.spv")).as_slice()
@@ -648,9 +665,9 @@ fn create_variant(
         ];
         let mut flag = [0u8; 8];
         flag[..4].copy_from_slice(&u32::from(normals.unwrap_or(false)).to_ne_bytes());
-        flag[4..].copy_from_slice(&rc1.unwrap_or(0).to_ne_bytes());
+        flag[4..].copy_from_slice(&rc1.unwrap_or(effects).to_ne_bytes());
         let specialization = vk::SpecializationInfo::default()
-            .map_entries(&entry[..if rc1.is_some() { 2 } else { 1 }])
+            .map_entries(&entry)
             .data(&flag);
         if normals.is_some() {
             stages[1] = stages[1].specialization_info(&specialization);
@@ -770,6 +787,7 @@ fn shader_headers_and_vertex_layout() {
         include_bytes!(concat!(env!("OUT_DIR"), "/pbr-adaptive.vert.spv")).as_slice(),
         include_bytes!(concat!(env!("OUT_DIR"), "/pbr-rc1-adaptive.vert.spv")).as_slice(),
         include_bytes!(concat!(env!("OUT_DIR"), "/pbr-rc1-adaptive.frag.spv")).as_slice(),
+        include_bytes!(concat!(env!("OUT_DIR"), "/pbr-early-adaptive.frag.spv")).as_slice(),
     ] {
         let words = ash::util::read_spv(&mut Cursor::new(binary)).unwrap();
         assert_eq!(words[0], 0x07230203);

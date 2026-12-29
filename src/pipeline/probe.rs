@@ -257,6 +257,22 @@ impl Probe {
                     super::Kind::Adaptive,
                     Some(normal),
                     Some(mode),
+                    0,
+                )
+                .unwrap(),
+            );
+        }
+        for effects in [0, 1, 2, 4, 8, 15, 14, 13, 11, 7, 31, 47, 79, 95] {
+            self.variants.push(
+                super::create_variant(
+                    d,
+                    self.pass,
+                    layout,
+                    self.extent,
+                    super::Kind::Adaptive,
+                    Some(true),
+                    None,
+                    effects,
                 )
                 .unwrap(),
             );
@@ -493,7 +509,27 @@ fn gpu_profile_materials() {
         let mut bench = crate::benchmark::Benchmark::new(&gpu.level, aspect);
         bench.record(start, Default::default(), "test");
         let mut frames = Vec::new();
-        let names = ["Classic", "RC1", "NoNormals", "NoMap", "NoSpecular", "RC2"];
+        let names = [
+            "Classic",
+            "RC1",
+            "NoNormals",
+            "NoMap",
+            "NoSpecular",
+            "Micro",
+            "Wear",
+            "Rough",
+            "AO",
+            "IBL",
+            "RC2",
+            "NoWear",
+            "NoRough",
+            "NoAO",
+            "NoIBL",
+            "Matte",
+            "Fused",
+            "Early",
+            "Final",
+        ];
         for n in 0..names.len() {
             gpu.variant(n);
             let p = bench.pose(start + Duration::from_secs(1));
@@ -508,8 +544,24 @@ fn gpu_profile_materials() {
                 frame.iter().zip(base).filter(|(x, y)| x != y).count()
             });
             println!("{} changed bytes vs RC1 {diff}", names[n]);
-            if (2..=4).contains(&n) {
+            if (2..=14).contains(&n) {
                 assert!(diff > 0);
+            }
+            if n >= 15 {
+                let base: &Vec<u8> = &frames[10];
+                let changes = frame
+                    .chunks_exact(4)
+                    .zip(base.chunks_exact(4))
+                    .filter(|(a, b)| a.iter().zip(*b).any(|(x, y)| x.abs_diff(*y) > 2))
+                    .count();
+                println!(
+                    "{} pixels above 2 units vs RC2 {changes}/{}",
+                    names[n],
+                    frame.len() / 4
+                );
+                if n == 18 {
+                    assert!(changes * 100 <= frame.len() / 4);
+                }
             }
             frames.push(frame);
         }
@@ -809,20 +861,27 @@ fn gpu_shadow_readback() {
 #[test]
 #[ignore = "Длительная проверка GPU без окна и вывода на экран"]
 fn gpu_fence_cost() {
-    fence_cost(false);
+    fence_cost(false, SIDE, SIDE);
 }
 
 #[test]
 #[ignore = "Сравнение классики 009 и PBR на фиксированном RT 009"]
 fn gpu_material_cost() {
-    fence_cost(true);
+    fence_cost(true, SIDE, SIDE);
 }
 
-fn fence_cost(materials: bool) {
+#[test]
+#[ignore = "Сравнение материалов в разрешении 2400×1080 без окна"]
+fn gpu_material_wide() {
+    fence_cost(true, 2400, 1080);
+}
+
+fn fence_cost(materials: bool, width: u32, height: u32) {
     use crate::{benchmark::Benchmark, metrics::Counts};
     use std::time::Instant;
-    let mut gpu = Probe::new();
-    let mut bench = Benchmark::new(&gpu.level, 1.);
+    let mut gpu = Probe::with_size(width, height);
+    let aspect = width as f32 / height as f32;
+    let mut bench = Benchmark::new(&gpu.level, aspect);
     if materials {
         bench.materials();
         gpu.graphics.normals = true;
@@ -847,7 +906,7 @@ fn fence_cost(materials: bool) {
         gpu.submit(
             pose,
             pose.camera,
-            pose.projection(1.),
+            pose.projection(aspect),
             Sun::default(),
             current,
             false,
@@ -859,7 +918,7 @@ fn fence_cost(materials: bool) {
         let status = if materials {
             assert_eq!(gpu.graphics.pbr_active(), gpu.graphics.pbr);
             description = format!(
-                "{}\n{}",
+                "{}\n{width}x{height} / {}",
                 gpu.graphics.status(),
                 gpu.graphics.material_status()
             );
@@ -871,7 +930,7 @@ fn fence_cost(materials: bool) {
             println!(
                 "{}",
                 report
-                    .replace("SUBMIT", "FENCE / 768x768 / no window")
+                    .replace("SUBMIT", &format!("FENCE / {width}x{height} / no window"))
                     .replace("presents", "frames")
                     .replace("sends/s", "fences/s")
                     .replace("Sub acq 0.0% / present 0.0%", "WSI N/A")
@@ -1233,6 +1292,10 @@ fn visual_export(materials: bool) {
         ("jump", vec3(10., 0.8, 18.5), 0.2, -0.34),
     ];
     if materials {
+        gpu.setup_profile();
+        if let Some(pool) = gpu.graphics.timing.take() {
+            unsafe { gpu.device.destroy_query_pool(pool, None) };
+        }
         shots.truncate(3);
         shots.push(("start", vec3(0.65, 0., -25.85), 0.18, -0.36));
         shots.push(("ramp", vec3(10., 0.4, 15.5), 0.35, -0.36));
@@ -1244,13 +1307,22 @@ fn visual_export(materials: bool) {
         player.camera(&gpu.level);
         let pose = player.pose;
         println!("{name} feet {feet:?} yaw {yaw} pitch {pitch}");
-        let pair = if materials {
-            [("009", Shadows::Adaptive), ("pbr", Shadows::Adaptive)]
+        let pair: &[(&str, Shadows)] = if materials {
+            &[
+                ("009", Shadows::Adaptive),
+                ("rc1", Shadows::Adaptive),
+                ("pbr", Shadows::Adaptive),
+            ]
         } else {
-            [("008", Shadows::Ray), ("009", Shadows::Adaptive)]
+            &[("008", Shadows::Ray), ("009", Shadows::Adaptive)]
         };
-        for (tag, mode) in pair {
+        for &(tag, mode) in pair {
             gpu.graphics.pbr = tag == "pbr";
+            if tag == "rc1" {
+                gpu.variant(1);
+            } else {
+                gpu.graphics.diagnostic = None;
+            }
             gpu.graphics.normals = true;
             let buffer = gpu.render(
                 pose,

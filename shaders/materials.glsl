@@ -38,16 +38,18 @@ void materialInputs() {
     // Цвет каждой грани постоянен. Переводим его в линейное пространство
     // один раз на вершину, а вариацию материала применяем в линейном свете.
     tint=linearColor(tint);
-    params=vec4(profile.metal,rough,profile.relief,surface==2u ? 0.20 : 0.05);
+    params=vec4(profile.metal,rough,profile.relief,surface==2u ? 0.48 : (surface==3u ? 0.20 : 0.27));
     vec3 n=normalize(axis);
     vec3 u=abs(n.x)>0.8 ? vec3(0,0,1) : vec3(1,0,0);
     bitangent=normalize(cross(n,u));
     tangent=cross(bitangent,n);
-    uv=vec2(dot(world,tangent),dot(world,bitangent))/profile.scale;
+    vec2 p=vec2(dot(world,tangent),dot(world,bitangent));
+    uv=vec2(0.94*p.x+0.34*p.y,0.94*p.y-0.34*p.x)/(profile.scale*2.7);
 }
 #else
-layout(set=2,binding=0) uniform sampler2D detailMap;
+layout(set=2,binding=1) uniform sampler2D detailMap;
 layout(constant_id=0) const bool microNormals = true;
+layout(constant_id=1) const uint effects = 15u;
 layout(location=8) flat in vec4 params;
 layout(location=9) in vec2 uv;
 layout(location=10) flat in vec3 tangent;
@@ -62,8 +64,18 @@ vec3 displayColor(vec3 c) {
 vec3 shadeMaterial(vec3 paint, vec3 normal, vec3 toEye, float visible, float fog, vec3 haze) {
     vec3 n=normal;
     vec4 detail=texture(detailMap,uv)*2.0-1.0;
-    vec3 albedo=clamp(paint*(1.0+params.w*detail.a),0.0,1.0);
-    float rough=clamp(params.y+detail.b*0.085,0.22,1.0);
+    vec3 albedo=paint;
+    if((effects&1u)!=0u) {
+        float worn=clamp((-detail.a-0.40)*2.1,0.0,1.0);
+        albedo=clamp(paint*(1.0+params.w*detail.a),0.0,1.0);
+        if(surface==1u || surface==7u) {
+            albedo=mix(albedo,vec3(0.20,0.22,0.24),worn*0.68);
+        } else if(surface==3u) {
+            albedo=mix(albedo,vec3(0.22,0.23,0.21),worn*0.44);
+        }
+    }
+    float rough=params.y;
+    if((effects&2u)!=0u) rough=clamp(rough+detail.b*0.19,0.22,1.0);
     if(microNormals) n=normalize(n+params.z*(detail.r*tangent+detail.g*bitangent));
     vec3 light=view.sun.xyz;
     vec3 halfVector=light+toEye;
@@ -81,11 +93,33 @@ vec3 shadeMaterial(vec3 paint, vec3 normal, vec3 toEye, float visible, float fog
     float d=nh*nh*(a2-1.0)+1.0;
     float ggx=a2/max(d*d,0.000001);
     // Smith GGX, коррелированная видимость G/(4 N·L N·V).
-    float smith=0.5/max(nl*sqrt(nv*nv*(1.0-a2)+a2)+nv*sqrt(nl*nl*(1.0-a2)+a2),0.0001);
+    float smith;
+    if((effects&16u)!=0u && rough>0.60) {
+        smith=0.5/max(nl*mix(nv,1.0,a)+nv*mix(nl,1.0,a),0.0001);
+    } else {
+        smith=0.5/max(nl*sqrt(nv*nv*(1.0-a2)+a2)+nv*sqrt(nl*nl*(1.0-a2)+a2),0.0001);
+    }
     vec3 diffuse=(1.0-fresnel)*(1.0-params.x)*albedo;
     vec3 specular=fresnel*(ggx*smith);
-    vec3 ambient=albedo*vec3(0.145,0.18,0.225)*(1.0-params.x)+f0*vec3(0.19,0.22,0.25);
+    vec3 ambient=albedo*vec3(0.145,0.18,0.225)*(1.0-params.x);
+    if((effects&8u)!=0u) {
+        // Приближение отражения неба и земли по высоте отражённого луча.
+        float height=2.0*nv*n.y-toEye.y;
+        float sky=clamp(0.5+height/(0.38+rough),0.0,1.0);
+        vec3 environment=mix(vec3(0.13,0.11,0.09),vec3(0.22,0.35,0.50),sky);
+        float edge=1.0-nv;
+        float edge2=edge*edge;
+        vec3 reflected=f0+(1.0-f0)*(edge2*edge2*edge);
+        ambient+=environment*reflected*(1.0-0.65*rough);
+    } else {
+        ambient+=f0*vec3(0.19,0.22,0.25);
+    }
+    if((effects&4u)!=0u) ambient*=1.0-0.42*max(-detail.a,0.0);
     vec3 direct=(diffuse+specular)*vec3(0.85,0.77,0.65)*nl*visible;
+    if((effects&32u)!=0u) {
+        vec3 base=albedo*(1.0-params.x);
+        direct=(base+fresnel*(ggx*smith-base))*vec3(0.85,0.77,0.65)*(nl*visible);
+    }
     vec3 result=ambient+direct;
     // Плавное ограничение бликов, одинаковое для всех материалов.
     vec3 excess=max(result-0.72,vec3(0));

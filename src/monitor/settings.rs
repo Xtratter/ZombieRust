@@ -19,6 +19,7 @@ pub struct Settings {
     pub options: Options,
     pub pbr: bool,
     pub normals: bool,
+    pub effects: u8,
 }
 
 impl Default for Settings {
@@ -34,6 +35,7 @@ impl Default for Settings {
             options: Options::default(),
             pbr: true,
             normals: true,
+            effects: 15,
         }
     }
 }
@@ -77,7 +79,7 @@ impl Settings {
         let rate = fields.next()?.parse().ok()?;
         let shadows = match version {
             "v1" => Shadows::default(),
-            "v2" | "v3" | "v4" => match fields.next()? {
+            "v2" | "v3" | "v4" | "v5" => match fields.next()? {
                 "0" => Shadows::Off,
                 "1" => Shadows::Eco,
                 "2" => Shadows::Quality,
@@ -93,7 +95,7 @@ impl Settings {
             "1" => Some(true),
             _ => None,
         };
-        if matches!(version, "v3" | "v4") {
+        if matches!(version, "v3" | "v4" | "v5") {
             options = Options {
                 target: fields.next()?.parse().ok()?,
                 priority: fields.next()?.parse().ok()?,
@@ -114,12 +116,18 @@ impl Settings {
                 return None;
             }
         }
-        let (pbr, normals) = if version == "v4" {
+        let (pbr, normals) = if matches!(version, "v4" | "v5") {
             (boolean(fields.next()?)?, boolean(fields.next()?)?)
         } else {
             (true, true)
         };
-        if mask > 0x1ff
+        let effects = if version == "v5" {
+            fields.next()?.parse().ok()?
+        } else {
+            15
+        };
+        if effects > 15
+            || mask > 0x1ff
             || [size, opacity, position, rate].iter().any(|&v| v > 2)
             || fields.next().is_some()
         {
@@ -136,6 +144,7 @@ impl Settings {
             options,
             pbr,
             normals,
+            effects,
         })
     }
 
@@ -144,7 +153,7 @@ impl Settings {
         fs::write(
             &temp,
             format!(
-                "v4 {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+                "v5 {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
                 self.enabled as u8,
                 self.mask,
                 self.size,
@@ -162,7 +171,8 @@ impl Settings {
                 self.options.allow_pcss as u8,
                 self.options.temporal as u8,
                 self.pbr as u8,
-                self.normals as u8
+                self.normals as u8,
+                self.effects
             ),
         )?;
         fs::rename(temp, path)
@@ -215,6 +225,16 @@ fn shadow_settings_upgrade_and_round_trip() {
     }
     fs::remove_file(path).unwrap();
     assert!(Settings::parse("v2 1 511 0 0 0 0 4").is_none());
+}
+
+#[test]
+fn v5_material_switches() {
+    let old = Settings::parse("v4 1 511 1 2 0 0 4 3 2 1 1 2 1 3 1 0 0 1").unwrap();
+    assert_eq!(old.effects, 15);
+    let new = Settings::parse("v5 1 511 1 2 0 0 4 3 2 1 1 2 1 3 1 0 0 1 6").unwrap();
+    assert_eq!(new.effects, 6);
+    assert_eq!(old.options, new.options);
+    assert!(Settings::parse("v5 1 511 1 2 0 0 4 3 2 1 1 2 1 3 1 0 0 1 16").is_none());
 }
 
 #[test]

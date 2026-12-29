@@ -35,6 +35,7 @@ pub enum Choice {
     Materials,
     Normals,
     MaterialTest,
+    Effect(u8),
 }
 
 const KEYS: [Choice; 28] = [
@@ -68,7 +69,7 @@ const KEYS: [Choice; 28] = [
     Choice::Close,
 ];
 
-const TUNING: [Choice; 14] = [
+const TUNING: [Choice; 18] = [
     Choice::Target,
     Choice::Priority,
     Choice::Load,
@@ -78,6 +79,10 @@ const TUNING: [Choice; 14] = [
     Choice::Max,
     Choice::Pcss,
     Choice::Temporal,
+    Choice::Effect(1),
+    Choice::Effect(2),
+    Choice::Effect(4),
+    Choice::Effect(8),
     Choice::Reset,
     Choice::Endurance,
     Choice::Benchmark,
@@ -88,7 +93,7 @@ const TUNING: [Choice; 14] = [
 fn bounds(layout: Layout, index: usize, tuning: bool) -> (Vec2, Vec2) {
     let area = layout.safe_max - layout.safe_min;
     let width = (area.x * 0.42).min(layout.unit * 0.76);
-    let rows = if tuning { 7 } else { ROWS };
+    let rows = if tuning { TUNING.len() / 2 } else { ROWS };
     let gap = 0.92 / rows as f32;
     let height = area.y * gap * 0.92;
     let left = layout.safe_min.x + area.x * 0.5 - width - layout.unit * 0.01;
@@ -195,6 +200,15 @@ pub fn render(
             Choice::Max => format!("МАКСИМУМ RT  {}", options.max + 1),
             Choice::Pcss => format!("ПЕРЕХОД PCSS  {}", state(options.allow_pcss)),
             Choice::Temporal => format!("ИСТОРИЯ  {}", state(options.temporal)),
+            Choice::Effect(bit) => {
+                let name = match bit {
+                    1 => "ИЗНОС",
+                    2 => "ШЕРОХОВАТОСТЬ",
+                    4 => "ЗАТЕНЕНИЕ AO",
+                    _ => "ОТРАЖЕНИЯ IBL",
+                };
+                format!("{name}  {}", state(s.effects & bit != 0))
+            }
             Choice::Reset => "СБРОС НАСТРОЕК".to_owned(),
             Choice::Endurance => "ТЕСТ 10 МИН".to_owned(),
             Choice::Brake => format!(

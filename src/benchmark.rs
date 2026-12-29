@@ -117,7 +117,8 @@ impl Benchmark {
 
     pub fn materials(&mut self) {
         self.materials = true;
-        self.report = "K3 material test / SUBMIT / RT 009 / 5s + 30s\n".to_owned();
+        self.report =
+            "K3.010 RC2 / build 12 / material test / SUBMIT / RT 009 / 5s + 30s\n".to_owned();
     }
 
     pub fn pbr(&self) -> Option<bool> {
@@ -292,7 +293,8 @@ impl Benchmark {
             };
             let _ = writeln!(
                 self.report,
-                "PBR vs classic loss {loss:.2}% / p95 {increase:+.2}% / limit {:.2} ms / {criterion}",
+                "PBR vs classic loss {loss:.2}% / p95 {increase:+.2}% / min {:.2} sends/s / max {:.2} ms / {criterion}",
+                base * 0.9,
                 p95 * 1.1
             );
             if self.phase == MATERIAL_ORDER.len() {
