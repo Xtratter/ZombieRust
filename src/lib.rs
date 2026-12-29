@@ -510,7 +510,7 @@ fn diagnostics_hold_switches_only_at_rest() {
     game.change(Event::Resume);
     let pos = game.layout.center(input::Action::Info);
     let now = Instant::now();
-    for (millis, expected) in [(100, Profile::A), (700, Profile::B)] {
+    for (millis, expected) in [(100, Profile::B), (700, Profile::A)] {
         game.touch(Touch::Down, 9, pos, now);
         game.touch(Touch::Up, 9, pos, now + Duration::from_millis(millis));
         assert!(game.input.info);
@@ -519,7 +519,7 @@ fn diagnostics_hold_switches_only_at_rest() {
     game.player.velocity.z = 1.;
     game.touch(Touch::Down, 9, pos, now);
     game.touch(Touch::Up, 9, pos, now + Duration::from_secs(1));
-    assert_eq!(game.player.profile, Profile::B);
+    assert_eq!(game.player.profile, Profile::A);
     game.clear_input();
     assert!(!game.input.info);
 }

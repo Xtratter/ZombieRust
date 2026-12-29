@@ -657,6 +657,7 @@ fn other_modes_keep_original_braking() {
         },
     ] {
         let mut a = Player::new(&l, 2.);
+        a.profile = Profile::A;
         let mut b = Player::new(&l, 2.);
         b.profile = Profile::B;
         let ticks = if cmd.jump { 8 } else { 30 };
@@ -815,4 +816,23 @@ fn camera_ramp_exit_and_return() {
         },
     );
     assert!(p.pose.feet.z < 18. && p.pose.feet.y > 0.);
+}
+
+#[test]
+fn cold_start_uses_accepted_profile() {
+    let level = Level::new();
+    let mut p = Player::new(&level, 20. / 9.);
+    assert_eq!(p.profile, Profile::B);
+    assert_eq!(Profile::default(), Profile::B);
+    let mut c = Command {
+        stick: Vec2::Y,
+        ..Default::default()
+    };
+    drive(&level, &mut p, 60, c);
+    c.stick = Vec2::ZERO;
+    c.released = true;
+    p.step(&level, c);
+    drive(&level, &mut p, 13, Command::default());
+    assert_eq!(p.last_stop.unwrap().ticks, 14);
+    assert!((p.last_stop.unwrap().distance - 0.4478).abs() < 0.0001);
 }

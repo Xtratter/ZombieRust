@@ -35,8 +35,8 @@ pub struct Command {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Profile {
-    #[default]
     A,
+    #[default]
     B,
 }
 
@@ -90,7 +90,7 @@ impl Player {
             running: false,
             crouched: false,
             aspect,
-            profile: Profile::A,
+            profile: Profile::default(),
             last_stop: None,
             stopping: None,
             ordinary_run: false,
