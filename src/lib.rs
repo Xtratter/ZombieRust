@@ -19,7 +19,7 @@ use input::{Input, Layout, Touch};
 use level::Level;
 use metrics::Sample;
 use scene::Scene;
-use sim::{Clock, Player, Pose};
+use sim::{Clock, Player, Pose, Profile};
 use state::{Event, State};
 use std::time::{Duration, Instant};
 use vulkan::{Frame, Renderer};
@@ -31,6 +31,7 @@ struct Game {
     player: Player,
     previous: Pose,
     input: Input,
+    info_press: Option<(i32, Instant, bool)>,
     layout: Layout,
     renderer: Option<Renderer>,
     info: String,
@@ -69,6 +70,7 @@ impl Game {
             scene,
             player,
             input: Input::default(),
+            info_press: None,
             layout: Layout::new(vec2(2400., 1080.), Vec2::ZERO, Vec2::ZERO),
             renderer: None,
             info: String::new(),
@@ -103,7 +105,37 @@ impl Game {
             self.sample.reset();
         }
         if !self.state.active() {
-            self.input.clear();
+            self.clear_input();
+        }
+    }
+
+    fn clear_input(&mut self) {
+        self.input.clear();
+        self.info_press = None;
+        self.player.interrupt();
+    }
+
+    fn touch(&mut self, action: Touch, id: i32, pos: Vec2, now: Instant) {
+        self.input.touch(self.layout, action, id, pos);
+        if matches!(action, Touch::Cancel) {
+            self.info_press = None;
+            self.player.interrupt();
+        }
+        let resting = self.player.at_rest() && self.input.stick.is_none();
+        if matches!(action, Touch::Down) && std::mem::take(&mut self.input.info) {
+            self.info_press = Some((id, now, resting));
+        }
+        if let Some((owner, start, allowed)) = self.info_press {
+            if matches!(action, Touch::Up) && id == owner {
+                self.info_press = None;
+                if allowed && resting && now.duration_since(start) >= Duration::from_millis(650) {
+                    self.player.profile = match self.player.profile {
+                        Profile::A => Profile::B,
+                        Profile::B => Profile::A,
+                    };
+                }
+                self.input.info = true;
+            }
         }
     }
 
@@ -155,11 +187,11 @@ impl Game {
                 {
                     continue;
                 }
-                self.input.touch(
-                    self.layout,
+                self.touch(
                     action,
                     pointer.pointer_id(),
                     vec2(pointer.x(), pointer.y()),
+                    Instant::now(),
                 );
             }
             InputStatus::Handled
@@ -172,8 +204,22 @@ impl Game {
             .first_after_return
             .map(|n| n.to_string())
             .unwrap_or_else(|| "-".into());
+        let stop = self
+            .player
+            .last_stop
+            .map(|s| {
+                format!(
+                    "{:.2} m/s  {:.3} s  {:.4} m",
+                    s.speed,
+                    s.ticks as f32 / 60.,
+                    s.distance
+                )
+            })
+            .unwrap_or_else(|| "-".into());
         let text = format!(
-            "ZombieRust K2.003\nProcess {} / instance {} (#{})\nFirst Resume {} / pairs {}\nWindows {} / recreated {}\nPresent {} / first after {}\nSuboptimal {} / rebuilds {}\nTicks {} / stick {}\nPosition {:.2} {:.2} {:.2}\n{}\n{}\n{}",
+            "ZombieRust K2.004 / Brake {:?}\nHold i at rest to switch A/B\nLast stop: {}\nProcess {} / instance {} (#{})\nFirst Resume {} / pairs {}\nWindows {} / recreated {}\nPresent {} / first after {}\nSuboptimal {} / rebuilds {}\nTicks {} / stick {}\nPosition {:.2} {:.2} {:.2}\n{}\n{}\n{}",
+            self.player.profile,
+            stop,
             self.process,
             self.instance,
             self.in_process,
@@ -323,7 +369,7 @@ fn android_main(app: AndroidApp) {
                 | MainEvent::ConfigChanged { .. }
                 | MainEvent::ContentRectChanged { .. } => game.window(&app, false),
                 MainEvent::RedrawNeeded { .. } if !game.state.active() => game.window(&app, false),
-                MainEvent::LostFocus => game.input.clear(),
+                MainEvent::LostFocus => game.clear_input(),
                 MainEvent::InputAvailable => game.input(&app),
                 MainEvent::Destroy => {
                     game.change(Event::Close);
@@ -427,4 +473,25 @@ mod game_tests {
         game.advance(now + Duration::from_millis(140));
         assert_eq!(game.player.pose.feet, level::START);
     }
+}
+
+#[test]
+fn diagnostics_hold_switches_only_at_rest() {
+    let mut game = Game::with_ids(1, 1, 1);
+    game.change(Event::Window(true));
+    game.change(Event::Resume);
+    let pos = game.layout.center(input::Action::Info);
+    let now = Instant::now();
+    for (millis, expected) in [(100, Profile::A), (700, Profile::B)] {
+        game.touch(Touch::Down, 9, pos, now);
+        game.touch(Touch::Up, 9, pos, now + Duration::from_millis(millis));
+        assert!(game.input.info);
+        assert_eq!(game.player.profile, expected);
+    }
+    game.player.velocity.z = 1.;
+    game.touch(Touch::Down, 9, pos, now);
+    game.touch(Touch::Up, 9, pos, now + Duration::from_secs(1));
+    assert_eq!(game.player.profile, Profile::B);
+    game.clear_input();
+    assert!(!game.input.info);
 }

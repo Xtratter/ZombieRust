@@ -56,10 +56,17 @@ fn command(tick: u64) -> Command {
 
 #[test]
 fn same_commands_four_schedules() {
+    for profile in [Profile::A, Profile::B] {
+        compare_schedules(profile);
+    }
+}
+
+fn compare_schedules(profile: Profile) {
     let level = Level::new();
     let mut base = None;
     for hz in [30, 60, 90, 120] {
         let mut p = Player::new(&level, 20. / 9.);
+        p.profile = profile;
         let mut clock = Clock::default();
         for frame in 1..=hz * 10 {
             let time = |f| f * 1_000_000_000u64 / hz;
@@ -71,7 +78,7 @@ fn same_commands_four_schedules() {
         let reference = *base.get_or_insert(p.pose.feet);
         let distance = p.pose.feet.distance(reference);
         println!(
-            "hz={hz} ticks={} feet={:?} difference={distance}m",
+            "profile={profile:?} hz={hz} ticks={} feet={:?} difference={distance}m",
             clock.tick, p.pose.feet
         );
         if clock.tick != 600 || distance > 0.02 {
@@ -292,8 +299,15 @@ fn pointer_ids_and_cancel() {
 
 #[test]
 fn ten_laps() {
+    for profile in [Profile::A, Profile::B] {
+        run_laps(profile);
+    }
+}
+
+fn run_laps(profile: Profile) {
     let l = Level::new();
     let mut player = Player::new(&l, 20. / 9.);
+    player.profile = profile;
     let points = [
         vec2(0., -20.),
         vec2(0., -15.),
@@ -359,7 +373,7 @@ fn ten_laps() {
             }
         }
         println!(
-            "lap={lap} checkpoints={} ticks={tick} end={:?}",
+            "profile={profile:?} lap={lap} checkpoints={} ticks={tick} end={:?}",
             points.len(),
             player.pose.feet
         );
@@ -457,4 +471,208 @@ fn reset_restores_initial_pose() {
     assert_eq!(p.velocity, glam::Vec3::ZERO);
     assert_eq!(p.pose.yaw, start.yaw);
     assert_eq!(p.pose.pitch, start.pitch);
+}
+
+fn run_to_release(
+    level: &Level,
+    profile: Profile,
+    x: f32,
+    z: f32,
+    dir: Vec2,
+) -> (Player, Input, Layout) {
+    let mut p = start(level, x, z);
+    p.profile = profile;
+    let layout = Layout::new(vec2(2400., 1080.), Vec2::ZERO, Vec2::ZERO);
+    let mut input = Input::default();
+    let anchor = vec2(350., 800.);
+    input.touch(layout, Touch::Down, 11, anchor);
+    input.touch(layout, Touch::Move, 11, anchor + vec2(dir.x, -dir.y) * 190.);
+    for _ in 0..60 {
+        p.step(level, input.command(layout));
+    }
+    assert!((p.velocity.length() - RUN).abs() < 0.0001);
+    input.touch(layout, Touch::Up, 11, anchor);
+    (p, input, layout)
+}
+
+#[test]
+fn brake_profiles_from_touch_release() {
+    let level = Level::new();
+    for profile in [Profile::A, Profile::B] {
+        for (x, z, dir, expected, ticks) in [
+            (
+                0.,
+                -25.,
+                Vec2::Y,
+                if profile == Profile::A {
+                    0.2975
+                } else {
+                    0.4477778
+                },
+                if profile == Profile::A { 10 } else { 14 },
+            ),
+            (-10., -10.5, -Vec2::Y, 1.0068, 29),
+        ] {
+            let (mut p, mut input, l) = run_to_release(&level, profile, x, z, dir);
+            let before = p.pose;
+            let mut first_speed = 0.;
+            for t in 1..=ticks {
+                let cmd = input.command(l);
+                assert_eq!(cmd.stick, Vec2::ZERO);
+                let old = p.pose.camera;
+                p.step(&level, cmd);
+                if t == 1 {
+                    first_speed = p.velocity.length();
+                }
+                let camera_speed = old.distance(p.pose.camera) / DT;
+                if (camera_speed - p.velocity.length()).abs() > 0.001 {
+                    failure(t, cmd, &p, "same camera and body speed on level ground");
+                }
+            }
+            let stop = p.last_stop.unwrap();
+            println!(
+                "release {profile:?} x={x} first={first_speed:.6} speed={:.6} ticks={} path={:.6} camera={:.6}",
+                stop.speed,
+                stop.ticks,
+                stop.distance,
+                p.pose.camera.distance(before.camera)
+            );
+            assert_eq!(stop.ticks, ticks as u32);
+            assert!((stop.distance - expected).abs() < 0.0001);
+            assert!((p.pose.camera.distance(before.camera) - stop.distance).abs() < 0.0001);
+            assert!(p.at_rest());
+            let rest = p.pose.feet;
+            drive(&level, &mut p, 120, Command::default());
+            assert_eq!(rest, p.pose.feet);
+        }
+    }
+}
+
+#[test]
+fn brake_same_schedules() {
+    let level = Level::new();
+    for profile in [Profile::A, Profile::B] {
+        let mut reference = None;
+        for hz in [30, 60, 90, 120] {
+            let (mut p, mut input, l) = run_to_release(&level, profile, 0., -25., Vec2::Y);
+            let mut clock = Clock::default();
+            for frame in 1..=hz {
+                let ns = |n| n * 1_000_000_000u64 / hz;
+                for _ in 0..clock.advance(Duration::from_nanos(ns(frame) - ns(frame - 1))) {
+                    p.step(&level, input.command(l));
+                }
+            }
+            let stop = p.last_stop.unwrap();
+            let baseline = *reference.get_or_insert((stop.ticks, stop.distance, p.pose.feet));
+            println!(
+                "brake {profile:?} hz={hz} ticks={} time={:.6} distance={:.6}",
+                stop.ticks,
+                stop.ticks as f32 * DT,
+                stop.distance
+            );
+            assert_eq!(clock.tick, 60);
+            assert_eq!(stop.ticks, baseline.0);
+            assert!((stop.distance - baseline.1).abs() < 0.00001);
+            assert!(p.pose.feet.distance(baseline.2) < 0.02);
+        }
+    }
+}
+
+#[test]
+fn stop_interruptions_and_reversal() {
+    let level = Level::new();
+    for profile in [Profile::A, Profile::B] {
+        let (mut p, mut input, l) = run_to_release(&level, profile, 0., -25., Vec2::Y);
+        p.step(&level, input.command(l));
+        let v = p.velocity.z;
+        let cmd = Command {
+            stick: -Vec2::Y,
+            ..Default::default()
+        };
+        p.step(&level, cmd);
+        assert!((v - p.velocity.z - ACCEL * DT).abs() < 0.0001);
+        drive(&level, &mut p, 30, cmd);
+        assert!(p.velocity.z < -4.3 && p.last_stop.is_none());
+        let (mut p, mut input, l) = run_to_release(&level, profile, 0., -25., Vec2::Y);
+        p.step(&level, input.command(l));
+        p.interrupt();
+        drive(&level, &mut p, 30, Command::default());
+        assert!(p.last_stop.is_none());
+        let (mut p, mut input, l) = run_to_release(&level, profile, 0., -25., Vec2::Y);
+        input.touch(l, Touch::Cancel, 11, Vec2::ZERO);
+        p.step(&level, input.command(l));
+        assert!((p.velocity.z - (RUN - BRAKE * DT)).abs() < 0.0001);
+        assert!(p.last_stop.is_none());
+        for z in [29.3, -13.95] {
+            let (mut p, mut input, l) = run_to_release(&level, profile, 0., -25., Vec2::Y);
+            p.pose.feet = if z > 0. {
+                vec3(0., 0., z)
+            } else {
+                vec3(-10., 0., z)
+            };
+            p.velocity.z = if z > 0. { RUN } else { -RUN };
+            p.step(&level, input.command(l));
+            drive(&level, &mut p, 60, Command::default());
+            assert!(p.last_stop.is_none());
+        }
+        let (mut p, mut input, l) = run_to_release(&level, profile, 0., -25., Vec2::Y);
+        p.pose.feet.z = 28.9;
+        p.step(&level, input.command(l));
+        drive(&level, &mut p, 60, Command::default());
+        assert!(p.pose.feet.z < 29.48 && p.last_stop.is_some());
+        p.step(
+            &level,
+            Command {
+                reset: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(p.profile, profile);
+        assert!(p.last_stop.is_none());
+    }
+}
+
+#[test]
+fn other_modes_keep_original_braking() {
+    let l = Level::new();
+    for cmd in [
+        Command {
+            stick: Vec2::Y * 0.45,
+            ..Default::default()
+        },
+        Command {
+            stick: Vec2::Y,
+            sprint: true,
+            ..Default::default()
+        },
+        Command {
+            stick: Vec2::Y,
+            crouch: true,
+            ..Default::default()
+        },
+        Command {
+            stick: Vec2::Y,
+            jump: true,
+            ..Default::default()
+        },
+    ] {
+        let mut a = Player::new(&l, 2.);
+        let mut b = Player::new(&l, 2.);
+        b.profile = Profile::B;
+        let ticks = if cmd.jump { 8 } else { 30 };
+        for p in [&mut a, &mut b] {
+            drive(&l, p, ticks, cmd);
+            p.step(
+                &l,
+                Command {
+                    released: true,
+                    ..Default::default()
+                },
+            );
+            drive(&l, p, 40, Command::default());
+        }
+        assert_eq!(a.pose.feet, b.pose.feet);
+        assert_eq!(a.velocity, b.velocity);
+        assert!(b.last_stop.is_none());
+    }
 }

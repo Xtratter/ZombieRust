@@ -96,10 +96,14 @@ impl Input {
 
     pub fn touch(&mut self, layout: Layout, event: Touch, id: i32, pos: Vec2) {
         match event {
-            Touch::Cancel => self.clear(),
+            Touch::Cancel => {
+                self.clear();
+                self.pending.cancelled = true;
+            }
             Touch::Up => {
                 if self.stick.is_some_and(|s| s.0 == id) {
                     self.stick = None;
+                    self.pending.released = true;
                 }
                 if self.view.is_some_and(|v| v.0 == id) {
                     self.view = None;

@@ -13,6 +13,7 @@ pub const SPRINT: f32 = 6.7;
 pub const LOW: f32 = 1.45;
 pub const ACCEL: f32 = 22.;
 pub const BRAKE: f32 = 29.;
+const SOFT_BRAKE: f32 = 20.;
 pub const GRAVITY: f32 = 18.;
 pub const JUMP: f32 = 5.65;
 pub const NEAR: f32 = 0.08;
@@ -26,6 +27,24 @@ pub struct Command {
     pub crouch: bool,
     pub jump: bool,
     pub reset: bool,
+    pub released: bool,
+    pub cancelled: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Profile {
+    #[default]
+    A,
+    B,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Stop {
+    pub speed: f32,
+    pub ticks: u32,
+    pub distance: f32,
+    traction: f32,
+    deceleration: f32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -45,6 +64,10 @@ pub struct Player {
     pub running: bool,
     pub crouched: bool,
     pub aspect: f32,
+    pub profile: Profile,
+    pub last_stop: Option<Stop>,
+    stopping: Option<Stop>,
+    ordinary_run: bool,
     camera_fraction: f32,
 }
 
@@ -63,15 +86,30 @@ impl Player {
             running: false,
             crouched: false,
             aspect,
+            profile: Profile::A,
+            last_stop: None,
+            stopping: None,
+            ordinary_run: false,
             camera_fraction: 1.,
         };
         player.camera(level);
         player
     }
 
+    pub fn interrupt(&mut self) {
+        self.ordinary_run = false;
+        self.stopping = None;
+    }
+
+    pub fn at_rest(&self) -> bool {
+        self.grounded && self.velocity == Vec3::ZERO
+    }
+
     pub fn step(&mut self, level: &Level, cmd: Command) {
         if cmd.reset {
+            let profile = self.profile;
             *self = Self::new(level, self.aspect);
+            self.profile = profile;
             return;
         }
         self.pose.yaw += cmd.look.x;
@@ -92,11 +130,41 @@ impl Player {
         };
         let input = cmd.stick.clamp_length_max(1.);
         let wish = Quat::from_rotation_y(self.pose.yaw) * vec3(input.x, 0., input.y) * speed;
-        let rate = if magnitude < 0.01 { BRAKE } else { ACCEL };
         let friction = if self.grounded {
             level.traction(pos.xz())
         } else {
             0.35
+        };
+        let neutral = magnitude < 0.01;
+        if !neutral
+            || cmd.cancelled
+            || cmd.jump
+            || self.crouched
+            || cmd.sprint
+            || !self.grounded
+            || self.stopping.is_some_and(|stop| stop.traction != friction)
+        {
+            self.interrupt();
+        }
+        if cmd.released && self.ordinary_run && self.velocity.length_squared() > 0. {
+            self.stopping = Some(Stop {
+                speed: self.velocity.length(),
+                ticks: 0,
+                distance: 0.,
+                traction: friction,
+                deceleration: if self.profile == Profile::B && friction == 1. {
+                    SOFT_BRAKE
+                } else {
+                    BRAKE
+                },
+            });
+        }
+        self.ordinary_run =
+            self.running && !cmd.sprint && !self.crouched && self.grounded && !cmd.jump;
+        let rate = if neutral {
+            self.stopping.map_or(BRAKE, |stop| stop.deceleration)
+        } else {
+            ACCEL
         };
         let delta = (wish - self.velocity.with_y(0.)).clamp_length_max(rate * friction * DT);
         self.velocity += delta;
@@ -114,6 +182,16 @@ impl Player {
             self.horizontal(level, 2, dt);
             self.vertical(level, dt);
         }
+        if !self.grounded || level.traction(self.pose.feet.xz()) != friction {
+            self.interrupt();
+        }
+        if let Some(stop) = &mut self.stopping {
+            stop.ticks += 1;
+            stop.distance += self.pose.feet.xz().distance(pos.xz());
+            if self.at_rest() {
+                self.last_stop = self.stopping.take();
+            }
+        }
         self.camera(level);
     }
 
@@ -129,6 +207,7 @@ impl Player {
         if level.clear(next.xz(), next.y, self.pose.height, RADIUS) {
             self.pose.feet = next;
         } else {
+            self.interrupt();
             self.velocity[axis] = 0.;
         }
     }
