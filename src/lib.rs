@@ -183,7 +183,7 @@ impl Game {
         }
         if self.renderer.is_none() {
             let renderer = Renderer::new(window, &mut self.info)?;
-            self.player.aspect = renderer.aspect();
+            self.player.aspect = self.layout.screen.x / self.layout.screen.y;
             self.player.camera(&self.level);
             self.previous = self.player.pose;
             self.renderer = Some(renderer);

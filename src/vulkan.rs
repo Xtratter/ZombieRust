@@ -7,6 +7,28 @@ use std::ffi::CStr;
 
 type Result<T> = std::result::Result<T, vk::Result>;
 
+// Android передаёт касания в координатах окна. Предпочитаем изображение
+// в этих же координатах. Если поверхность требует предварительный поворот,
+// поворачиваем и сцену, и HUD перед выводом в swapchain.
+fn orientation(
+    caps: &vk::SurfaceCapabilitiesKHR,
+) -> Result<(vk::SurfaceTransformFlagsKHR, [f32; 2])> {
+    use vk::SurfaceTransformFlagsKHR as T;
+    let transform = if caps.supported_transforms.contains(T::IDENTITY) {
+        T::IDENTITY
+    } else {
+        caps.current_transform
+    };
+    let rotation = match transform {
+        T::IDENTITY => [1., 0.],
+        T::ROTATE_90 => [0., 1.],
+        T::ROTATE_180 => [-1., 0.],
+        T::ROTATE_270 => [0., -1.],
+        _ => return Err(vk::Result::ERROR_FEATURE_NOT_PRESENT),
+    };
+    Ok((transform, rotation))
+}
+
 fn supports(extensions: &[vk::ExtensionProperties], name: &CStr) -> bool {
     extensions
         .iter()
@@ -141,6 +163,7 @@ pub struct Renderer {
     chain: vk::SwapchainKHR,
     queue: vk::Queue,
     extent: vk::Extent2D,
+    rotation: [f32; 2],
     images: Vec<Image>,
     pass: vk::RenderPass,
     graphics: Graphics,
@@ -180,6 +203,7 @@ impl Renderer {
                 queue,
                 chain: vk::SwapchainKHR::null(),
                 extent: vk::Extent2D::default(),
+                rotation: [1., 0.],
                 images: Vec::new(),
                 pass: vk::RenderPass::null(),
                 graphics: Graphics::default(),
@@ -263,6 +287,8 @@ impl Renderer {
             } else {
                 (caps.min_image_count + 1).min(caps.max_image_count)
             };
+            let (transform, rotation) = orientation(&caps)?;
+            self.rotation = rotation;
             let create = vk::SwapchainCreateInfoKHR::default()
                 .surface(surface.handle)
                 .min_image_count(count)
@@ -272,7 +298,7 @@ impl Renderer {
                 .image_array_layers(1)
                 .image_usage(usage)
                 .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
-                .pre_transform(caps.current_transform)
+                .pre_transform(transform)
                 .composite_alpha(alpha)
                 .present_mode(vk::PresentModeKHR::FIFO)
                 .clipped(true);
@@ -329,12 +355,14 @@ impl Renderer {
                 None,
             )?;
             info.push_str(&format!(
-                "\n{}x{} FIFO / {}\nColor {} Depth {}",
+                "\n{}x{} FIFO / {}\nColor {} Depth {}\nTransform {} / pre {}",
                 extent.width,
                 extent.height,
                 self.images.len(),
                 format.format.as_raw(),
-                depth.as_raw()
+                depth.as_raw(),
+                caps.current_transform.as_raw(),
+                transform.as_raw()
             ));
         }
         Ok(())
@@ -387,10 +415,6 @@ impl Renderer {
         Ok(())
     }
 
-    pub fn aspect(&self) -> f32 {
-        self.extent.width as f32 / self.extent.height as f32
-    }
-
     pub fn draw(&mut self, vertices: &[Vertex], matrix: Mat4) -> Result<Frame> {
         frame_result(self.submit(vertices, matrix))
     }
@@ -430,8 +454,13 @@ impl Renderer {
                 .clear_values(&clears);
             self.device
                 .cmd_begin_render_pass(self.command, &pass, vk::SubpassContents::INLINE);
-            self.graphics
-                .record(&self.device, self.command, matrix, vertices.len() as u32);
+            self.graphics.record(
+                &self.device,
+                self.command,
+                matrix,
+                self.rotation,
+                vertices.len() as u32,
+            );
             self.device.cmd_end_render_pass(self.command);
             self.device.end_command_buffer(self.command)?;
             let commands = [self.command];
@@ -525,5 +554,52 @@ impl Drop for Renderer {
             self.swap.destroy_swapchain(self.chain, None);
             self.device.destroy_device(None);
         }
+    }
+}
+
+#[test]
+fn landscape_transform_preserves_game_and_touch_coordinates() {
+    use crate::input::{Action, BUTTONS, Input, Layout, Touch};
+    use glam::{Vec2, vec2};
+    use vk::SurfaceTransformFlagsKHR as T;
+    let screen = vec2(2400., 1080.);
+    let layout = Layout::new(screen, Vec2::ZERO, screen);
+    for current in [T::IDENTITY, T::ROTATE_90, T::ROTATE_180, T::ROTATE_270] {
+        let caps = vk::SurfaceCapabilitiesKHR::default()
+            .current_transform(current)
+            .supported_transforms(current | T::IDENTITY);
+        assert!(orientation(&caps).unwrap() == (T::IDENTITY, [1., 0.]));
+        let caps = caps.supported_transforms(current);
+        let (pre, [c, s]) = orientation(&caps).unwrap();
+        assert!(pre == current);
+        // Поворот в шейдере и обратная компенсация при показе должны
+        // вернуть центр кнопки и её радиус в координатах Android.
+        let displayed = |pos: Vec2| {
+            let p = pos / screen * 2. - Vec2::ONE;
+            let clip = vec2(c * p.x - s * p.y, s * p.x + c * p.y);
+            let xy = match pre {
+                T::ROTATE_90 => vec2(clip.y, -clip.x),
+                T::ROTATE_180 => -clip,
+                T::ROTATE_270 => vec2(-clip.y, clip.x),
+                _ => clip,
+            };
+            (xy + Vec2::ONE) * screen * 0.5
+        };
+        for action in BUTTONS {
+            let pos = layout.center(action);
+            let radius = layout.radius(action);
+            let mut input = Input::default();
+            input.touch(layout, Touch::Down, 42, displayed(pos));
+            assert!(input.held(action));
+            for axis in [Vec2::X, Vec2::Y] {
+                assert!((displayed(pos + axis * radius).distance(pos) - radius).abs() < 0.001);
+            }
+        }
+        let mut input = Input::default();
+        let stick = displayed(vec2(300., 820.));
+        input.touch(layout, Touch::Down, 1, stick);
+        input.touch(layout, Touch::Move, 1, displayed(vec2(300., 680.)));
+        assert!(input.command(layout).stick.y > 0.9);
+        assert!(layout.center(Action::Info).x > screen.x * 0.5);
     }
 }

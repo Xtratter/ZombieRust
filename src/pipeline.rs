@@ -5,6 +5,12 @@ use std::{io::Cursor, mem::size_of};
 
 type Result<T> = std::result::Result<T, vk::Result>;
 const CAPACITY: usize = 8192;
+
+#[repr(C)]
+struct View {
+    matrix: [f32; 16],
+    rotation: [f32; 2],
+}
 const BUFFER_SIZE: u64 = (CAPACITY * size_of::<Vertex>()) as u64;
 
 #[derive(Default)]
@@ -98,7 +104,7 @@ impl Graphics {
             device.bind_buffer_memory(self.buffer, self.memory, 0)?;
             let push = [vk::PushConstantRange::default()
                 .stage_flags(vk::ShaderStageFlags::VERTEX)
-                .size(64)];
+                .size(size_of::<View>() as u32)];
             self.layout = device.create_pipeline_layout(
                 &vk::PipelineLayoutCreateInfo::default().push_constant_ranges(&push),
                 None,
@@ -123,13 +129,24 @@ impl Graphics {
         Ok(())
     }
 
-    pub fn record(&self, device: &Device, cmd: vk::CommandBuffer, matrix: Mat4, count: u32) {
-        let data = matrix.to_cols_array();
-        // Записываем 64 байта матрицы в активный render pass. Вершины уже загружены.
+    pub fn record(
+        &self,
+        device: &Device,
+        cmd: vk::CommandBuffer,
+        matrix: Mat4,
+        rotation: [f32; 2],
+        count: u32,
+    ) {
+        let data = View {
+            matrix: matrix.to_cols_array(),
+            rotation,
+        };
+        // View содержит только плотно упакованные f32. Вершины уже загружены.
         unsafe {
             device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, self.pipeline);
             device.cmd_bind_vertex_buffers(cmd, 0, &[self.buffer], &[0]);
-            let bytes = std::slice::from_raw_parts(data.as_ptr().cast(), size_of::<[f32; 16]>());
+            let bytes =
+                std::slice::from_raw_parts(std::ptr::from_ref(&data).cast(), size_of::<View>());
             device.cmd_push_constants(cmd, self.layout, vk::ShaderStageFlags::VERTEX, 0, bytes);
             device.cmd_draw(cmd, count, 1, 0, 0);
         }
@@ -254,6 +271,8 @@ fn create_pipeline(
 #[test]
 fn shader_headers_and_vertex_layout() {
     assert_eq!(size_of::<Vertex>(), 36);
+    assert_eq!(size_of::<View>(), 72);
+    assert_eq!(std::mem::offset_of!(View, rotation), 64);
     for binary in [
         include_bytes!(concat!(env!("OUT_DIR"), "/course.vert.spv")).as_slice(),
         include_bytes!(concat!(env!("OUT_DIR"), "/course.frag.spv")).as_slice(),
