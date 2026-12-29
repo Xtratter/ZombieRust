@@ -2,6 +2,7 @@ mod dialog;
 mod input;
 mod level;
 mod metrics;
+mod monitor;
 mod pipeline;
 #[cfg(test)]
 mod replay;
@@ -18,6 +19,7 @@ use glam::{Vec2, vec2};
 use input::{Input, Layout, Touch};
 use level::Level;
 use metrics::{Counts, Sample};
+use monitor::{Choice, Monitor};
 use scene::Scene;
 use sim::{Clock, Player, Pose, Profile};
 use state::{Event, State};
@@ -33,6 +35,8 @@ struct Game {
     previous: Pose,
     input: Input,
     info_press: Option<(i32, Instant, bool, f32)>,
+    monitor: Monitor,
+    open_menu: bool,
     layout: Layout,
     renderer: Option<Renderer>,
     info: String,
@@ -58,7 +62,9 @@ impl Game {
         let instance = instance_id(app, "instance");
         static PROCESS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
         let process = *PROCESS.get_or_init(|| instance_id(app, "process"));
-        Self::with_ids(process, instance, in_process)
+        let mut game = Self::with_ids(process, instance, in_process);
+        game.monitor = Monitor::new(app.internal_data_path().map(|dir| dir.join("monitor.v1")));
+        game
     }
 
     fn with_ids(process: u64, instance: u64, in_process: u64) -> Self {
@@ -75,6 +81,8 @@ impl Game {
             player,
             input: Input::default(),
             info_press: None,
+            monitor: Monitor::new(None),
+            open_menu: false,
             layout: Layout::new(vec2(2400., 1080.), Vec2::ZERO, Vec2::ZERO),
             renderer: None,
             info: String::new(),
@@ -123,6 +131,9 @@ impl Game {
         }
         if !self.state.active() {
             self.clear_input();
+            self.monitor.set_active(false);
+            self.monitor.close();
+            self.open_menu = false;
         }
     }
 
@@ -133,6 +144,20 @@ impl Game {
     }
 
     fn touch(&mut self, action: Touch, id: i32, pos: Vec2, now: Instant) {
+        if self.monitor.menu {
+            match self.monitor.touch(self.layout, action, id, pos) {
+                Some(Choice::View) => self.toggle_view(),
+                Some(Choice::Brake) if self.player.at_rest() => self.toggle_brake(),
+                Some(Choice::Diagnostics) => self.input.info = true,
+                Some(Choice::Close) => {
+                    self.monitor.close();
+                    self.sample.restart();
+                    self.last_tick = None;
+                }
+                _ => {}
+            }
+            return;
+        }
         self.input.touch(self.layout, action, id, pos);
         if matches!(action, Touch::Cancel) {
             self.info_press = None;
@@ -146,20 +171,39 @@ impl Game {
             if matches!(action, Touch::Up) && id == owner {
                 self.info_press = None;
                 if start_x - pos.x >= self.layout.unit * 0.12 {
-                    std::mem::swap(&mut self.scene, &mut self.other_scene);
-                    self.sample = Sample::default();
+                    self.toggle_view();
                 } else if allowed
                     && resting
                     && now.duration_since(start) >= Duration::from_millis(650)
                 {
-                    self.player.profile = match self.player.profile {
-                        Profile::A => Profile::B,
-                        Profile::B => Profile::A,
-                    };
+                    self.toggle_brake();
+                } else if now.duration_since(start) < Duration::from_millis(650) {
+                    self.open_menu = true;
                 }
                 self.input.info = true;
             }
         }
+    }
+
+    fn toggle_view(&mut self) {
+        std::mem::swap(&mut self.scene, &mut self.other_scene);
+        self.sample = Sample::default();
+    }
+
+    fn toggle_brake(&mut self) {
+        self.player.profile = match self.player.profile {
+            Profile::A => Profile::B,
+            Profile::B => Profile::A,
+        };
+    }
+
+    fn enter_menu(&mut self) {
+        self.sample.interrupt(self.counts);
+        self.monitor.open();
+        self.clear_input();
+        self.previous = self.player.pose;
+        self.last_tick = None;
+        self.clock.pause();
     }
 
     fn window(&mut self, app: &AndroidApp, created: bool) {
@@ -241,9 +285,10 @@ impl Game {
             })
             .unwrap_or_else(|| "-".into());
         let text = format!(
-            "ZombieRust 005 / {:?} / Brake {:?}\nSwipe left from i: K2/K3\nHold i at rest: Brake A/B\nLast stop: {}\n{:?} {}\nProcess {} / instance {} (#{})\nFirst Resume {} / pairs {}\nWindows {} / recreated {}\nPresent {} / first after {}\nUnique suboptimal {}\n{}\n{}\n{}\nTicks {} / stick {}\nPosition {:.2} {:.2} {:.2}\n{}\n{}",
+            "ZombieRust 006 / {:?} / Brake {:?}\nMonitor {}\nLast stop: {}\n{:?} {}\nProcess {} / instance {} (#{})\nFirst Resume {} / pairs {}\nWindows {} / recreated {}\nPresent {} / first after {}\nUnique suboptimal {}\n{}\n{}\n{}\nTicks {} / stick {}\nPosition {:.2} {:.2} {:.2}\n{}\n{}",
             self.scene.mode,
             self.player.profile,
+            self.monitor.status(),
             stop,
             self.scene.mode,
             self.sample.summary(),
@@ -312,10 +357,18 @@ impl Game {
             .interpolate(self.player.pose, self.clock.alpha());
         let mode = self.scene.mode;
         let static_count = self.scene.static_count();
-        let vertices = self
-            .scene
+        self.scene
             .update(&self.level, pose, &self.input, self.layout);
-        self.renderer.as_mut().unwrap().draw(
+        let overlay = self.monitor.vertices(
+            self.layout,
+            mode,
+            self.player.profile,
+            self.player.at_rest(),
+        );
+        let vertices = self.scene.add_overlay(overlay);
+        let renderer = self.renderer.as_mut().unwrap();
+        renderer.track_frames(self.monitor.track_frames());
+        renderer.draw(
             vertices,
             mode,
             static_count,
@@ -329,7 +382,13 @@ impl Game {
         if !self.state.active() || self.failed {
             return;
         }
-        self.advance(Instant::now());
+        if std::mem::take(&mut self.open_menu) {
+            self.enter_menu();
+        }
+        self.monitor.set_active(self.focused && !self.monitor.menu);
+        if !self.monitor.menu {
+            self.advance(Instant::now());
+        }
         let result = self.draw(app);
         self.finish_frame(result);
         if std::mem::take(&mut self.input.info) {
@@ -345,8 +404,13 @@ impl Game {
             }) => {
                 self.frames += 1;
                 self.state.presented(self.frames);
-                if self.focused {
-                    self.sample.record(Instant::now(), self.counts);
+                if self.focused && !self.monitor.menu {
+                    let now = Instant::now();
+                    self.sample.record(now, self.counts);
+                    if let Some(period) = self.monitor.present(now) {
+                        let rate = self.renderer.as_mut().and_then(|r| r.display_rate(period));
+                        self.monitor.display_rate(rate);
+                    }
                 }
                 if suboptimal {
                     self.suboptimal += 1;
@@ -409,12 +473,15 @@ fn android_main(app: AndroidApp) {
                 MainEvent::RedrawNeeded { .. } if !game.state.active() => game.window(&app, false),
                 MainEvent::LostFocus => {
                     game.focused = false;
+                    game.monitor.set_active(false);
                     game.sample.interrupt(game.counts);
                     game.clear_input();
                 }
                 MainEvent::GainedFocus => {
                     game.focused = true;
-                    game.sample.restart();
+                    if !game.monitor.menu {
+                        game.sample.restart();
+                    }
                 }
                 MainEvent::InputAvailable => game.input(&app),
                 MainEvent::Destroy => {
@@ -440,6 +507,69 @@ mod game_tests {
         game.change(Event::Window(true));
         game.change(Event::Resume);
         game
+    }
+
+    #[test]
+    fn info_menu_uses_single_taps_and_releases_input_on_close() {
+        let mut game = start();
+        let now = Instant::now();
+        let tap = |g: &mut Game, p: Vec2| {
+            g.touch(Touch::Down, 1, p, now);
+            g.touch(Touch::Up, 1, p, now + Duration::from_millis(80));
+        };
+        let info = game.layout.center(input::Action::Info);
+        tap(&mut game, info);
+        assert!(std::mem::take(&mut game.open_menu));
+        game.enter_menu();
+        assert!(game.monitor.menu && !game.input.info);
+        let layout = game.layout;
+        let button = |choice| monitor::menu_center(layout, choice);
+        tap(&mut game, button(Choice::Setting(0)));
+        assert_eq!(game.monitor.status(), "OFF");
+        tap(&mut game, button(Choice::View));
+        assert_eq!(game.scene.mode, scene::Mode::K2);
+        tap(&mut game, button(Choice::Brake));
+        assert_eq!(game.player.profile, Profile::A);
+        game.player.velocity.z = 1.;
+        tap(&mut game, button(Choice::Brake));
+        assert_eq!(game.player.profile, Profile::A);
+        tap(&mut game, button(Choice::Diagnostics));
+        assert!(std::mem::take(&mut game.input.info));
+        tap(&mut game, button(Choice::Close));
+        assert!(!game.monitor.menu);
+        game.monitor.set_active(true);
+        assert!(
+            game.monitor
+                .vertices(game.layout, game.scene.mode, Profile::A, false)
+                .is_empty()
+        );
+        game.change(Event::Pause);
+        game.change(Event::Resume);
+        assert_eq!(game.monitor.status(), "OFF");
+    }
+
+    #[test]
+    fn overlay_in_both_modes_keeps_stick_and_fits_gpu_buffer() {
+        let mut game = start();
+        game.monitor.set_active(true);
+        let now = Instant::now();
+        let point = game.layout.safe_min + vec2(32., 0.23 * game.layout.unit);
+        game.touch(Touch::Down, 7, point, now);
+        assert_eq!(game.input.stick.unwrap().0, 7);
+        for mode in [scene::Mode::K3, scene::Mode::K2] {
+            assert_eq!(game.scene.mode, mode);
+            game.scene
+                .update(&game.level, game.player.pose, &game.input, game.layout);
+            let overlay = game.monitor.vertices(game.layout, mode, Profile::B, true);
+            assert!(!overlay.is_empty());
+            assert!(game.scene.add_overlay(overlay).len() <= pipeline::CAPACITY);
+            game.enter_menu();
+            let menu = game.monitor.vertices(game.layout, mode, Profile::B, true);
+            assert!(game.scene.add_overlay(menu).len() <= pipeline::CAPACITY);
+            game.monitor.close();
+            game.monitor.set_active(true);
+            game.toggle_view();
+        }
     }
 
     #[test]

@@ -13,7 +13,28 @@ float joint(float x, float width) {
         (1.0 - smoothstep(0.015, 0.09, filterWidth));
 }
 
+float glyph(vec2 point) {
+    ivec2 cell = ivec2(floor(point));
+    if (cell.x < 0 || cell.x >= 5 || cell.y < 0 || cell.y >= 7) return 0.0;
+    int bit = cell.y * 5 + 4 - cell.x;
+    uint mask = uint(bit < 15 ? tint.x : tint.y);
+    return float((mask >> uint(bit < 15 ? bit : bit - 15)) & 1u);
+}
+
 void main() {
+    if (surface == 10u) {
+        vec2 point = axis.xy * vec2(6.0, 9.0) - vec2(0.0, 1.0);
+        vec2 offset = min(fwidth(point), vec2(0.48));
+        float ink = glyph(point);
+        float shadow = glyph(point - offset);
+        if (ink + shadow == 0.0) discard;
+        pixel = vec4(vec3(ink), axis.z);
+        return;
+    }
+    if (surface == 11u) {
+        pixel = vec4(tint, 1.0);
+        return;
+    }
     if (surface == 0u) {
         pixel = vec4(tint, 1.0);
         return;

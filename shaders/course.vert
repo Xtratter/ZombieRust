@@ -15,7 +15,9 @@ void main() {
     axis = normal;
     eye = view.camera.xyz;
     tint = color;
-    if (material == 6u) {
+    if (material == 10u || material == 11u) {
+        gl_Position = vec4(position.xy, 0.0, 1.0);
+    } else if (material == 6u) {
         gl_Position = vec4(position.xy, 1.0, 1.0);
         world.y = position.y + view.camera.w;
     } else if (dot(normal, normal) == 0.0) {

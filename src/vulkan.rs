@@ -5,9 +5,10 @@ use crate::{
     scene::{Mode, Vertex},
 };
 use android_activity::ndk::native_window::NativeWindow;
-use ash::{Device, Entry, Instance, khr, vk};
+use ash::{Device, Entry, Instance, google::display_timing, khr, vk};
 use glam::Mat4;
 use std::ffi::CStr;
+use std::time::Duration;
 
 type Result<T> = std::result::Result<T, vk::Result>;
 
@@ -110,7 +111,7 @@ impl Surface {
         }
     }
 
-    fn select(&self, info: &mut String) -> Result<(vk::PhysicalDevice, u32)> {
+    fn select(&self, info: &mut String) -> Result<(vk::PhysicalDevice, u32, bool)> {
         // Физические устройства и очереди принадлежат живому instance.
         unsafe {
             for gpu in self.instance.enumerate_physical_devices()? {
@@ -144,7 +145,13 @@ impl Surface {
                             properties.driver_version,
                             properties.driver_version
                         ));
-                        return Ok((gpu, index));
+                        info.push_str(&format!(
+                            "\nVK timing {} perf query {} calibrated {}",
+                            supports(&extensions, ash::google::display_timing::NAME) as u8,
+                            supports(&extensions, khr::performance_query::NAME) as u8,
+                            supports(&extensions, ash::ext::calibrated_timestamps::NAME) as u8
+                        ));
+                        return Ok((gpu, index, supports(&extensions, display_timing::NAME)));
                     }
                 }
             }
@@ -160,12 +167,65 @@ struct Image {
     framebuffer: vk::Framebuffer,
 }
 
+#[derive(Default)]
+struct History {
+    sent: u32,
+    since: u32,
+    previous: Option<(u32, u64)>,
+}
+
+impl History {
+    fn reset(&mut self) {
+        self.since = self.sent;
+        self.previous = None;
+    }
+
+    fn rate(
+        &mut self,
+        records: &mut [vk::PastPresentationTimingGOOGLE],
+        period: Duration,
+    ) -> Option<(f64, f64)> {
+        records.sort_unstable_by_key(|r| r.present_id);
+        let mut start = self.previous;
+        for record in records {
+            let id = record.present_id;
+            let time = record.actual_present_time;
+            if id <= self.since || self.previous.is_some_and(|(last, _)| id <= last) {
+                continue;
+            }
+            if id > self.sent || time == 0 || time == u64::MAX {
+                self.previous = None;
+                return None;
+            }
+            if !self
+                .previous
+                .is_some_and(|(last, stamp)| id == last + 1 && time > stamp)
+            {
+                start = Some((id, time));
+            }
+            self.previous = Some((id, time));
+        }
+        let (first, begin) = start?;
+        let (last, end) = self.previous?;
+        let count = last - first;
+        let elapsed = Duration::from_nanos(end - begin);
+        if count == 0 || elapsed < period / 2 {
+            return None;
+        }
+        let ms = elapsed.as_secs_f64() * 1000. / count as f64;
+        Some((1000. / ms, ms))
+    }
+}
+
 pub struct Renderer {
     surface: Surface,
     gpu: vk::PhysicalDevice,
     transform: vk::SurfaceTransformFlagsKHR,
     device: Device,
     swap: khr::swapchain::Device,
+    timing: Option<display_timing::Device>,
+    tracking: bool,
+    history: History,
     chain: vk::SwapchainKHR,
     queue: vk::Queue,
     extent: vk::Extent2D,
@@ -188,18 +248,38 @@ pub enum Frame {
 impl Renderer {
     pub fn new(window: NativeWindow, info: &mut String) -> Result<Self> {
         let surface = Surface::new(window, info)?;
-        let (gpu, family) = surface.select(info)?;
+        let (gpu, family, mut timing) = surface.select(info)?;
         let priorities = [1.0];
         let queues = [vk::DeviceQueueCreateInfo::default()
             .queue_family_index(family)
             .queue_priorities(&priorities)];
-        let extensions = [khr::swapchain::NAME.as_ptr()];
-        let create = vk::DeviceCreateInfo::default()
-            .queue_create_infos(&queues)
-            .enabled_extension_names(&extensions);
+        let extensions = [khr::swapchain::NAME.as_ptr(), display_timing::NAME.as_ptr()];
+        let create = vk::DeviceCreateInfo::default().queue_create_infos(&queues);
         // Выбранная очередь поддерживает графику и показ на этой поверхности.
         unsafe {
-            let device = surface.instance.create_device(gpu, &create, None)?;
+            let device = match surface.instance.create_device(
+                gpu,
+                &create.enabled_extension_names(&extensions[..1 + timing as usize]),
+                None,
+            ) {
+                Err(
+                    vk::Result::ERROR_EXTENSION_NOT_PRESENT
+                    | vk::Result::ERROR_INITIALIZATION_FAILED,
+                ) if timing => {
+                    timing = false;
+                    surface.instance.create_device(
+                        gpu,
+                        &create.enabled_extension_names(&extensions[..1]),
+                        None,
+                    )?
+                }
+                result => result?,
+            };
+            let timing = timing.then(|| display_timing::Device::new(&surface.instance, &device));
+            info.push_str(&format!(
+                "\nDisplay timing enabled {}",
+                timing.is_some() as u8
+            ));
             let swap = khr::swapchain::Device::new(&surface.instance, &device);
             let queue = device.get_device_queue(family, 0);
             let mut renderer = Self {
@@ -208,6 +288,9 @@ impl Renderer {
                 transform: vk::SurfaceTransformFlagsKHR::IDENTITY,
                 device,
                 swap,
+                timing,
+                tracking: false,
+                history: History::default(),
                 queue,
                 chain: vk::SwapchainKHR::null(),
                 extent: vk::Extent2D::default(),
@@ -429,6 +512,34 @@ impl Renderer {
         Ok(())
     }
 
+    pub fn track_frames(&mut self, enabled: bool) {
+        self.tracking = enabled && self.timing.is_some();
+        if !self.tracking {
+            self.history.reset();
+        }
+    }
+
+    pub fn display_rate(&mut self, period: Duration) -> Option<(f64, f64)> {
+        let timing = self.timing.as_ref().filter(|_| self.tracking)?;
+        // Запрашиваем только уже доступную историю, без ожидания показа.
+        // Ограниченный буфер исключает выделения в цикле и повторный запрос.
+        let mut records = [vk::PastPresentationTimingGOOGLE::default(); 128];
+        let mut count = records.len() as u32;
+        let result = unsafe {
+            (timing.fp().get_past_presentation_timing_google)(
+                timing.device(),
+                self.chain,
+                &mut count,
+                records.as_mut_ptr(),
+            )
+        };
+        if result != vk::Result::SUCCESS || count as usize > records.len() {
+            self.history.reset();
+            return None;
+        }
+        self.history.rate(&mut records[..count as usize], period)
+    }
+
     pub fn draw(
         &mut self,
         vertices: &[Vertex],
@@ -529,10 +640,17 @@ impl Renderer {
                 .queue_submit(self.queue, &[submit], self.fence)?;
             let chains = [self.chain];
             let indices = [index];
-            let present = vk::PresentInfoKHR::default()
+            let mut present = vk::PresentInfoKHR::default()
                 .wait_semaphores(&signals)
                 .swapchains(&chains)
                 .image_indices(&indices);
+            let times =
+                [vk::PresentTimeGOOGLE::default().present_id(self.history.sent.wrapping_add(1))];
+            let mut timing = vk::PresentTimesInfoGOOGLE::default().times(&times);
+            if self.tracking && times[0].present_id != 0 {
+                self.history.sent = times[0].present_id;
+                present = present.push_next(&mut timing);
+            }
             let result = self.swap.queue_present(self.queue, &present);
             counts.present.record(result);
             Ok(suboptimal || result?)
@@ -753,4 +871,109 @@ fn prerotation_model_preserves_screen_geometry() {
         let edge = button + Vec2::X * layout.radius(Action::Jump);
         assert!((map(edge).distance(map(button)) - layout.radius(Action::Jump)).abs() < 0.001);
     }
+}
+
+#[test]
+#[ignore = "Проверка расширений установленного драйвера без поверхности"]
+fn local_driver_probe() {
+    unsafe {
+        let entry = Entry::load().expect("libvulkan.so");
+        let app = vk::ApplicationInfo::default()
+            .application_name(c"ZombieRust probe")
+            .api_version(vk::API_VERSION_1_1);
+        let instance = entry
+            .create_instance(
+                &vk::InstanceCreateInfo::default().application_info(&app),
+                None,
+            )
+            .unwrap();
+        let devices = instance.enumerate_physical_devices().unwrap();
+        assert!(!devices.is_empty());
+        for gpu in devices {
+            let properties = instance.get_physical_device_properties(gpu);
+            let names = instance.enumerate_device_extension_properties(gpu).unwrap();
+            println!(
+                "Termux Vulkan {:?} API {}",
+                properties.device_name_as_c_str(),
+                version(properties.api_version)
+            );
+            for name in [
+                ash::google::display_timing::NAME,
+                khr::performance_query::NAME,
+                ash::ext::calibrated_timestamps::NAME,
+                c"VK_KHR_present_wait",
+                c"VK_KHR_present_id",
+                c"VK_EXT_device_fault",
+            ] {
+                println!("{:?} {}", name, supports(&names, name));
+            }
+            for format in [vk::Format::D32_SFLOAT, vk::Format::D16_UNORM] {
+                let features = instance.get_physical_device_format_properties(gpu, format);
+                println!(
+                    "depth {} {}",
+                    format.as_raw(),
+                    features
+                        .optimal_tiling_features
+                        .contains(vk::FormatFeatureFlags::DEPTH_STENCIL_ATTACHMENT)
+                );
+            }
+        }
+        instance.destroy_instance(None);
+    }
+}
+
+#[test]
+fn actual_presentation_intervals_and_fallbacks() {
+    let period = Duration::from_millis(250);
+    let sample = |id, time| {
+        vk::PastPresentationTimingGOOGLE::default()
+            .present_id(id)
+            .actual_present_time(time)
+    };
+    for hz in [30u64, 60, 90, 120] {
+        let mut history = History {
+            sent: hz as u32 + 1,
+            ..History::default()
+        };
+        let mut times = (0..=hz)
+            .rev()
+            .map(|n| sample(n as u32 + 1, 100 + n * 1_000_000_000 / hz))
+            .collect::<Vec<_>>();
+        let rate = history.rate(&mut times, period).unwrap();
+        assert!((rate.0 - hz as f64).abs() < 0.0001);
+        assert!((rate.1 - 1000. / hz as f64).abs() < 0.0001);
+        assert!(history.rate(&mut times, period).is_none());
+        history.reset();
+        assert!(history.rate(&mut times, period).is_none());
+    }
+    let mut history = History {
+        sent: 9,
+        ..History::default()
+    };
+    assert!(history.rate(&mut [], period).is_none());
+    assert!(
+        history
+            .rate(&mut [sample(1, 0), sample(2, 1_000_000_000)], period)
+            .is_none()
+    );
+    assert!(
+        history
+            .rate(&mut [sample(3, 10), sample(5, 200_000_000)], period)
+            .is_none()
+    );
+    assert!(
+        history
+            .rate(&mut [sample(6, 100), sample(7, u64::MAX)], period)
+            .is_none()
+    );
+    assert!(
+        history
+            .rate(&mut [sample(8, 200), sample(9, 300)], period)
+            .is_none()
+    );
+    assert!(
+        history
+            .rate(&mut [sample(10, 1_000_000_000)], period)
+            .is_none()
+    );
 }

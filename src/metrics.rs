@@ -74,6 +74,19 @@ impl Counts {
 
 const WARMUP: Duration = Duration::from_secs(5);
 const TARGET: Duration = Duration::from_secs(30);
+const LONG_FRAME: Duration = Duration::from_nanos(33_333_333);
+
+fn tail_stats(sorted: &[Duration]) -> (f64, usize) {
+    let tail_count = sorted.len().div_ceil(100);
+    let tail = &sorted[sorted.len() - tail_count..];
+    let slow = tail.iter().sum::<Duration>().as_secs_f64();
+    let low = if slow > 0. {
+        tail_count as f64 / slow
+    } else {
+        0.
+    };
+    (low, sorted.iter().filter(|&&d| d > LONG_FRAME).count())
+}
 
 #[derive(Default)]
 pub struct Sample {
@@ -151,16 +164,19 @@ impl Sample {
             return format!("{state} / warmup or no intervals");
         }
         self.intervals.sort_unstable();
+        let (low, long) = tail_stats(&self.intervals);
         let percentile =
             |p: usize| self.intervals[(count * p).div_ceil(100) - 1].as_secs_f64() * 1000.;
         let acq = self.current.acquire.share(self.initial.acquire);
         let pres = self.current.present.share(self.initial.present);
         format!(
-            "{state} {:.2}s / {count} presents\n{:.1} sends/s  p95 {:.2} ms  p99 {:.2} ms\nSub acq {:.1}% / present {:.1}%\nRebuilds {} / errors acq {} present {}",
+            "{state} {:.2}s / {count} presents\n{:.1} sends/s  p95 {:.2} ms  p99 {:.2} ms\n1% Low {:.1} sends/s  Long >33.33ms {}\nSub acq {:.1}% / present {:.1}%\nRebuilds {} / errors acq {} present {}",
             duration,
             count as f64 / duration,
             percentile(95),
             percentile(99),
+            low,
+            long,
             acq,
             pres,
             self.current.rebuilds - self.initial.rebuilds,
@@ -168,6 +184,17 @@ impl Sample {
             self.current.present.errors() - self.initial.present.errors()
         )
     }
+}
+
+#[test]
+fn slowest_one_percent_and_long_frames() {
+    let mut frames = vec![Duration::from_millis(10); 198];
+    frames.extend([Duration::from_millis(40), Duration::from_millis(60)]);
+    let (low, long) = tail_stats(&frames);
+    assert_eq!(low, 20.);
+    assert_eq!(long, 2);
+    assert_eq!(tail_stats(&[LONG_FRAME]).1, 0);
+    assert_eq!(tail_stats(&[LONG_FRAME + Duration::from_nanos(1)]).1, 1);
 }
 
 #[test]

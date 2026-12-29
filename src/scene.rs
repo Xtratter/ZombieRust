@@ -25,15 +25,37 @@ enum Material {
     Shade,
     Contact,
     Hero,
+    Glyph,
+    Panel,
 }
 
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq)]
 pub struct Vertex {
-    position: [f32; 3],
+    pub(crate) position: [f32; 3],
     normal: [f32; 3],
     color: [f32; 3],
     material: u32,
+}
+
+impl Vertex {
+    pub fn glyph(p: Vec2, uv: Vec2, bits: [f32; 2], opacity: f32) -> Self {
+        Self {
+            position: p.extend(0.).to_array(),
+            normal: uv.extend(opacity).to_array(),
+            color: [bits[0], bits[1], 0.],
+            material: Material::Glyph as u32,
+        }
+    }
+
+    pub fn panel(p: Vec2, color: Vec3) -> Self {
+        Self {
+            position: p.extend(0.).to_array(),
+            normal: [0.; 3],
+            color: color.to_array(),
+            material: Material::Panel as u32,
+        }
+    }
 }
 
 impl Pose {
@@ -355,6 +377,11 @@ impl Scene {
 
     pub fn static_count(&self) -> usize {
         self.static_count
+    }
+
+    pub fn add_overlay(&mut self, vertices: &[Vertex]) -> &[Vertex] {
+        self.vertices.extend_from_slice(vertices);
+        &self.vertices
     }
 }
 
