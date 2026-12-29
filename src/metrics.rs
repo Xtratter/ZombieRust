@@ -80,6 +80,7 @@ pub struct Sample {
     current: Counts,
     intervals: Vec<Duration>,
     frozen: Option<String>,
+    interrupted: Option<String>,
 }
 
 impl Sample {
@@ -112,6 +113,14 @@ impl Sample {
     }
 
     pub fn restart(&mut self) {
+        // Пока идёт новый прогрев, не теряем причину недавнего прерывания.
+        if self
+            .frozen
+            .as_deref()
+            .is_some_and(|s| s.starts_with("Incomplete"))
+        {
+            self.interrupted = self.frozen.take();
+        }
         self.warmup = None;
         self.start = None;
         self.last = None;
@@ -120,7 +129,10 @@ impl Sample {
     }
 
     pub fn summary(&self) -> &str {
-        self.frozen.as_deref().unwrap_or("Present sample: pending")
+        self.frozen
+            .as_deref()
+            .or(self.interrupted.as_deref())
+            .unwrap_or("Present sample: pending")
     }
 
     fn result(&mut self, complete: bool) -> String {
@@ -196,6 +208,8 @@ fn stage_counts_and_frozen_sample() {
     sample.record(now + WARMUP, counts);
     sample.record(now + WARMUP + Duration::from_secs(2), counts);
     sample.interrupt(counts);
+    assert!(sample.summary().contains("Incomplete 2.00s"));
+    sample.restart();
     assert!(sample.summary().contains("Incomplete 2.00s"));
 }
 

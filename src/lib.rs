@@ -112,7 +112,9 @@ impl Game {
             self.clock.pause();
             self.last_tick = None;
             self.previous = self.player.pose;
-            if !self.state.active() {
+            if self.state.active() {
+                self.sample.restart();
+            } else {
                 self.sample.interrupt(self.counts);
             }
         }
