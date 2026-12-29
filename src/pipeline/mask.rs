@@ -100,7 +100,7 @@ pub(super) struct Mask {
     buffer: vk::Buffer,
     memory: vk::DeviceMemory,
     pool: vk::DescriptorPool,
-    set_layout: vk::DescriptorSetLayout,
+    pub(super) set_layout: vk::DescriptorSetLayout,
     pub set: vk::DescriptorSet,
     pub layout: vk::PipelineLayout,
     pipeline: vk::Pipeline,

@@ -105,6 +105,7 @@ impl Probe {
             graphics
                 .setup(&device, &types, extent, depth, pass)
                 .unwrap();
+            graphics.init_materials(&device, &types, queue, family, pass, extent, COLOR);
             let image = device
                 .create_image(
                     &vk::ImageCreateInfo::default()
@@ -398,6 +399,64 @@ fn pixel(data: &[u8], offset: Vec2) -> [u8; 3] {
 }
 
 #[test]
+#[ignore = "Проверка материалов, нормалей и возврата к классике на Vulkan"]
+fn gpu_material_readback() {
+    let mut gpu = Probe::new();
+    let pose = Player::new(&gpu.level, 1.).pose;
+    let center = vec2(0., -23.);
+    let sun = Sun::default();
+    let mode = Shadows::Adaptive;
+    let classic = gpu.overhead(pose, center, sun, mode);
+    gpu.graphics.pbr = true;
+    gpu.graphics.normals = false;
+    let flat = gpu.overhead(pose, center, sun, mode);
+    assert!(gpu.graphics.pbr_active());
+    assert_ne!(flat, classic);
+    gpu.graphics.normals = true;
+    let detailed = gpu.overhead(pose, center, sun, mode);
+    let changed = detailed
+        .chunks_exact(4)
+        .zip(flat.chunks_exact(4))
+        .filter(|(a, b)| a != b)
+        .count();
+    println!(
+        "Normals change {changed} pixels, {}",
+        gpu.graphics.material_status()
+    );
+    assert!(changed > 100);
+    assert_eq!(detailed, gpu.overhead(pose, center, sun, mode));
+    gpu.graphics.normals = false;
+    assert_eq!(flat, gpu.overhead(pose, center, sun, mode));
+    gpu.graphics.normals = true;
+    gpu.graphics.material_error = Some(vk::Result::ERROR_FORMAT_NOT_SUPPORTED);
+    assert_eq!(classic, gpu.overhead(pose, center, sun, mode));
+    assert!(gpu.graphics.material_status().contains("fallback"));
+    gpu.graphics.material_error = None;
+    for mode in [
+        Shadows::Off,
+        Shadows::Eco,
+        Shadows::Quality,
+        Shadows::Ray,
+        Shadows::Adaptive,
+    ] {
+        let frame = gpu.overhead(pose, center, sun, mode);
+        assert!(gpu.graphics.pbr_active());
+        assert!(frame.chunks_exact(4).all(|p| p[3] == 255));
+        println!(
+            "{mode:?} concrete {:?} marking {:?}",
+            pixel(&frame, vec2(1., 1.)),
+            pixel(&frame, vec2(0., 1.))
+        );
+    }
+    let blue = gpu.overhead(pose, vec2(-10., -17.), sun, mode);
+    let green = gpu.overhead(pose, vec2(-10., -8.), sun, mode);
+    let b = pixel(&blue, vec2(1., 0.5));
+    let g = pixel(&green, vec2(1., 0.5));
+    println!("Pads blue {b:?} green {g:?}");
+    assert!(b[2] > b[1] && b[1] > b[0] && g[1] > g[0] && g[1] > g[2]);
+}
+
+#[test]
 #[ignore = "Требуется локальный Vulkan, запуск отдельно"]
 fn gpu_shadow_readback() {
     let mut gpu = Probe::new();
@@ -582,10 +641,24 @@ fn gpu_shadow_readback() {
 #[test]
 #[ignore = "Длительная проверка GPU без окна и вывода на экран"]
 fn gpu_fence_cost() {
+    fence_cost(false);
+}
+
+#[test]
+#[ignore = "Сравнение классики 009 и PBR на фиксированном RT 009"]
+fn gpu_material_cost() {
+    fence_cost(true);
+}
+
+fn fence_cost(materials: bool) {
     use crate::{benchmark::Benchmark, metrics::Counts};
     use std::time::Instant;
     let mut gpu = Probe::new();
     let mut bench = Benchmark::new(&gpu.level, 1.);
+    if materials {
+        bench.materials();
+        gpu.graphics.normals = true;
+    }
     let sensors = crate::monitor::hardware::Worker::start(
         crate::monitor::hardware::RAM
             | crate::monitor::hardware::CPU_TEMP
@@ -598,6 +671,7 @@ fn gpu_fence_cost() {
         let now = Instant::now();
         let pose = bench.pose(now);
         let current = bench.mode();
+        gpu.graphics.pbr = bench.pbr().unwrap_or(false);
         if mode != Some(current) {
             println!("starting {current:?}");
             mode = Some(current);
@@ -613,8 +687,19 @@ fn gpu_fence_cost() {
         if let Some(data) = sensors.as_ref().and_then(|w| w.read()) {
             bench.observe(data);
         }
-        if let Some(report) = bench.record(Instant::now(), Counts::default(), gpu.graphics.status())
-        {
+        let description;
+        let status = if materials {
+            assert_eq!(gpu.graphics.pbr_active(), gpu.graphics.pbr);
+            description = format!(
+                "{}\n{}",
+                gpu.graphics.status(),
+                gpu.graphics.material_status()
+            );
+            &description
+        } else {
+            gpu.graphics.status()
+        };
+        if let Some(report) = bench.record(Instant::now(), Counts::default(), status) {
             println!(
                 "{}",
                 report
@@ -626,7 +711,10 @@ fn gpu_fence_cost() {
                     .replace(" / PASS", " / PASS (FENCE only)")
                     .replace(" / FAIL", " / FAIL (FENCE only)")
             );
-            assert!(report.contains("Reverse order") && report.matches("Complete").count() == 6);
+            assert!(
+                report.contains("Reverse order")
+                    && report.matches("Complete").count() == if materials { 4 } else { 6 }
+            );
             break;
         }
     }
@@ -949,12 +1037,22 @@ fn gpu_plate_penumbra() {
 #[test]
 #[ignore = "Вывод контрольных кадров Vulkan в локальный каталог"]
 fn gpu_visual_export() {
+    visual_export(false);
+}
+
+#[test]
+#[ignore = "Парный вывод классики 009 и PBR"]
+fn gpu_pbr_export() {
+    visual_export(true);
+}
+
+fn visual_export(materials: bool) {
     let output = std::env::var_os("ZR_CAPTURE_DIR").expect("ZR_CAPTURE_DIR");
     let path = std::path::Path::new(&output);
     let mut gpu = Probe::with_size(1600, 720);
     let aspect = 20. / 9.;
     let mut player = Player::new(&gpu.level, aspect);
-    for (name, feet, yaw, pitch) in [
+    let mut shots = vec![
         ("column", vec3(0.50, 0., -1.65), 0.29, -0.32),
         (
             "barrier",
@@ -965,14 +1063,27 @@ fn gpu_visual_export() {
         ("blue", vec3(-9.68, 0., -13.8), std::f32::consts::PI, -0.30),
         ("stairs", vec3(10., 0.48, 12.6), 0.1, -0.36),
         ("jump", vec3(10., 0.8, 18.5), 0.2, -0.34),
-    ] {
+    ];
+    if materials {
+        shots.truncate(3);
+        shots.push(("start", vec3(0.65, 0., -25.85), 0.18, -0.36));
+        shots.push(("ramp", vec3(10., 0.4, 15.5), 0.35, -0.36));
+    }
+    for (name, feet, yaw, pitch) in shots {
         player.pose.feet = feet;
         player.pose.yaw = yaw;
         player.pose.pitch = pitch;
         player.camera(&gpu.level);
         let pose = player.pose;
         println!("{name} feet {feet:?} yaw {yaw} pitch {pitch}");
-        for (tag, mode) in [("008", Shadows::Ray), ("009", Shadows::Adaptive)] {
+        let pair = if materials {
+            [("009", Shadows::Adaptive), ("pbr", Shadows::Adaptive)]
+        } else {
+            [("008", Shadows::Ray), ("009", Shadows::Adaptive)]
+        };
+        for (tag, mode) in pair {
+            gpu.graphics.pbr = tag == "pbr";
+            gpu.graphics.normals = true;
             let buffer = gpu.render(
                 pose,
                 pose.camera,
@@ -981,6 +1092,8 @@ fn gpu_visual_export() {
                 mode,
             );
             std::fs::write(path.join(format!("{name}-{tag}.raw")), buffer).unwrap();
+            assert_eq!(gpu.graphics.pbr_active(), gpu.graphics.pbr);
+            println!("{}", gpu.graphics.material_status());
             println!("{}", gpu.graphics.status());
         }
     }

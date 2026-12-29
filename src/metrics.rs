@@ -132,6 +132,17 @@ impl Sample {
         }
     }
 
+    pub fn last_interval(&self) -> Duration {
+        self.intervals.last().copied().unwrap_or_default()
+    }
+
+    pub fn remainder(&mut self) -> String {
+        if self.intervals.is_empty() {
+            return "Empty remainder".to_owned();
+        }
+        self.result(false).replacen("Incomplete", "Partial", 1)
+    }
+
     pub fn restart(&mut self) {
         self.measured = None;
         self.tail = None;

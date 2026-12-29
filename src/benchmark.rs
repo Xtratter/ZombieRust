@@ -5,7 +5,10 @@ use crate::{
     sun::Shadows,
 };
 use glam::{Vec2, vec2, vec3};
-use std::{fmt::Write, time::Instant};
+use std::{
+    fmt::Write,
+    time::{Duration, Instant},
+};
 
 const ORDER: [Shadows; 6] = [
     Shadows::Quality,
@@ -16,6 +19,7 @@ const ORDER: [Shadows; 6] = [
     Shadows::Quality,
 ];
 const TICKS: usize = 900;
+const MATERIAL_ORDER: [bool; 4] = [false, true, true, false];
 
 pub struct Benchmark {
     poses: Vec<Pose>,
@@ -31,6 +35,9 @@ pub struct Benchmark {
     log_at: Option<Instant>,
     duration: std::time::Duration,
     current: Shadows,
+    materials: bool,
+    stages: [Duration; 5],
+    last_frame: Option<Instant>,
 }
 
 // Один и тот же 15-секундный маршрут на каждом режиме. Игровой персонаж
@@ -87,6 +94,9 @@ impl Benchmark {
             log_at: None,
             duration: std::time::Duration::from_secs(600),
             current: Shadows::Adaptive,
+            materials: false,
+            stages: [Duration::ZERO; 5],
+            last_frame: None,
         }
     }
 
@@ -94,7 +104,7 @@ impl Benchmark {
         self.sample.budget = Some(budget);
     }
     pub fn mode(&self) -> Shadows {
-        if self.endurance {
+        if self.endurance || self.materials {
             return self.current;
         }
         ORDER[self.phase]
@@ -103,6 +113,31 @@ impl Benchmark {
     pub fn endurance(&mut self) {
         self.endurance = true;
         self.report = "K3 adaptive / SUBMIT / 600 s\n".to_owned();
+    }
+
+    pub fn materials(&mut self) {
+        self.materials = true;
+        self.report = "K3 material test / SUBMIT / RT 009 / 5s + 30s\n".to_owned();
+    }
+
+    pub fn pbr(&self) -> Option<bool> {
+        self.materials.then(|| MATERIAL_ORDER[self.phase])
+    }
+
+    fn stage_share(&self) -> String {
+        let all: Duration = self.stages.iter().sum();
+        let mut text = String::new();
+        if !all.is_zero() {
+            text.push_str("Time share");
+            for (name, time) in ["RT2", "RT4", "009", "RT8", "PCSS"].iter().zip(self.stages) {
+                let _ = write!(
+                    text,
+                    " {name} {:.2}%",
+                    100. * time.as_secs_f64() / all.as_secs_f64()
+                );
+            }
+        }
+        text
     }
 
     pub fn long(&self) -> bool {
@@ -127,10 +162,11 @@ impl Benchmark {
     pub fn interrupted(&mut self, counts: Counts) -> String {
         self.sample.interrupt(counts);
         format!(
-            "{}\nIncomplete / {}\n{}",
+            "{}\nIncomplete / {}\n{}\n{}",
             self.report,
             self.mode().short(),
-            self.sample.summary()
+            self.sample.summary(),
+            self.stage_share()
         )
     }
 
@@ -173,8 +209,20 @@ impl Benchmark {
             ));
         }
         self.start.get_or_insert(now);
+        let interval = self
+            .last_frame
+            .replace(now)
+            .map_or(Duration::ZERO, |t| now.duration_since(t));
         self.sample.record(now, counts);
         if self.endurance {
+            let slot = if mode == Shadows::Eco {
+                4
+            } else {
+                mode.tier_index() as usize
+            };
+            if !self.sample.last_interval().is_zero() {
+                self.stages[slot] += interval;
+            }
             let elapsed = now.duration_since(self.start.unwrap());
             if self.last_stage != Some(mode)
                 || self
@@ -197,22 +245,30 @@ impl Benchmark {
                 );
             }
             if self.sample.measured.is_some() {
-                let _ = writeln!(self.report, "{}\n{}", status, self.sample.summary());
+                let _ = writeln!(
+                    self.report,
+                    "{}\n{}",
+                    self.stage_share(),
+                    self.sample.summary()
+                );
+                self.stages.fill(Duration::ZERO);
                 self.sample.restart();
             }
             if elapsed >= self.duration {
-                self.sample.interrupt(counts);
+                let remainder = self.sample.remainder();
                 return Some(format!(
-                    "{}\nEndurance complete {:.1}s\nFinal partial sample\n{}",
+                    "{}\nEndurance complete {:.1}s\n{}\n{}",
                     self.report,
                     elapsed.as_secs_f64(),
-                    self.sample.summary()
+                    self.stage_share(),
+                    remainder
                 ));
             }
             return None;
         }
-        self.results[mode as usize] = self.sample.measured?;
-        self.tails[mode as usize] = self.sample.tail?;
+        let index = self.pbr().map_or(mode as usize, usize::from);
+        self.results[index] = self.sample.measured?;
+        self.tails[index] = self.sample.tail?;
         let _ = writeln!(self.report, "{}\n{}", status, self.sample.summary());
         self.phase += 1;
         let sensor = |n: Option<f64>| n.map_or_else(|| "N/A".into(), |v| format!("{v:.1}"));
@@ -224,7 +280,26 @@ impl Benchmark {
             sensor(self.reading.gpu_temp),
             self.reading.thermal.unwrap_or("N/A")
         );
-        if self.phase == 3 || self.phase == 6 {
+        if self.materials && self.phase % 2 == 0 {
+            let (base, p95) = self.results[0];
+            let (rate, tail) = self.results[1];
+            let loss = 100. * (1. - rate / base);
+            let increase = 100. * (tail / p95 - 1.);
+            let criterion = if rate >= base * 0.9 && tail <= p95 * 1.1 {
+                "PASS"
+            } else {
+                "FAIL"
+            };
+            let _ = writeln!(
+                self.report,
+                "PBR vs classic loss {loss:.2}% / p95 {increase:+.2}% / limit {:.2} ms / {criterion}",
+                p95 * 1.1
+            );
+            if self.phase == MATERIAL_ORDER.len() {
+                return Some(std::mem::take(&mut self.report));
+            }
+            self.report.push_str("Reverse order\n");
+        } else if !self.materials && (self.phase == 3 || self.phase == 6) {
             let (low8, p998) = self.tails[Shadows::Ray as usize];
             let (low9, p999) = self.tails[Shadows::Adaptive as usize];
             let _ = writeln!(
@@ -257,6 +332,42 @@ impl Benchmark {
         self.sample.restart();
         self.start = None;
         None
+    }
+}
+
+#[test]
+fn material_orders_and_window_shares() {
+    let start = Instant::now();
+    let counts = Counts::default();
+    let mut test = Benchmark::new(&Level::new(), 20. / 9.);
+    test.materials();
+    let mut now = start;
+    for (phase, expected) in MATERIAL_ORDER.into_iter().enumerate() {
+        assert_eq!(test.pbr(), Some(expected));
+        assert_eq!(test.mode(), Shadows::Adaptive);
+        let mut result = None;
+        for _ in 0..=350 {
+            result = test.record(now, counts, "test");
+            now += Duration::from_millis(100);
+        }
+        if phase == 3 {
+            let result = result.unwrap();
+            assert_eq!(result.matches("PASS").count(), 2);
+            assert_eq!(result.matches("Complete").count(), 4);
+        }
+    }
+    let mut test = Benchmark::new(&Level::new(), 20. / 9.);
+    test.endurance();
+    test.duration = Duration::from_secs(35);
+    for i in 0..=35 {
+        let now = start + Duration::from_secs(i);
+        if let Some(result) = test.record(now, counts, "test") {
+            assert!(result.contains("009 50.00% RT8 50.00%"));
+            assert!(result.contains("Empty remainder") && !result.contains("Incomplete"));
+        }
+        if i == 20 {
+            test.change_quality(Shadows::Detail, "RECOVERY", now);
+        }
     }
 }
 

@@ -32,9 +32,12 @@ pub enum Choice {
     Temporal,
     Reset,
     Endurance,
+    Materials,
+    Normals,
+    MaterialTest,
 }
 
-const KEYS: [Choice; 25] = [
+const KEYS: [Choice; 28] = [
     Choice::Setting(0),
     Choice::Setting(1),
     Choice::Setting(2),
@@ -55,6 +58,9 @@ const KEYS: [Choice; 25] = [
     Choice::Azimuth,
     Choice::Elevation,
     Choice::Radius,
+    Choice::Materials,
+    Choice::Normals,
+    Choice::MaterialTest,
     Choice::Options,
     Choice::Benchmark,
     Choice::Copy,
@@ -82,7 +88,7 @@ const TUNING: [Choice; 14] = [
 fn bounds(layout: Layout, index: usize, tuning: bool) -> (Vec2, Vec2) {
     let area = layout.safe_max - layout.safe_min;
     let width = (area.x * 0.42).min(layout.unit * 0.76);
-    let rows = if tuning { 7 } else { 13 };
+    let rows = if tuning { 7 } else { ROWS };
     let gap = 0.92 / rows as f32;
     let height = area.y * gap * 0.92;
     let left = layout.safe_min.x + area.x * 0.5 - width - layout.unit * 0.01;
@@ -160,6 +166,11 @@ pub fn render(
             Choice::Elevation => format!("ВЫСОТА  {}°", sun.elevation()),
             Choice::Radius => format!("СОЛНЦЕ  {:.2}°", sun.angle()),
             Choice::Benchmark => "ТЕСТ ТЕНЕЙ".to_owned(),
+            Choice::Materials => {
+                format!("МАТЕРИАЛЫ  {}", if s.pbr { "PBR" } else { "КЛАССИКА 009" })
+            }
+            Choice::Normals => format!("НОРМАЛИ  {}", state(s.normals)),
+            Choice::MaterialTest => "ТЕСТ МАТЕРИАЛОВ".to_owned(),
             Choice::Copy => "КОПИРОВАТЬ ТЕСТ".to_owned(),
             Choice::Options => "КАЧЕСТВО И FPS".to_owned(),
             Choice::Back => "НАЗАД".to_owned(),
@@ -206,7 +217,11 @@ pub fn render(
         let color = match key {
             Choice::Close | Choice::Back | Choice::Options => vec3(0.12, 0.43, 0.40),
             Choice::Diagnostics => vec3(0.16, 0.35, 0.55),
-            Choice::Benchmark if mode == Mode::K2 => vec3(0.18, 0.20, 0.22),
+            Choice::Benchmark | Choice::MaterialTest | Choice::Materials | Choice::Normals
+                if mode == Mode::K2 =>
+            {
+                vec3(0.18, 0.20, 0.22)
+            }
             Choice::Brake if !resting => vec3(0.18, 0.20, 0.22),
             Choice::Setting(_) if !on => vec3(0.22, 0.25, 0.29),
             _ => vec3(0.09, 0.25, 0.31),

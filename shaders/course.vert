@@ -10,6 +10,10 @@ layout(location=1) out vec3 world;
 layout(location=2) out vec3 axis;
 layout(location=3) flat out uint surface;
 layout(location=4) out vec3 eye;
+#ifdef PBR
+#define MATERIAL_VERTEX
+#include "materials.glsl"
+#endif
 #ifdef HYBRID
 layout(location=7) out vec4 clipPosition;
 #endif
@@ -23,6 +27,9 @@ void main() {
     axis = normal;
     eye = view.camera.xyz;
     tint = color;
+#ifdef PBR
+    materialInputs();
+#endif
     if (material == 8u) {
         gl_Position = vec4(0, 0, -1, 1);
         return;

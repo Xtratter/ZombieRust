@@ -17,6 +17,8 @@ pub struct Settings {
     pub rate: usize,
     pub shadows: Shadows,
     pub options: Options,
+    pub pbr: bool,
+    pub normals: bool,
 }
 
 impl Default for Settings {
@@ -30,6 +32,8 @@ impl Default for Settings {
             rate: 0,
             shadows: Shadows::default(),
             options: Options::default(),
+            pbr: true,
+            normals: true,
         }
     }
 }
@@ -73,23 +77,23 @@ impl Settings {
         let rate = fields.next()?.parse().ok()?;
         let shadows = match version {
             "v1" => Shadows::default(),
-            "v2" | "v3" => match fields.next()? {
+            "v2" | "v3" | "v4" => match fields.next()? {
                 "0" => Shadows::Off,
                 "1" => Shadows::Eco,
                 "2" => Shadows::Quality,
                 "3" => Shadows::Ray,
-                "4" if version == "v3" => Shadows::Adaptive,
+                "4" if version != "v2" => Shadows::Adaptive,
                 _ => return None,
             },
             _ => return None,
         };
         let mut options = Options::default();
-        if version == "v3" {
-            let boolean = |v: &str| match v {
-                "0" => Some(false),
-                "1" => Some(true),
-                _ => None,
-            };
+        let boolean = |v: &str| match v {
+            "0" => Some(false),
+            "1" => Some(true),
+            _ => None,
+        };
+        if matches!(version, "v3" | "v4") {
             options = Options {
                 target: fields.next()?.parse().ok()?,
                 priority: fields.next()?.parse().ok()?,
@@ -110,6 +114,11 @@ impl Settings {
                 return None;
             }
         }
+        let (pbr, normals) = if version == "v4" {
+            (boolean(fields.next()?)?, boolean(fields.next()?)?)
+        } else {
+            (true, true)
+        };
         if mask > 0x1ff
             || [size, opacity, position, rate].iter().any(|&v| v > 2)
             || fields.next().is_some()
@@ -125,6 +134,8 @@ impl Settings {
             rate,
             shadows,
             options,
+            pbr,
+            normals,
         })
     }
 
@@ -133,7 +144,7 @@ impl Settings {
         fs::write(
             &temp,
             format!(
-                "v3 {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+                "v4 {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
                 self.enabled as u8,
                 self.mask,
                 self.size,
@@ -149,7 +160,9 @@ impl Settings {
                 self.options.min,
                 self.options.max,
                 self.options.allow_pcss as u8,
-                self.options.temporal as u8
+                self.options.temporal as u8,
+                self.pbr as u8,
+                self.normals as u8
             ),
         )?;
         fs::rename(temp, path)
@@ -202,6 +215,19 @@ fn shadow_settings_upgrade_and_round_trip() {
     }
     fs::remove_file(path).unwrap();
     assert!(Settings::parse("v2 1 511 0 0 0 0 4").is_none());
+}
+
+#[test]
+fn v4_preserves_user_selection_and_migrates_v3() {
+    let mut settings = Settings::parse("v3 1 511 1 2 0 0 4 3 2 1 1 2 1 3 1 0").unwrap();
+    assert!(settings.pbr && settings.normals);
+    settings.pbr = false;
+    settings.normals = false;
+    let path = std::env::temp_dir().join(format!("zr-pbr-{}.test", std::process::id()));
+    settings.save(&path).unwrap();
+    assert_eq!(Settings::load(&path), settings);
+    fs::remove_file(path).unwrap();
+    assert!(Settings::parse("v4 1 511 1 2 0 0 4 3 2 1 1 2 1 3 1 0 2 0").is_none());
 }
 
 #[test]

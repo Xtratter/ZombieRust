@@ -11,7 +11,7 @@ pub(super) struct Map {
     view: vk::ImageView,
     sampler: vk::Sampler,
     pool: vk::DescriptorPool,
-    set_layout: vk::DescriptorSetLayout,
+    pub(super) set_layout: vk::DescriptorSetLayout,
     pub set: vk::DescriptorSet,
     pub layout: vk::PipelineLayout,
     pub pipeline: vk::Pipeline,

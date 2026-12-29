@@ -7,6 +7,9 @@ layout(location=2) in vec3 axis;
 layout(location=3) flat in uint surface;
 layout(location=4) in vec3 eye;
 layout(location=0) out vec4 pixel;
+#ifdef PBR
+#include "materials.glsl"
+#endif
 
 float joint(float x, float width) {
     float edge = abs(fract(x + 0.5) - 0.5);
@@ -145,13 +148,24 @@ void main() {
         float edge = min(2.5-local.x, 3.0-local.y);
         float border = 1.0-smoothstep(0.07, 0.09+fwidth(edge),edge);
         float line = surface == 4u ? joint(world.z*1.25, 0.045) : joint((world.x+world.z)*0.63, 0.038);
+#ifndef PBR
         float glint = pow(max(dot(reflect(-sun,axis),viewDir),0.0),12.0);
         float grazing = 1.0-abs(dot(viewDir,axis));
         reflection = (surface == 4u ? 0.035 : 0.23) * glint;
         if (surface == 5u) material += vec3(0.09,0.12,0.15) * grazing*grazing;
-        material = mix(material, vec3(0.83,0.9,0.91), max(border,0.33*line));
+#endif
+        vec3 paint = vec3(0.83,0.9,0.91);
+#ifdef PBR
+        paint = linearColor(paint);
+#endif
+        material = mix(material, paint, max(border,0.33*line));
     } else if (surface == 1u || surface == 7u) {
-        if (axis.y < -0.9 && tint.r > 0.9) material = vec3(0.91,0.94,0.90);
+        if (axis.y < -0.9 && tint.r > 0.9) {
+            material = vec3(0.91,0.94,0.90);
+#ifdef PBR
+            material = linearColor(material);
+#endif
+        }
     }
     float facing = max(dot(axis, sun), 0.0);
     float visible = 1.0;
@@ -170,5 +184,11 @@ void main() {
     vec3 direct = surface == 9u ? vec3(0.55) : vec3(0.69, 0.62, 0.51);
     vec3 rgb = material * ambient + visible * (material * direct * facing + reflection);
     float fog = smoothstep(24.0, 85.0, distanceToEye) * 0.46;
+#ifdef PBR
+    if(surface==1u || (surface>=2u && surface<=5u) || surface==7u) {
+        pixel=vec4(shadeMaterial(material,axis,viewDir,visible,fog,haze),1.0);
+        return;
+    }
+#endif
     pixel = vec4(mix(rgb, haze, fog),1.0);
 }

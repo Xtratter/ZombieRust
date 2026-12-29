@@ -423,6 +423,15 @@ impl Renderer {
             self.create_pass(format.format, depth)?;
             self.graphics
                 .setup(&self.device, &memory, extent, depth, self.pass)?;
+            self.graphics.init_materials(
+                &self.device,
+                &memory,
+                self.queue,
+                family,
+                self.pass,
+                extent,
+                format.format,
+            );
             for handle in handles {
                 self.images.push(Image::default());
                 let image = self.images.last_mut().unwrap();
@@ -515,6 +524,19 @@ impl Renderer {
 
     pub fn temporal(&mut self, enabled: bool) {
         self.graphics.temporal = enabled;
+    }
+
+    pub fn materials(&mut self, pbr: bool, normals: bool) {
+        self.graphics.pbr = pbr;
+        self.graphics.normals = normals;
+    }
+
+    pub fn material_status(&self) -> String {
+        self.graphics.material_status()
+    }
+
+    pub fn pbr_active(&self) -> bool {
+        self.graphics.pbr_active()
     }
 
     pub fn shadow_status(&self) -> &str {

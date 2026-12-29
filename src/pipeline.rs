@@ -4,6 +4,7 @@ use ash::{Device, vk};
 use glam::Mat4;
 use std::{io::Cursor, mem::size_of};
 mod mask;
+mod material;
 #[cfg(test)]
 mod probe;
 mod shadow;
@@ -39,6 +40,10 @@ pub struct Graphics {
     focus: [f32; 2],
     status: String,
     pub temporal: bool,
+    materials: Option<material::Materials>,
+    material_error: Option<vk::Result>,
+    pub pbr: bool,
+    pub normals: bool,
 }
 
 const STAGES: vk::ShaderStageFlags = vk::ShaderStageFlags::from_raw(
@@ -71,6 +76,86 @@ fn allocate(
 }
 
 impl Graphics {
+    pub fn init_materials(
+        &mut self,
+        device: &Device,
+        types: &vk::PhysicalDeviceMemoryProperties,
+        queue: vk::Queue,
+        family: u32,
+        pass: vk::RenderPass,
+        size: vk::Extent2D,
+        format: vk::Format,
+    ) {
+        if !matches!(
+            format,
+            vk::Format::R8G8B8A8_UNORM | vk::Format::B8G8R8A8_UNORM
+        ) {
+            self.material_error = Some(vk::Result::ERROR_FORMAT_NOT_SUPPORTED);
+            return;
+        }
+        let mut materials = material::Materials::default();
+        if let Err(error) = materials.setup(device, types, queue, family) {
+            materials.destroy(device);
+            self.material_error = Some(error);
+            return;
+        }
+        self.materials = Some(materials);
+        self.configure_materials(device, pass, size);
+    }
+
+    fn configure_materials(&mut self, device: &Device, pass: vk::RenderPass, size: vk::Extent2D) {
+        let Some(materials) = &mut self.materials else {
+            return;
+        };
+        let kind = match self.requested {
+            Shadows::Off => Kind::Plain,
+            Shadows::Eco => Kind::Pcss,
+            Shadows::Quality => Kind::Shadowed,
+            Shadows::Ray => Kind::Hybrid,
+            _ => Kind::Adaptive,
+        };
+        let kind = if self.shadow.is_none() {
+            Kind::Plain
+        } else {
+            kind
+        };
+        if let Err(error) = materials.configure(device, pass, size, self.shadow.as_ref(), kind) {
+            materials.clear(device);
+            self.material_error = Some(error);
+        } else {
+            self.material_error = None;
+        }
+    }
+
+    fn active_materials(&self) -> Option<&material::Materials> {
+        self.materials.as_ref().filter(|_| {
+            self.pbr && self.material_error.is_none() && self.uploaded == Some(Mode::K3)
+        })
+    }
+
+    pub fn material_status(&self) -> String {
+        let bytes = self.materials.as_ref().map_or(0, |m| m.bytes);
+        let active = if self.active_materials().is_some() {
+            if self.normals {
+                "PBR / normals ON"
+            } else {
+                "PBR / normals OFF"
+            }
+        } else if self.pbr && self.uploaded == Some(Mode::K3) {
+            "Classic 009 / fallback"
+        } else {
+            "Classic 009"
+        };
+        format!(
+            "{active} / texture {bytes} B / error {:?}",
+            self.material_error
+        )
+    }
+
+    pub fn pbr_active(&self) -> bool {
+        self.active_materials().is_some()
+    }
+
     pub fn setup(
         &mut self,
         device: &Device,
@@ -160,11 +245,15 @@ impl Graphics {
             return;
         }
         self.requested = mode;
+        if let Some(materials) = &mut self.materials {
+            materials.clear(device);
+        }
         if let Some(map) = self.shadow.take() {
             map.destroy(device);
         }
         self.status = "OFF / 1 pass".to_owned();
         if mode == Shadows::Off {
+            self.configure_materials(device, pass, extent);
             return;
         }
         let mut map = shadow::Map::default();
@@ -194,6 +283,7 @@ impl Graphics {
                 self.status = format!("OFF / 1 pass / {error}");
             }
         }
+        self.configure_materials(device, pass, extent);
     }
 
     pub fn status(&self) -> &str {
@@ -260,6 +350,7 @@ impl Graphics {
             let mut data = data;
             let mut layout = self.layout;
             let mut pipeline = self.pipeline;
+            let materials = self.active_materials();
             device.cmd_bind_vertex_buffers(cmd, 0, &[self.buffer], &[0]);
             if let Some(map) = &self.shadow {
                 let size = self.requested.size() as f32;
@@ -278,6 +369,9 @@ impl Graphics {
                     }
                     mask.record(device, cmd, &data, count, self.requested, self.temporal);
                     layout = mask.layout;
+                    if let Some(m) = materials {
+                        layout = m.layout;
+                    }
                     device.cmd_bind_descriptor_sets(
                         cmd,
                         vk::PipelineBindPoint::GRAPHICS,
@@ -287,12 +381,27 @@ impl Graphics {
                         &[],
                     );
                 }
+                if let Some(m) = materials {
+                    layout = m.layout;
+                }
                 device.cmd_bind_descriptor_sets(
                     cmd,
                     vk::PipelineBindPoint::GRAPHICS,
                     layout,
                     0,
                     &[map.set],
+                    &[],
+                );
+            }
+            if let Some(m) = materials {
+                layout = m.layout;
+                pipeline = m.pipelines[self.normals as usize];
+                device.cmd_bind_descriptor_sets(
+                    cmd,
+                    vk::PipelineBindPoint::GRAPHICS,
+                    layout,
+                    2,
+                    &[m.set],
                     &[],
                 );
             }
@@ -319,9 +428,12 @@ impl Graphics {
         }
     }
 
-    pub fn destroy(&self, device: &Device) {
+    pub fn destroy(&mut self, device: &Device) {
         // Вызывается после device_wait_idle и уничтожения framebuffer.
         unsafe {
+            if let Some(materials) = &mut self.materials {
+                materials.destroy(device);
+            }
             if let Some(map) = &self.shadow {
                 map.destroy(device);
             }
@@ -362,50 +474,93 @@ fn create_pipeline(
     extent: vk::Extent2D,
     kind: Kind,
 ) -> Result<vk::Pipeline> {
+    create_material_pipeline(device, pass, layout, extent, kind, None)
+}
+
+fn create_material_pipeline(
+    device: &Device,
+    pass: vk::RenderPass,
+    layout: vk::PipelineLayout,
+    extent: vk::Extent2D,
+    kind: Kind,
+    normals: Option<bool>,
+) -> Result<vk::Pipeline> {
     let vertex = shader(
         device,
-        match kind {
-            Kind::Depth => include_bytes!(concat!(env!("OUT_DIR"), "/sun.vert.spv")),
-            Kind::Plain | Kind::Rays | Kind::AdaptiveRays => {
-                include_bytes!(concat!(env!("OUT_DIR"), "/course.vert.spv"))
+        match (kind, normals.is_some()) {
+            (Kind::Plain, true) => include_bytes!(concat!(env!("OUT_DIR"), "/pbr-course.vert.spv")),
+            (Kind::Shadowed | Kind::Pcss, true) => {
+                include_bytes!(concat!(env!("OUT_DIR"), "/pbr-shadowed.vert.spv"))
             }
-            Kind::Shadowed | Kind::Pcss => {
-                include_bytes!(concat!(env!("OUT_DIR"), "/shadowed.vert.spv"))
+            (Kind::Hybrid, true) => {
+                include_bytes!(concat!(env!("OUT_DIR"), "/pbr-hybrid.vert.spv"))
             }
-            Kind::Hybrid => include_bytes!(concat!(env!("OUT_DIR"), "/hybrid.vert.spv")),
-            Kind::Adaptive => include_bytes!(concat!(env!("OUT_DIR"), "/adaptive.vert.spv")),
+            (Kind::Adaptive, true) => {
+                include_bytes!(concat!(env!("OUT_DIR"), "/pbr-adaptive.vert.spv"))
+            }
+            _ => match kind {
+                Kind::Depth => include_bytes!(concat!(env!("OUT_DIR"), "/sun.vert.spv")),
+                Kind::Plain | Kind::Rays | Kind::AdaptiveRays => {
+                    include_bytes!(concat!(env!("OUT_DIR"), "/course.vert.spv"))
+                }
+                Kind::Shadowed | Kind::Pcss => {
+                    include_bytes!(concat!(env!("OUT_DIR"), "/shadowed.vert.spv"))
+                }
+                Kind::Hybrid => include_bytes!(concat!(env!("OUT_DIR"), "/hybrid.vert.spv")),
+                Kind::Adaptive => include_bytes!(concat!(env!("OUT_DIR"), "/adaptive.vert.spv")),
+            },
         },
     )?;
-    let fragment = match kind {
-        Kind::Plain => shader(
-            device,
-            include_bytes!(concat!(env!("OUT_DIR"), "/course.frag.spv")),
-        ),
-        Kind::Shadowed => shader(
-            device,
-            include_bytes!(concat!(env!("OUT_DIR"), "/shadowed.frag.spv")),
-        ),
-        Kind::Depth => Ok(vk::ShaderModule::null()),
-        Kind::Adaptive => shader(
-            device,
-            include_bytes!(concat!(env!("OUT_DIR"), "/adaptive.frag.spv")),
-        ),
-        Kind::AdaptiveRays => shader(
-            device,
-            include_bytes!(concat!(env!("OUT_DIR"), "/adaptive-rays.frag.spv")),
-        ),
-        Kind::Pcss => shader(
-            device,
-            include_bytes!(concat!(env!("OUT_DIR"), "/pcss.frag.spv")),
-        ),
-        Kind::Rays => shader(
-            device,
-            include_bytes!(concat!(env!("OUT_DIR"), "/rays.frag.spv")),
-        ),
-        Kind::Hybrid => shader(
-            device,
-            include_bytes!(concat!(env!("OUT_DIR"), "/hybrid.frag.spv")),
-        ),
+    let fragment = if normals.is_some() {
+        let code = match kind {
+            Kind::Plain => {
+                include_bytes!(concat!(env!("OUT_DIR"), "/pbr-course.frag.spv")).as_slice()
+            }
+            Kind::Shadowed => {
+                include_bytes!(concat!(env!("OUT_DIR"), "/pbr-shadowed.frag.spv")).as_slice()
+            }
+            Kind::Pcss => include_bytes!(concat!(env!("OUT_DIR"), "/pbr-pcss.frag.spv")).as_slice(),
+            Kind::Hybrid => {
+                include_bytes!(concat!(env!("OUT_DIR"), "/pbr-hybrid.frag.spv")).as_slice()
+            }
+            Kind::Adaptive => {
+                include_bytes!(concat!(env!("OUT_DIR"), "/pbr-adaptive.frag.spv")).as_slice()
+            }
+            _ => unreachable!(),
+        };
+        shader(device, code)
+    } else {
+        match kind {
+            Kind::Plain => shader(
+                device,
+                include_bytes!(concat!(env!("OUT_DIR"), "/course.frag.spv")),
+            ),
+            Kind::Shadowed => shader(
+                device,
+                include_bytes!(concat!(env!("OUT_DIR"), "/shadowed.frag.spv")),
+            ),
+            Kind::Depth => Ok(vk::ShaderModule::null()),
+            Kind::Adaptive => shader(
+                device,
+                include_bytes!(concat!(env!("OUT_DIR"), "/adaptive.frag.spv")),
+            ),
+            Kind::AdaptiveRays => shader(
+                device,
+                include_bytes!(concat!(env!("OUT_DIR"), "/adaptive-rays.frag.spv")),
+            ),
+            Kind::Pcss => shader(
+                device,
+                include_bytes!(concat!(env!("OUT_DIR"), "/pcss.frag.spv")),
+            ),
+            Kind::Rays => shader(
+                device,
+                include_bytes!(concat!(env!("OUT_DIR"), "/rays.frag.spv")),
+            ),
+            Kind::Hybrid => shader(
+                device,
+                include_bytes!(concat!(env!("OUT_DIR"), "/hybrid.frag.spv")),
+            ),
+        }
     };
     // Оба модуля нужны только при создании pipeline.
     unsafe {
@@ -416,7 +571,7 @@ fn create_pipeline(
                 return Err(error);
             }
         };
-        let stages = [
+        let mut stages = [
             vk::PipelineShaderStageCreateInfo::default()
                 .stage(vk::ShaderStageFlags::VERTEX)
                 .module(vertex)
@@ -426,6 +581,18 @@ fn create_pipeline(
                 .module(fragment)
                 .name(c"main"),
         ];
+        let entry = [vk::SpecializationMapEntry {
+            constant_id: 0,
+            offset: 0,
+            size: 4,
+        }];
+        let flag = u32::from(normals.unwrap_or(false)).to_ne_bytes();
+        let specialization = vk::SpecializationInfo::default()
+            .map_entries(&entry)
+            .data(&flag);
+        if normals.is_some() {
+            stages[1] = stages[1].specialization_info(&specialization);
+        }
         let bindings = [vk::VertexInputBindingDescription::default()
             .binding(0)
             .stride(size_of::<Vertex>() as u32)];
@@ -530,6 +697,15 @@ fn shader_headers_and_vertex_layout() {
         include_bytes!(concat!(env!("OUT_DIR"), "/adaptive.vert.spv")).as_slice(),
         include_bytes!(concat!(env!("OUT_DIR"), "/adaptive.frag.spv")).as_slice(),
         include_bytes!(concat!(env!("OUT_DIR"), "/adaptive-rays.frag.spv")).as_slice(),
+        include_bytes!(concat!(env!("OUT_DIR"), "/pbr-course.frag.spv")).as_slice(),
+        include_bytes!(concat!(env!("OUT_DIR"), "/pbr-shadowed.frag.spv")).as_slice(),
+        include_bytes!(concat!(env!("OUT_DIR"), "/pbr-pcss.frag.spv")).as_slice(),
+        include_bytes!(concat!(env!("OUT_DIR"), "/pbr-hybrid.frag.spv")).as_slice(),
+        include_bytes!(concat!(env!("OUT_DIR"), "/pbr-adaptive.frag.spv")).as_slice(),
+        include_bytes!(concat!(env!("OUT_DIR"), "/pbr-course.vert.spv")).as_slice(),
+        include_bytes!(concat!(env!("OUT_DIR"), "/pbr-shadowed.vert.spv")).as_slice(),
+        include_bytes!(concat!(env!("OUT_DIR"), "/pbr-hybrid.vert.spv")).as_slice(),
+        include_bytes!(concat!(env!("OUT_DIR"), "/pbr-adaptive.vert.spv")).as_slice(),
     ] {
         let words = ash::util::read_spv(&mut Cursor::new(binary)).unwrap();
         assert_eq!(words[0], 0x07230203);

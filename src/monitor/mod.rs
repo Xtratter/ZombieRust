@@ -22,7 +22,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: &str = "0.3.4-K3 #009";
+const VERSION: &str = "0.3.5-K3 #010";
 
 #[derive(Default)]
 struct Rate {
@@ -220,6 +220,8 @@ impl Monitor {
                     let options = &mut self.settings.options;
                     match key {
                         Choice::Options => self.tuning = true,
+                        Choice::Materials => self.settings.pbr = !self.settings.pbr,
+                        Choice::Normals => self.settings.normals = !self.settings.normals,
                         Choice::Back => self.tuning = false,
                         Choice::Target => options.target = (options.target + 1) % 5,
                         Choice::Priority => options.priority = (options.priority + 1) % 3,
@@ -251,6 +253,8 @@ impl Monitor {
                         key,
                         Choice::Setting(_)
                             | Choice::Shadows
+                            | Choice::Materials
+                            | Choice::Normals
                             | Choice::Target
                             | Choice::Priority
                             | Choice::Load
@@ -355,6 +359,10 @@ impl Monitor {
 
     pub fn options(&self) -> crate::adaptive::Options {
         self.settings.options
+    }
+
+    pub fn materials(&self) -> (bool, bool) {
+        (self.settings.pbr, self.settings.normals)
     }
 
     pub fn actual(&mut self, actual: Shadows, selected: Shadows, hz: u32, reduced: bool) {

@@ -189,7 +189,7 @@ impl Game {
                 Some(Choice::Brake) if self.player.at_rest() => self.toggle_brake(),
                 Some(Choice::Diagnostics) => self.input.info = true,
                 Some(Choice::Copy) => self.copy_result = true,
-                Some(key @ (Choice::Benchmark | Choice::Endurance))
+                Some(key @ (Choice::Benchmark | Choice::Endurance | Choice::MaterialTest))
                     if self.scene.mode == scene::Mode::K3 =>
                 {
                     let mut bench = benchmark::Benchmark::new(&self.level, self.player.aspect);
@@ -200,6 +200,8 @@ impl Game {
                     );
                     if key == Choice::Endurance {
                         bench.endurance();
+                    } else if key == Choice::MaterialTest {
+                        bench.materials();
                     }
                     self.benchmark = Some(bench);
                     self.adaptive.reset(self.options());
@@ -241,6 +243,9 @@ impl Game {
                     self.monitor.close();
                     self.sample.restart();
                     self.last_tick = None;
+                }
+                Some(Choice::Materials | Choice::Normals) => {
+                    self.sample = Sample::default();
                 }
                 _ => {}
             }
@@ -405,7 +410,7 @@ impl Game {
             })
             .unwrap_or_else(|| "-".into());
         let text = format!(
-            "ZombieRust 009 / {:?} / Brake {:?}\nMonitor {}\nShadows {}\nSun {} / {} deg r {:.2}\nLast stop: {}\n{:?} {}\nProcess {} / instance {} (#{})\nFirst Resume {} / pairs {}\nWindows {} / recreated {}\nPresent {} / first after {}\nUnique suboptimal {}\n{}\n{}\n{}\nTicks {} / stick {}\nPosition {:.2} {:.2} {:.2}\n{}\n{}",
+            "ZombieRust 010 / {:?} / Brake {:?}\nMonitor {}\nShadows {}\nSun {} / {} deg r {:.2}\nLast stop: {}\n{:?} {}\nProcess {} / instance {} (#{})\nFirst Resume {} / pairs {}\nWindows {} / recreated {}\nPresent {} / first after {}\nUnique suboptimal {}\n{}\n{}\n{}\nTicks {} / stick {}\nPosition {:.2} {:.2} {:.2}\n{}\n{}",
             self.scene.mode,
             self.player.profile,
             self.monitor.status(),
@@ -471,6 +476,12 @@ impl Game {
             self.adaptive.times[3].as_secs_f64(),
             self.adaptive.times[4].as_secs_f64()
         );
+        let materials = self
+            .renderer
+            .as_ref()
+            .map(Renderer::material_status)
+            .unwrap_or_default();
+        let text = format!("{text}\nMaterials {materials}");
         let text = if self.bench_result.is_empty() {
             text
         } else {
@@ -546,7 +557,14 @@ impl Game {
         );
         self.scene.add_overlay(overlay);
         let (vertices, nodes) = self.scene.data();
+        let (pbr, normals) = self.monitor.materials();
+        let pbr = self
+            .benchmark
+            .as_ref()
+            .and_then(benchmark::Benchmark::pbr)
+            .unwrap_or(pbr);
         let renderer = self.renderer.as_mut().unwrap();
+        renderer.materials(mode == scene::Mode::K3 && pbr, normals);
         renderer.lighting(shadows, self.monitor.sun);
         renderer.temporal(options.temporal && !reduced && !self.monitor.menu);
         renderer.track_frames(self.monitor.track_frames());
@@ -606,7 +624,7 @@ impl Game {
         }
         if std::mem::take(&mut self.copy_result) {
             if self.bench_result.is_empty() {
-                dialog::show(app, "Сначала запустите ТЕСТ ТЕНЕЙ");
+                dialog::show(app, "Сначала запустите тест");
             } else {
                 dialog::copy(app, &self.bench_result);
             }
@@ -649,6 +667,18 @@ impl Game {
                             .renderer
                             .as_ref()
                             .map_or("pending", Renderer::shadow_status);
+                        let description;
+                        let status = if let Some(pbr) = test.pbr() {
+                            let renderer = self.renderer.as_ref().unwrap();
+                            description = if pbr != renderer.pbr_active() {
+                                format!("OFF / {}", renderer.material_status())
+                            } else {
+                                format!("{status}\n{}", renderer.material_status())
+                            };
+                            &description
+                        } else {
+                            status
+                        };
                         if let Some(report) = test.record(now, self.counts, status) {
                             self.bench_result = report;
                             self.save_result = true;
@@ -1043,6 +1073,39 @@ fn focus_return_keeps_visual_mode_and_braking() {
         assert_eq!(game.scene.mode, mode);
         assert_eq!(game.player.profile, Profile::B);
     }
+}
+
+#[test]
+fn materials_menu_survives_pause_and_test_cancel() {
+    let mut game = Game::with_ids(1, 1, 1);
+    game.change(Event::Window(true));
+    game.change(Event::Resume);
+    game.enter_menu();
+    let now = Instant::now();
+    let tap = |g: &mut Game, choice| {
+        let pos = monitor::menu_center(g.layout, choice);
+        g.touch(Touch::Down, 1, pos, now);
+        g.touch(Touch::Up, 1, pos, now + Duration::from_millis(70));
+    };
+    tap(&mut game, Choice::Shadows);
+    tap(&mut game, Choice::Options);
+    tap(&mut game, Choice::Load);
+    tap(&mut game, Choice::Target);
+    tap(&mut game, Choice::Back);
+    let options = game.monitor.options();
+    tap(&mut game, Choice::Materials);
+    tap(&mut game, Choice::Normals);
+    assert_eq!(game.monitor.materials(), (false, false));
+    tap(&mut game, Choice::MaterialTest);
+    assert_eq!(game.benchmark.as_ref().unwrap().pbr(), Some(false));
+    assert_eq!(game.options().hz(), 0);
+    assert!(!game.options().load);
+    game.change(Event::Pause);
+    game.change(Event::Resume);
+    assert_eq!(game.monitor.materials(), (false, false));
+    assert_eq!(game.monitor.shadows(), sun::Shadows::Ray);
+    assert_eq!(game.options(), options);
+    assert!(game.bench_result.contains("Incomplete"));
 }
 
 #[test]

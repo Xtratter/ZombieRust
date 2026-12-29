@@ -3,6 +3,7 @@ use std::{env, path::PathBuf, process::Command};
 fn main() {
     let output = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     println!("cargo:rerun-if-changed=shaders/light.glsl");
+    println!("cargo:rerun-if-changed=shaders/materials.glsl");
     for (name, binary) in [
         ("course.vert", "course.vert"),
         ("course.vert", "shadowed.vert"),
@@ -15,11 +16,26 @@ fn main() {
         ("course.vert", "hybrid.vert"),
         ("course.frag", "hybrid.frag"),
         ("course.frag", "pcss.frag"),
+        ("course.frag", "pbr-course.frag"),
+        ("course.frag", "pbr-shadowed.frag"),
+        ("course.frag", "pbr-pcss.frag"),
+        ("course.frag", "pbr-hybrid.frag"),
+        ("course.frag", "pbr-adaptive.frag"),
+        ("course.vert", "pbr-course.vert"),
+        ("course.vert", "pbr-shadowed.vert"),
+        ("course.vert", "pbr-hybrid.vert"),
+        ("course.vert", "pbr-adaptive.vert"),
         ("sun.vert", "sun.vert"),
     ] {
         let file = format!("shaders/{name}");
         println!("cargo:rerun-if-changed={file}");
         let mut compiler = Command::new("glslang");
+        let binary_name = binary.strip_prefix("pbr-").unwrap_or(binary);
+        if binary_name != binary {
+            compiler.arg("-DPBR=1");
+        }
+        let output_name = binary;
+        let binary = binary_name;
         if binary.starts_with("adaptive") {
             compiler.arg("-DADAPTIVE=1");
         }
@@ -40,7 +56,7 @@ fn main() {
         }
         let status = compiler
             .args(["-V", "--target-env", "vulkan1.1", "-o"])
-            .arg(output.join(format!("{binary}.spv")))
+            .arg(output.join(format!("{output_name}.spv")))
             .arg(file)
             .status()
             .expect("glslang 16.6.0");
