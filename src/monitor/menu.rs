@@ -56,6 +56,9 @@ pub enum Choice {
     Haze,
     Ambient,
     ResetSky,
+    Local,
+    Intensity,
+    ResetLocal,
     Scale,
     Last,
     Short,
@@ -172,6 +175,9 @@ impl Choice {
             Haze => "Дымка",
             Ambient => "Рассеянный свет",
             ResetSky => "Сброс атмосферы",
+            Local => "Локальные отражения",
+            Intensity => "Интенсивность",
+            ResetLocal => "Сброс отражений",
             Scale => "Масштаб текста",
             Reset => "Сброс настроек",
             ResetUi => "Сброс интерфейса",
@@ -236,6 +242,9 @@ impl Choice {
                 | Haze
                 | Ambient
                 | ResetSky
+                | Local
+                | Intensity
+                | ResetLocal
         ) || TESTS.contains(&self)
     }
 }
@@ -335,6 +344,8 @@ impl State {
             Materials => if s.pbr { "PBR" } else { "Классика 009" }.into(),
             Normals => flag(s.normals).into(),
             Effect(bit) => flag(s.effects & bit != 0).into(),
+            Local => flag(s.local).into(),
+            Intensity => format!("{}%", s.intensity * 25),
             Atmosphere => if s.atmosphere.enabled {
                 "Атмосфера"
             } else {
@@ -517,6 +528,9 @@ impl Navigation {
                 Effect(2),
                 Effect(4),
                 Effect(8),
+                Local,
+                Intensity,
+                ResetLocal,
             ],
             Sky => &[Atmosphere, Clouds, Wind, Haze, Ambient, ResetSky],
             Interface => &[
@@ -674,13 +688,16 @@ impl Navigation {
         }
         for &c in keys {
             let action = match c {
-                Reset | ResetSky | ResetUi | Poco => Open(Confirm(c)),
+                Reset | ResetSky | ResetUi | ResetLocal | Poco => Open(Confirm(c)),
                 Target | Priority | Sensitivity | Shadows | Azimuth | Radius | Setting(10..=13)
                 | Scale => Open(Pick(c)),
                 _ => Apply(c),
             };
             let mut row = Row::new(c.name(), state.value(c), action);
             row.enabled = (state.mode == Mode::K3 || !c.k3()) && (c != Brake || state.resting);
+            if c == Local && (!state.settings.pbr || state.settings.effects & 8 == 0) {
+                row.value = "Нужны PBR и IBL".into();
+            }
             if c == Brake && !state.resting {
                 row.value = "В покое".into();
             }
@@ -903,7 +920,10 @@ impl Navigation {
             };
             let mut end = b.x - padding;
             let mut value = r.value.as_str();
-            let numeric = matches!(r.action, Apply(Clouds | Haze | Ambient | Min | Max));
+            let numeric = matches!(
+                r.action,
+                Apply(Clouds | Haze | Ambient | Min | Max | Intensity)
+            );
             if numeric && r.enabled {
                 let Apply(c) = r.action else { unreachable!() };
                 let size = 48. * dp;
@@ -1113,7 +1133,9 @@ fn menu_buttons_are_separate_and_reachable() {
                             continue;
                         }
                         let key =
-                            if let Apply(c @ (Haze | Clouds | Ambient | Min | Max)) = row.action {
+                            if let Apply(c @ (Haze | Clouds | Ambient | Min | Max | Intensity)) =
+                                row.action
+                            {
                                 Step(c, 1)
                             } else {
                                 row.action

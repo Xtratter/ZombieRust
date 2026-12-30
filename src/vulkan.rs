@@ -558,6 +558,9 @@ impl Renderer {
         self.graphics.temporal = enabled;
     }
 
+    pub fn reflection(&mut self, value: u8) {
+        self.graphics.reflection = value;
+    }
     pub fn materials(&mut self, pbr: bool, normals: bool, effects: u32) {
         self.graphics.pbr = pbr;
         self.graphics.normals = normals;

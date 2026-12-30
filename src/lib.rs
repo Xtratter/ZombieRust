@@ -376,7 +376,14 @@ impl Game {
                     self.sample.restart();
                     self.last_tick = None;
                 }
-                Some(Choice::Materials | Choice::Normals | Choice::Effect(_)) => {
+                Some(
+                    Choice::Materials
+                    | Choice::Normals
+                    | Choice::Effect(_)
+                    | Choice::Local
+                    | Choice::Intensity
+                    | Choice::ResetLocal,
+                ) => {
                     self.sample = Sample::default();
                 }
                 _ => {}
@@ -825,6 +832,7 @@ impl Game {
         } else {
             None
         });
+        renderer.reflection(self.monitor.reflection());
         renderer.materials(mode == scene::Mode::K3 && pbr, normals, effects);
         renderer.lighting(shadows, self.monitor.sun);
         renderer.temporal(options.temporal && !reduced && !self.monitor.menu);

@@ -84,6 +84,7 @@ void materialInputs() {
 }
 #else
 layout(set=2,binding=3) uniform samplerCube yard;
+layout(set=2,binding=4) uniform samplerCube workshop;
 layout(location=12) flat in float layer;
 layout(constant_id=0) const bool microNormals = true;
 layout(location=8) flat in vec4 params;
@@ -94,6 +95,29 @@ layout(location=11) flat in vec3 bitangent;
 vec3 displayColor(vec3 c) {
     c=clamp(c,0.0,1.0);
     return mix(1.055*pow(c,vec3(1.0/2.4))-0.055,c*12.92,lessThanEqual(c,vec3(0.0031308)));
+}
+
+// Параллакс по объёму мастерской. Условие специализации убирает
+// выборку локальной карты из варианта К3.011.
+vec3 localReflection(vec3 old,vec3 ray,float rough,float nv, vec3 sky) {
+    const vec3 lo=vec3(3.0,0.0,-29.7),hi=vec3(16.0,2.55,-22.0);
+    const vec3 center=vec3(7.5,1.35,-26.5);
+    vec3 edge=min(world-lo,hi-world);
+    float bound=min(edge.x,edge.z);
+    if(bound<=0.0 || edge.y<0.0) return old;
+    float strength=float((effects>>10u)&7u)*0.25;
+    float weight=smoothstep(0.0,1.2,bound)*strength;
+    if(surface==18u) weight*=1.0-0.42*nv;
+    else if(surface==21u) weight*=0.52;
+    vec3 toWall=mix(world-lo,hi-world,greaterThanEqual(ray,vec3(0)));
+    vec3 distance=toWall/max(abs(ray),vec3(0.00001));
+    float t=min(distance.x,min(distance.y,distance.z));
+    vec3 corrected=world+ray*t-center;
+    float lod=rough*rough*5.0;
+    vec4 probe=textureLod(workshop,corrected,lod);
+    // Смешивание уже вычисленного неба и статической геометрии.
+    vec3 local=probe.rgb+sky*probe.a;
+    return mix(old,local,weight);
 }
 
 // Ортонормированный базис сохраняет метрический масштаб на склоне.
@@ -158,6 +182,7 @@ vec3 shadeMaterial(vec3 paint, vec3 normal, vec3 toEye, float visible, float fog
         if(hasProbe) {
             environment=textureLod(yard,reflectedRay,rough*6.0).rgb;
         }
+        vec3 ambientSky=vec3(0.44,0.61,0.74);
         if(daylight()) {
             // Сглажённое небо без солнечного диска. При другом положении
             // солнца статическая проба с исходным светом не используется.
@@ -166,7 +191,11 @@ vec3 shadeMaterial(vec3 paint, vec3 normal, vec3 toEye, float visible, float fog
             vec3 indirect=mix(vec3(0.54,0.67,0.76),vec3(0.10,0.27,0.58),max(height,0.0));
             indirect+=vec3(0.19,0.135,0.065)*glow;
             indirect+=vec3(0.23,0.02,-0.15)*max(0.0,0.79-light.y);
+            ambientSky=indirect*ambientStrength();
             environment=mix(environment,indirect,sky*(hasProbe ? 0.48 : 1.0))*ambientStrength();
+        }
+        if((effects&7168u)!=0u && surface>=18u){
+            environment=localReflection(environment,reflectedRay,rough,nv,ambientSky);
         }
         float edge=1.0-nv;
         float edge2=edge*edge;

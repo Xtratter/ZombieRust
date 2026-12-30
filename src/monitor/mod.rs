@@ -364,6 +364,12 @@ impl Monitor {
             Choice::Materials => self.settings.pbr ^= true,
             Choice::Normals => self.settings.normals ^= true,
             Choice::Effect(bit) => self.settings.effects ^= bit,
+            Choice::Local => self.settings.local ^= true,
+            Choice::Intensity => adjust(&mut self.settings.intensity, 1, 4),
+            Choice::ResetLocal => {
+                self.settings.local = false;
+                self.settings.intensity = 4;
+            }
             Choice::Load => options.load ^= true,
             Choice::Thermal => options.thermal ^= true,
             Choice::Min => adjust(&mut options.min, 0, options.max),
@@ -501,6 +507,13 @@ impl Monitor {
         self.settings.atmosphere
     }
 
+    pub fn reflection(&self) -> u8 {
+        if self.settings.local {
+            self.settings.intensity
+        } else {
+            0
+        }
+    }
     pub fn effects(&self) -> u32 {
         self.settings.effects.into()
     }
@@ -747,7 +760,9 @@ impl Monitor {
             Shadows | Azimuth | Radius | Elevation | Pcss | Temporal => {
                 (Page::Graphics, Some(Page::Shadows))
             }
-            Materials | Normals | Effect(_) => (Page::Graphics, Some(Page::Materials)),
+            Materials | Normals | Effect(_) | Local | Intensity | ResetLocal => {
+                (Page::Graphics, Some(Page::Materials))
+            }
             Atmosphere | Wind | Clouds | Haze | Ambient | ResetSky => {
                 (Page::Graphics, Some(Page::Sky))
             }
@@ -764,7 +779,7 @@ impl Monitor {
         match key {
             Options => {}
 
-            Reset | ResetSky | ResetUi | Poco => {
+            Reset | ResetSky | ResetUi | ResetLocal | Poco => {
                 path.push(Open(Page::Confirm(key)));
                 path.push(Apply(key));
             }
@@ -775,7 +790,7 @@ impl Monitor {
                 path.push(Open(Page::Pick(key)));
                 path.push(Select(key, index));
             }
-            Min | Max | Clouds | Haze | Ambient => {
+            Min | Max | Clouds | Haze | Ambient | Intensity => {
                 path.push(Step(key, if key == Max { -1 } else { 1 }))
             }
             _ if TESTS.contains(&key) => {

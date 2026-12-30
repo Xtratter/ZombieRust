@@ -79,6 +79,9 @@ fn gpu_ui_export() {
     choose(&mut monitor, Action::Back);
     choose(&mut monitor, Action::Open(Page::Materials));
     scene(&mut monitor, &mut gpu, "materials");
+    choose(&mut monitor, Action::Apply(Choice::Local));
+    scene(&mut monitor, &mut gpu, "local-settings");
+    choose(&mut monitor, Action::Apply(Choice::Local));
     choose(&mut monitor, Action::Back);
     choose(&mut monitor, Action::Open(Page::Sky));
     scene(&mut monitor, &mut gpu, "atmosphere");

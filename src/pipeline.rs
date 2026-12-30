@@ -50,6 +50,7 @@ pub struct Graphics {
     pub pbr: bool,
     pub normals: bool,
     pub effects: u32,
+    pub reflection: u8,
     pub atmosphere: Option<f32>,
     pub(crate) timing: Option<vk::QueryPool>,
     #[cfg(test)]
@@ -118,7 +119,20 @@ impl Graphics {
         Ok(())
     }
 
+    fn shader_flags(&self) -> u32 {
+        let local = if self
+            .materials
+            .as_ref()
+            .is_some_and(|m| m.local_error.is_none())
+        {
+            self.reflection
+        } else {
+            0
+        };
+        self.effects | (u32::from(local) << 10)
+    }
     fn configure_materials(&mut self, device: &Device, pass: vk::RenderPass, size: vk::Extent2D) {
+        let flags = self.shader_flags();
         let Some(materials) = &mut self.materials else {
             return;
         };
@@ -135,7 +149,7 @@ impl Graphics {
             kind
         };
         if let Err(error) =
-            materials.configure(device, pass, size, self.shadow.as_ref(), kind, self.effects)
+            materials.configure(device, pass, size, self.shadow.as_ref(), kind, flags)
         {
             materials.clear(device);
             self.material_error = Some(error);
@@ -163,8 +177,18 @@ impl Graphics {
         } else {
             "Classic 009"
         };
+        let local = self.materials.as_ref().map_or_else(String::new, |m| {
+            format!(
+                " / local {}% {}px {} B / prep {:.2} ms / error {:?}",
+                self.reflection * 25,
+                m.local_side,
+                m.local.bytes,
+                m.local_time.as_secs_f64() * 1000.,
+                m.local_error
+            )
+        });
         format!(
-            "{active} / effects {} / texture {bytes} B / error {:?}",
+            "{active} / effects {} / texture {bytes} B / error {:?}{local}",
             self.effects, self.material_error
         )
     }
@@ -262,7 +286,7 @@ impl Graphics {
             if self
                 .materials
                 .as_ref()
-                .is_some_and(|m| m.effects != self.effects)
+                .is_some_and(|m| m.effects != self.shader_flags())
             {
                 self.configure_materials(device, pass, extent);
             }

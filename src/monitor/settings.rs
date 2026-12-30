@@ -9,6 +9,8 @@ pub const RATES: [u64; 3] = [250, 500, 1000];
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Settings {
     pub scale: usize,
+    pub local: bool,
+    pub intensity: u8,
     pub enabled: bool,
     pub mask: u16,
     pub size: usize,
@@ -28,6 +30,8 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             scale: 0,
+            local: false,
+            intensity: 4,
             enabled: true,
             mask: 0x1ff,
             size: 1,
@@ -92,7 +96,7 @@ impl Settings {
         let rate = fields.next()?.parse().ok()?;
         let shadows = match version {
             "v1" => Shadows::default(),
-            "v2" | "v3" | "v4" | "v5" | "v6" | "v7" | "v8" => match fields.next()? {
+            "v2" | "v3" | "v4" | "v5" | "v6" | "v7" | "v8" | "v9" => match fields.next()? {
                 "0" => Shadows::Off,
                 "1" => Shadows::Eco,
                 "2" => Shadows::Quality,
@@ -108,7 +112,7 @@ impl Settings {
             "1" => Some(true),
             _ => None,
         };
-        if matches!(version, "v3" | "v4" | "v5" | "v6" | "v7" | "v8") {
+        if matches!(version, "v3" | "v4" | "v5" | "v6" | "v7" | "v8" | "v9") {
             options = Options {
                 target: fields.next()?.parse().ok()?,
                 priority: fields.next()?.parse().ok()?,
@@ -129,22 +133,22 @@ impl Settings {
                 return None;
             }
         }
-        let (pbr, normals) = if matches!(version, "v4" | "v5" | "v6" | "v7" | "v8") {
+        let (pbr, normals) = if matches!(version, "v4" | "v5" | "v6" | "v7" | "v8" | "v9") {
             (boolean(fields.next()?)?, boolean(fields.next()?)?)
         } else {
             (true, true)
         };
-        let effects = if matches!(version, "v5" | "v6" | "v7" | "v8") {
+        let effects = if matches!(version, "v5" | "v6" | "v7" | "v8" | "v9") {
             fields.next()?.parse().ok()?
         } else {
             15
         };
-        let labels = if matches!(version, "v6" | "v7" | "v8") {
+        let labels = if matches!(version, "v6" | "v7" | "v8" | "v9") {
             boolean(fields.next()?)?
         } else {
             false
         };
-        let atmosphere = if matches!(version, "v7" | "v8") {
+        let atmosphere = if matches!(version, "v7" | "v8" | "v9") {
             let item = crate::atmosphere::Atmosphere {
                 enabled: boolean(fields.next()?)?,
                 coverage: fields.next()?.parse().ok()?,
@@ -162,12 +166,18 @@ impl Settings {
         } else {
             Default::default()
         };
-        let scale = if version == "v8" {
+        let scale = if matches!(version, "v8" | "v9") {
             fields.next()?.parse().ok()?
         } else {
             0
         };
-        if scale > 2
+        let (local, intensity) = if version == "v9" {
+            (boolean(fields.next()?)?, fields.next()?.parse().ok()?)
+        } else {
+            (false, 4)
+        };
+        if !(1..=4).contains(&intensity)
+            || scale > 2
             || effects > 15
             || mask > 0x1ff
             || [size, opacity, position, rate].iter().any(|&v| v > 2)
@@ -177,6 +187,8 @@ impl Settings {
         }
         Some(Self {
             scale,
+            local,
+            intensity,
             enabled,
             mask,
             size,
@@ -198,7 +210,7 @@ impl Settings {
         fs::write(
             &temp,
             format!(
-                "v8 {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+                "v9 {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
                 self.enabled as u8,
                 self.mask,
                 self.size,
@@ -224,7 +236,9 @@ impl Settings {
                 self.atmosphere.haze,
                 self.atmosphere.ambient,
                 self.atmosphere.moving as u8,
-                self.scale
+                self.scale,
+                self.local as u8,
+                self.intensity
             ),
         )?;
         fs::rename(temp, path)
@@ -352,4 +366,21 @@ fn ui_scale_round_trip() {
     s.save(&path).unwrap();
     assert_eq!(Settings::load(&path), s);
     fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn reflection_settings_migrate() {
+    let old = "v7 1 511 1 2 0 0 4 2 1 1 1 1 1 2 0 0 1 1 15 1 1 3 2 1 1";
+    let mut s = Settings::parse(old).unwrap();
+    assert!(!s.local && s.intensity == 4);
+    s.local = true;
+    s.intensity = 2;
+    s.scale = 2;
+    let path = std::env::temp_dir().join(format!("zr-local-{}.test", std::process::id()));
+    s.save(&path).unwrap();
+    assert_eq!(Settings::load(&path), s);
+    fs::remove_file(path).unwrap();
+    assert!(
+        Settings::parse("v9 1 511 1 2 0 0 4 2 1 1 1 1 1 2 0 0 1 1 15 1 1 3 2 1 1 2 1 5").is_none()
+    );
 }
