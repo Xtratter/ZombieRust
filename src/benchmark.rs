@@ -110,6 +110,12 @@ impl Benchmark {
         self.endurance = long;
         self.current = Shadows::Adaptive;
     }
+    pub fn continue_long(&mut self) {
+        self.check = Some(crate::verify::Check::new(true));
+        self.endurance = true;
+        self.current = Shadows::Adaptive;
+    }
+
     pub fn set_budget(&mut self, budget: std::time::Duration) {
         self.sample.budget = Some(budget);
     }
@@ -128,7 +134,7 @@ impl Benchmark {
     pub fn materials(&mut self) {
         self.materials = true;
         self.report =
-            "K3.010 RC3 / build 13 / material test / SUBMIT / RT 009 / 5s + 30s\n".to_owned();
+            "K3.010 RC4 / build 14 / material test / SUBMIT / RT 009 / 5s + 30s\n".to_owned();
     }
 
     pub fn pbr(&self) -> Option<bool> {

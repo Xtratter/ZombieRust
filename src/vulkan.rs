@@ -227,6 +227,8 @@ pub struct Renderer {
     timing: Option<display_timing::Device>,
     refresh_hz: Option<u32>,
     period: Option<u64>,
+    pub trace: crate::timing::Trace,
+    pub actual: u64,
     bits: u32,
     tick_ns: f64,
     measured: bool,
@@ -314,6 +316,8 @@ impl Renderer {
                 timing,
                 refresh_hz: None,
                 period: None,
+                trace: Default::default(),
+                actual: 0,
                 bits: surface_bits,
                 tick_ns,
                 measured: false,
@@ -641,6 +645,15 @@ pub(crate) fn main_pass(
 }
 
 impl Renderer {
+    pub fn surface_changed(&self) -> bool {
+        unsafe {
+            self.surface
+                .loader
+                .get_physical_device_surface_capabilities(self.gpu, self.surface.handle)
+        }
+        .is_ok_and(|caps| surface_changed(self.transform, self.extent, &caps))
+    }
+
     pub fn period(&self) -> Option<u64> {
         self.period
     }
@@ -664,6 +677,9 @@ impl Renderer {
     }
 
     pub fn sample(&mut self, check: &mut crate::verify::Check) {
+        self.trace.id = self.history.sent;
+        self.trace.period = self.period.unwrap_or(0);
+        check.trace(self.trace);
         if let Some(timing) = self.timing.as_ref() {
             self.period = unsafe { timing.get_refresh_cycle_duration(self.chain) }
                 .ok()
@@ -680,6 +696,7 @@ impl Renderer {
                 )
             };
             if result == vk::Result::SUCCESS && count as usize <= records.len() {
+                self.update_phase(&records[..count as usize]);
                 check.history(self.history.sent, &records[..count as usize]);
             } else {
                 check.history_error();
@@ -695,8 +712,19 @@ impl Renderer {
         );
     }
 
+    fn update_phase(&mut self, records: &[vk::PastPresentationTimingGOOGLE]) {
+        let now = crate::timing::clock();
+        for record in records {
+            if record.present_id <= self.history.sent && record.actual_present_time <= now {
+                self.actual = self.actual.max(record.actual_present_time);
+            }
+        }
+    }
     pub fn track_frames(&mut self, enabled: bool) {
         self.tracking = enabled && self.timing.is_some();
+        if !self.tracking {
+            self.actual = 0;
+        }
         if !self.tracking {
             self.history.reset();
         }
@@ -704,6 +732,10 @@ impl Renderer {
 
     pub fn display_rate(&mut self, period: Duration) -> Option<(f64, f64)> {
         let timing = self.timing.as_ref().filter(|_| self.tracking)?;
+        self.period = unsafe { timing.get_refresh_cycle_duration(self.chain) }
+            .ok()
+            .map(|r| r.refresh_duration)
+            .filter(|&ns| ns > 0);
         // Запрашиваем только уже доступную историю, без ожидания показа.
         // Ограниченный буфер исключает выделения в цикле и повторный запрос.
         let mut records = [vk::PastPresentationTimingGOOGLE::default(); 128];
@@ -720,6 +752,7 @@ impl Renderer {
             self.history.reset();
             return None;
         }
+        self.update_phase(&records[..count as usize]);
         self.history.rate(&mut records[..count as usize], period)
     }
 
@@ -800,6 +833,7 @@ impl Renderer {
                 self.sun,
             );
             let begin = std::time::Instant::now();
+            self.trace.acquire = crate::timing::clock();
             let acquired =
                 self.swap
                     .acquire_next_image(self.chain, 0, self.acquired, vk::Fence::null());
@@ -853,6 +887,7 @@ impl Renderer {
                 .command_buffers(&commands)
                 .signal_semaphores(&signals);
             self.device.reset_fences(&[self.fence])?;
+            self.trace.submit = crate::timing::clock();
             self.device
                 .queue_submit(self.queue, &[submit], self.fence)?;
             let chains = [self.chain];
@@ -861,14 +896,16 @@ impl Renderer {
                 .wait_semaphores(&signals)
                 .swapchains(&chains)
                 .image_indices(&indices);
-            let times =
-                [vk::PresentTimeGOOGLE::default().present_id(self.history.sent.wrapping_add(1))];
+            let times = [vk::PresentTimeGOOGLE::default()
+                .present_id(self.history.sent.wrapping_add(1))
+                .desired_present_time(self.trace.desired)];
             let mut timing = vk::PresentTimesInfoGOOGLE::default().times(&times);
             if self.tracking && times[0].present_id != 0 {
                 self.history.sent = times[0].present_id;
                 present = present.push_next(&mut timing);
             }
             let begin = std::time::Instant::now();
+            self.trace.present = crate::timing::clock();
             let result = self.swap.queue_present(self.queue, &present);
             self.present_time = begin.elapsed();
             counts.present.record(result);

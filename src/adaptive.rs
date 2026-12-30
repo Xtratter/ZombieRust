@@ -62,14 +62,21 @@ impl Options {
 }
 
 pub fn compatible_period(ns: u64) -> Option<Duration> {
-    let count = if (16_500_000..=16_835_000).contains(&ns) {
-        1
-    } else if (8_250_000..=8_417_500).contains(&ns) {
-        2
-    } else {
+    if ns == 0 {
         return None;
-    };
-    Some(Duration::from_nanos(ns * count))
+    }
+    let k = (1_000_000_000u128 + u128::from(ns) * 30) / (u128::from(ns) * 60);
+    let period = k * u128::from(ns);
+    if period * 59 > 1_000_000_000 || period * 61 < 1_000_000_000 {
+        return None;
+    }
+    Some(Duration::from_nanos(period as u64))
+}
+
+// ALooper принимает целые миллисекунды. Не допускаем нулевого таймаута
+// для положительного остатка. После любой причины пробуждения срок проверяется заново.
+pub fn timeout(remaining: Duration) -> Duration {
+    Duration::from_millis(remaining.as_nanos().div_ceil(1_000_000) as u64)
 }
 
 #[derive(Default)]
@@ -77,6 +84,8 @@ pub struct Pacer {
     next: Option<Instant>,
     period: Duration,
     synchronized: bool,
+    phase: Option<u64>,
+    pub changes: u32,
     waiting: Duration,
     pub last_wait: Duration,
     pub last_work: Duration,
@@ -106,14 +115,61 @@ impl Pacer {
             None
         };
         if let Some(period) = period {
-            if self.period != period || !self.synchronized {
+            let changed = !self.synchronized || self.period.abs_diff(period) > self.period / 100;
+            if changed {
+                let changes = self.changes + 1;
                 self.reset();
-                self.period = period;
+                self.changes = changes;
                 self.synchronized = true;
             }
+            // Малые изменения оценки T уточняют следующий шаг. Они не отменяют срок.
+            self.period = period;
         } else {
             self.configure(hz);
         }
+    }
+
+    pub fn phase(&mut self, stamp: u64, now: Instant, monotonic: u64) {
+        if !self.synchronized || self.phase.is_some() || stamp == 0 || stamp > monotonic {
+            return;
+        }
+        let Some(next) = self.next else {
+            return;
+        };
+        let target =
+            monotonic.saturating_add(next.saturating_duration_since(now).as_nanos() as u64);
+        let period = self.period.as_nanos() as u64;
+        let tick = stamp + (target.saturating_sub(stamp) + period / 2) / period * period;
+        // Выравниваем начало работы по подтверждённой фазе. Кадр планируется
+        // на следующий период, чтобы у GPU оставалось время для исполнения.
+        let start = if tick <= monotonic {
+            tick + period
+        } else {
+            tick
+        };
+        self.next = Some(now + Duration::from_nanos(start - monotonic));
+        self.phase = Some(stamp);
+    }
+
+    pub fn deadline(&self, now: Instant, monotonic: u64) -> u64 {
+        let Some(next) = self.next else {
+            return monotonic;
+        };
+        if next > now {
+            monotonic.saturating_add((next - now).as_nanos() as u64)
+        } else {
+            monotonic.saturating_sub((now - next).as_nanos() as u64)
+        }
+    }
+
+    pub fn desired(&self, deadline: u64, refresh: Option<u64>) -> u64 {
+        if self.phase.is_none() || !self.synchronized {
+            return 0;
+        }
+        let Some(t) = refresh else {
+            return 0;
+        };
+        deadline + self.period.as_nanos() as u64 - t / 2
     }
 
     pub fn remaining(&self, now: Instant) -> Duration {
@@ -188,7 +244,11 @@ impl Adaptive {
     pub fn reset(&mut self, options: Options) {
         *self = Self {
             level: options.max,
-            reason: "MANUAL",
+            reason: if options.load || options.thermal {
+                "AUTO START"
+            } else {
+                "MANUAL"
+            },
             ..Default::default()
         };
     }
@@ -517,4 +577,59 @@ fn sync_to_refresh_without_catch_up() {
         assert!(pacer.remaining(late) <= target * 2);
     }
     assert!(compatible_period(11_111_111).is_none());
+}
+
+#[test]
+fn rc3_period_jitter_reproduction() {
+    let mut pacer = Pacer::default();
+    let start = Instant::now();
+    let mut accepted = 0;
+    let mut now = start;
+    for frame in 0..=7500 {
+        if now > start + Duration::from_secs(60) {
+            break;
+        }
+        let ns = if frame % 2 == 0 { 8_262_855 } else { 8_261_790 };
+        pacer.sync(60, Some(ns));
+        if !pacer.remaining(now).is_zero() {
+            now += timeout(pacer.remaining(now));
+            continue;
+        }
+        accepted += 1;
+        pacer.submitted(now, now + Duration::from_millis(10));
+        now += Duration::from_millis(16);
+    }
+    assert_eq!(pacer.changes, 1);
+    assert!((3629..=3633).contains(&accepted), "{accepted}");
+    println!("RC4: {accepted} frames in 60s with 16ms event inputs");
+}
+
+#[test]
+fn exact_refresh_and_early_wake() {
+    for ns in [16_666_667, 8_341_675, 8_333_333, 8_262_855, 8_261_790] {
+        let period = compatible_period(ns).unwrap();
+        assert!((59. ..=61.).contains(&(1. / period.as_secs_f64())));
+    }
+    for ns in [0, 11_111_111, 8_000_000, 17_000_000] {
+        assert!(compatible_period(ns).is_none());
+    }
+    let mut pacer = Pacer::default();
+    let now = Instant::now();
+    pacer.sync(60, Some(8_262_855));
+    pacer.submitted(now, now);
+    let due = now + Duration::from_nanos(16_525_710);
+    for i in [1, 250_000, 999_999] {
+        let before = due - Duration::from_nanos(i);
+        pacer.sync(60, Some(8_261_790));
+        assert_eq!(pacer.remaining(before), Duration::from_nanos(i));
+        assert_eq!(timeout(pacer.remaining(before)), Duration::from_millis(1));
+    }
+    assert!(pacer.remaining(due).is_zero());
+    pacer.phase(1_000_000_000, now, 1_001_000_000);
+    let deadline = pacer.deadline(now, 1_001_000_000);
+    assert!(pacer.desired(deadline, Some(8_261_790)) > deadline);
+    pacer.sync(60, Some(16_666_667));
+    assert_eq!(pacer.changes, 1);
+    pacer.sync(60, Some(11_111_111));
+    assert_eq!(pacer.desired(deadline, Some(11_111_111)), 0);
 }
