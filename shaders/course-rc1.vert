@@ -22,7 +22,7 @@ layout(location=5) out vec3 lightPoint;
 layout(location=6) flat out vec2 slope;
 #endif
 void main() {
-    surface = material;
+    surface = material & 255u;
     world = position;
     axis = normal;
     eye = view.camera.xyz;

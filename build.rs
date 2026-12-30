@@ -5,7 +5,10 @@ fn main() {
     println!("cargo:rerun-if-changed=shaders/light.glsl");
     println!("cargo:rerun-if-changed=shaders/materials.glsl");
     println!("cargo:rerun-if-changed=shaders/materials-rc1.glsl");
+    println!("cargo:rerun-if-changed=shaders/materials-rc2.glsl");
     for (name, binary) in [
+        ("rc2-course.vert", "pbr-rc2-adaptive.vert"),
+        ("rc2-course.frag", "pbr-rc2-adaptive.frag"),
         ("course.vert", "course.vert"),
         ("course.vert", "shadowed.vert"),
         ("course.frag", "course.frag"),
@@ -29,6 +32,9 @@ fn main() {
         ("course-rc1.vert", "pbr-rc1-adaptive.vert"),
         ("course-rc1.frag", "pbr-rc1-adaptive.frag"),
         ("course.frag", "pbr-early-adaptive.frag"),
+        ("course.vert", "cluster-shadowed.vert"),
+        ("course.vert", "pbr-cluster-shadowed.vert"),
+        ("sun.vert", "cluster-sun.vert"),
         ("sun.vert", "sun.vert"),
     ] {
         let file = format!("shaders/{name}");
@@ -40,10 +46,15 @@ fn main() {
         }
         let output_name = binary;
         let binary = binary_name.strip_prefix("rc1-").unwrap_or(binary_name);
-        if binary.starts_with("early-") {
+        let binary = binary.strip_prefix("rc2-").unwrap_or(binary);
+        if name == "rc2-course.frag" || binary.starts_with("early-") {
             compiler.arg("-DEARLY=1");
         }
         let binary = binary.strip_prefix("early-").unwrap_or(binary);
+        if binary.starts_with("cluster-") {
+            compiler.arg("-DCLUSTER=1");
+        }
+        let binary = binary.strip_prefix("cluster-").unwrap_or(binary);
         if binary.starts_with("adaptive") {
             compiler.arg("-DADAPTIVE=1");
         }

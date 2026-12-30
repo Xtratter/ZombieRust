@@ -31,6 +31,7 @@ impl Scene {
         for x in -5..5 {
             for z in -7..8 {
                 seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                self.detail = 2 + (seed >> 10 & 127);
                 let tint = 0.96 + (seed >> 24) as f32 * (0.08 / 255.);
                 let min = vec2(x as f32 * 4., z as f32 * 4. - 2.);
                 self.patch(
@@ -41,6 +42,7 @@ impl Scene {
                 );
             }
         }
+        self.detail = 0;
         for (index, b) in level.pads.iter().enumerate() {
             self.material = if index == 0 {
                 Material::Dry
@@ -50,7 +52,7 @@ impl Scene {
             self.block(*b);
         }
         self.material = Material::Steel;
-        for (i, b) in level.solids.iter().enumerate() {
+        for (i, b) in level.solids[..level.workshop].iter().enumerate() {
             self.block(*b);
             if i >= 4 {
                 self.material = Material::Trim;
@@ -59,6 +61,9 @@ impl Scene {
             }
         }
         self.perimeter(level);
+        if level.solids.len() > level.workshop {
+            self.workshop(level);
+        }
     }
 
     fn trim(&mut self, b: Solid) {
@@ -86,6 +91,7 @@ impl Scene {
                 for i in 0..4 {
                     let z = lo.z + (i as f32 + 0.25) * d / 4.;
                     let strip = |x, z| vec3(x, b.top(z) + 0.005, z);
+                    self.detail = 1;
                     self.quad(
                         [
                             strip(lo.x + 0.13, z),
@@ -96,6 +102,7 @@ impl Scene {
                         top,
                         STEEL,
                     );
+                    self.detail = 0;
                     for x in [lo.x + 0.20, hi.x - 0.25] {
                         let bolt = |x, z| vec3(x, b.top(z) + 0.009, z);
                         self.quad(
@@ -148,12 +155,14 @@ impl Scene {
             return;
         }
         for y in [0.12, 1.05, 2.77] {
+            self.detail = u32::from(y != 1.05);
             self.block(box_at(
                 vec3((lo.x + hi.x) * 0.5, y, (lo.z + hi.z) * 0.5),
                 vec3(w + 0.008, 0.12, d + 0.008),
                 if y == 1.05 { STRIPE } else { STEEL },
             ));
         }
+        self.detail = 0;
         for side in [-1., 1.] {
             let z = (lo.z + hi.z) * 0.5 + side * (d * 0.5 + 0.012);
             for x in [lo.x + 0.09, hi.x - 0.09] {
@@ -194,6 +203,7 @@ impl Scene {
                     vec3(0.61, 0.64, 0.64)
                 };
                 self.quad([start - up, end - up, end + up, start + up], inward, paint);
+                self.detail = 1;
                 let post = start + inward * 0.004;
                 self.quad(
                     [
@@ -208,6 +218,7 @@ impl Scene {
                 if (i == 1 && k == 6) || (i == 0 && k == 2) {
                     for j in 0..7 {
                         let p = start + inward * 0.007 + Vec3::Y * (j as f32 * 0.38 - 1.36);
+                        self.detail = u32::from(i == 0);
                         self.quad(
                             [
                                 p,
@@ -220,6 +231,7 @@ impl Scene {
                         );
                     }
                 }
+                self.detail = 0;
             }
         }
         self.trace_triangles(panels);
@@ -236,6 +248,7 @@ impl Scene {
                 self.block(box_at(vec3(x, y, 33.94), vec3(10., 1.1, 0.08), DARK));
             }
         }
+        self.detail = 1;
         for x in [-9., -6.] {
             for z in [36., 39.] {
                 self.block(box_at(vec3(x, 6., z), vec3(0.3, 12., 0.3), STEEL));
@@ -256,6 +269,7 @@ impl Scene {
                 (12., 15., 2.6, 2.6, RUST),
                 (15., 15.8, 2.6, 0.05, STEEL),
             ] {
+                self.detail = u32::from(bottom != 12.);
                 self.quad(
                     [
                         ring(i, bottom, r0),
@@ -270,13 +284,16 @@ impl Scene {
         }
         self.trace_triangles(tank);
         for x in [-14., -10., -6.] {
+            self.detail = 0;
             self.block(box_at(
                 vec3(x, 5., -36.),
                 vec3(3., 10., 5.),
                 vec3(0.55, 0.51, 0.43),
             ));
+            self.detail = 1;
             self.block(box_at(vec3(x, 10.2, -36.), vec3(3.3, 0.4, 5.2), STEEL));
         }
+        self.detail = 0;
     }
 }
 #[test]
@@ -313,7 +330,8 @@ fn contact_shadow_clips_platform_and_walls() {
                 scene
                     .vertices
                     .iter()
-                    .any(|v| v.position == p.to_array() && v.material == Material::Steel as u32)
+                    .any(|v| v.position == p.to_array()
+                        && v.material & 255 == Material::Steel as u32)
             );
             assert!(project(p, Sun::default()).cmpge(Vec3::ZERO).all());
         }
@@ -325,7 +343,7 @@ fn contact_shadow_clips_platform_and_walls() {
         scene
             .vertices
             .iter()
-            .any(|v| v.normal == normal.to_array() && v.material == Material::Steel as u32)
+            .any(|v| v.normal == normal.to_array() && v.material & 255 == Material::Steel as u32)
     );
     assert!(p.y > 0.);
 }
@@ -343,7 +361,7 @@ fn shadow_projection_precision_at_rest() {
                 ..Default::default()
             };
             for v in &scene.vertices {
-                if v.material != Material::Steel as u32 {
+                if v.material & 255 != Material::Steel as u32 {
                     continue;
                 }
                 let p = Vec3::from(v.position);

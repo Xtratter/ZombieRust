@@ -3,6 +3,9 @@ layout(location=0) in vec3 position;
 layout(location=1) in vec3 normal;
 layout(location=2) in vec3 color;
 layout(location=3) in uint material;
+#ifdef CLUSTER
+layout(location=4) in vec3 offset;
+#endif
 #extension GL_GOOGLE_include_directive : require
 #include "light.glsl"
 layout(location=0) out vec3 tint;
@@ -22,8 +25,11 @@ layout(location=5) out vec3 lightPoint;
 layout(location=6) flat out vec2 slope;
 #endif
 void main() {
-    surface = material;
+    surface = material & 255u;
     world = position;
+#ifdef CLUSTER
+    world += offset;
+#endif
     axis = normal;
     eye = view.camera.xyz;
     tint = color;
@@ -41,10 +47,10 @@ void main() {
     } else if (dot(normal, normal) == 0.0) {
         gl_Position = vec4(position.xy, 0.0, 1.0);
     } else {
-        gl_Position = view.transform * vec4(position, 1.0);
+        gl_Position = view.transform * vec4(world, 1.0);
 #ifdef SHADOWS
         float facing = max(dot(normal, view.sun.xyz), 0.0);
-        lightPoint = lightSpace(position);
+        lightPoint = lightSpace(world);
         lightPoint.xy = lightPoint.xy / view.map.x - 0.5;
         lightPoint.z -= (0.0025 + view.map.y * (0.035 + 0.08 * (1.0 - facing))) * view.sun.w;
         slope = (normal * lightBasis()).xy * (view.map.y * view.sun.w / max(facing, 0.12));

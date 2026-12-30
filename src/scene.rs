@@ -4,6 +4,7 @@ use crate::{
     sim::{FOV, NEAR, Pose},
 };
 use glam::{Mat4, Quat, Vec2, Vec3, vec2, vec3};
+pub mod workshop;
 mod yard;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,6 +28,16 @@ enum Material {
     Hero,
     Glyph,
     Panel,
+    Asphalt,
+    Ribbed,
+    Brushed,
+    Rubber,
+    Wood,
+    Brick,
+    Damp,
+    Polish,
+    Satin,
+    Matte,
 }
 
 #[repr(C)]
@@ -34,7 +45,7 @@ enum Material {
 pub struct Vertex {
     pub(crate) position: [f32; 3],
     pub(crate) normal: [f32; 3],
-    color: [f32; 3],
+    pub(crate) color: [f32; 3],
     pub(crate) material: u32,
 }
 
@@ -74,6 +85,7 @@ pub struct Scene {
     tree: crate::trace::Tree,
     pub mode: Mode,
     material: Material,
+    detail: u32,
 }
 
 const STRIPE: Vec3 = vec3(1., 0.79, 0.15);
@@ -96,6 +108,7 @@ impl Scene {
             tree: crate::trace::Tree::default(),
             mode,
             material: Material::Classic,
+            detail: 0,
         };
         if mode == Mode::K3 {
             scene.environment(level);
@@ -105,7 +118,7 @@ impl Scene {
             for b in &level.pads {
                 scene.block(*b);
             }
-            for b in &level.solids {
+            for b in &level.solids[..level.workshop] {
                 scene.block(*b);
             }
         }
@@ -185,7 +198,7 @@ impl Scene {
                     position: position.to_array(),
                     normal: n.to_array(),
                     color: c.to_array(),
-                    material: self.material as u32,
+                    material: self.material as u32 | self.detail << 8,
                 });
             }
         }
@@ -210,8 +223,9 @@ impl Scene {
 
     fn box_faces(&mut self, b: Solid, rot: Quat, offset: Vec3) {
         let (a, t) = (b.min, b.max);
-        let cast =
-            self.mode == Mode::K3 && matches!(self.material, Material::Steel | Material::Hero);
+        let cast = self.mode == Mode::K3
+            && matches!(self.material, Material::Steel | Material::Hero)
+            || self.material as u32 >= 12;
         if cast && b.rise == 0. {
             self.tree
                 .leaves
@@ -486,12 +500,8 @@ fn yard_mesh_is_deterministic_and_fits_shared_buffer() {
                     .chain(&v.color)
                     .all(|s| s.is_finite())
             }));
-            assert!(
-                triangle
-                    .iter()
-                    .all(|v| v.material == triangle[0].material
-                        && v.material <= Material::Hero as u32)
-            );
+            assert!(triangle.iter().all(|v| v.material == triangle[0].material
+                && (v.material & 255) <= Material::Matte as u32));
             let p = Vec3::from(triangle[0].position);
             let u = Vec3::from(triangle[1].position) - p;
             let v = Vec3::from(triangle[2].position) - p;

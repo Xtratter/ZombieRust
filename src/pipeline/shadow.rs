@@ -16,9 +16,9 @@ pub(super) struct Map {
     pub layout: vk::PipelineLayout,
     pub pipeline: vk::Pipeline,
     depth_pipeline: vk::Pipeline,
-    pass: vk::RenderPass,
+    pub(super) pass: vk::RenderPass,
     framebuffer: vk::Framebuffer,
-    extent: vk::Extent2D,
+    pub(super) extent: vk::Extent2D,
 }
 
 fn select_format(
@@ -221,7 +221,14 @@ impl Map {
         Ok(())
     }
 
-    pub fn record(&self, device: &Device, cmd: vk::CommandBuffer, data: &View, count: u32) {
+    pub fn record(
+        &self,
+        device: &Device,
+        cmd: vk::CommandBuffer,
+        data: &View,
+        count: u32,
+        #[cfg(test)] extra: Option<&super::probe::cluster::Batch>,
+    ) {
         let clear = [vk::ClearValue {
             depth_stencil: vk::ClearDepthStencilValue {
                 depth: 1.,
@@ -240,6 +247,10 @@ impl Map {
                 std::slice::from_raw_parts(std::ptr::from_ref(data).cast(), size_of::<View>());
             device.cmd_push_constants(cmd, self.layout, STAGES, 0, bytes);
             device.cmd_draw(cmd, count, 1, 0, 0);
+            #[cfg(test)]
+            if let Some(batch) = extra {
+                batch.draw(device, cmd, true);
+            }
             device.cmd_end_render_pass(cmd);
         }
     }

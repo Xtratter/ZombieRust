@@ -3,6 +3,7 @@ use crate::sun::{DEPTH, Shadows, Sun, WIDTH};
 use ash::{Device, vk};
 use glam::Mat4;
 use std::{io::Cursor, mem::size_of};
+mod environment;
 mod mask;
 mod material;
 #[cfg(test)]
@@ -46,10 +47,11 @@ pub struct Graphics {
     pub pbr: bool,
     pub normals: bool,
     pub effects: u32,
-    #[cfg(test)]
-    timing: Option<vk::QueryPool>,
+    pub(crate) timing: Option<vk::QueryPool>,
     #[cfg(test)]
     diagnostic: Option<vk::Pipeline>,
+    #[cfg(test)]
+    extra: Option<probe::cluster::Batch>,
 }
 
 const STAGES: vk::ShaderStageFlags = vk::ShaderStageFlags::from_raw(
@@ -146,9 +148,9 @@ impl Graphics {
         let bytes = self.materials.as_ref().map_or(0, |m| m.bytes);
         let active = if self.active_materials().is_some() {
             if self.normals {
-                "PBR RC2 / normals ON"
+                "PBR RC3 / normals ON"
             } else {
-                "PBR RC2 / normals OFF"
+                "PBR RC3 / normals OFF"
             }
         } else if self.pbr && self.uploaded == Some(Mode::K3) {
             "Classic 009 / fallback"
@@ -367,7 +369,6 @@ impl Graphics {
             let mut layout = self.layout;
             let mut pipeline = self.pipeline;
             let materials = self.active_materials();
-            #[cfg(test)]
             if let Some(pool) = self.timing {
                 device.cmd_reset_query_pool(cmd, pool, 0, 4);
                 device.cmd_write_timestamp(cmd, vk::PipelineStageFlags::TOP_OF_PIPE, pool, 0);
@@ -381,8 +382,14 @@ impl Graphics {
                     self.sun.angle().to_radians().tan(),
                     1. / WIDTH,
                 ];
-                map.record(device, cmd, &data, count);
-                #[cfg(test)]
+                map.record(
+                    device,
+                    cmd,
+                    &data,
+                    count,
+                    #[cfg(test)]
+                    self.extra.as_ref(),
+                );
                 if let Some(pool) = self.timing {
                     device.cmd_write_timestamp(
                         cmd,
@@ -398,7 +405,6 @@ impl Graphics {
                         data.map[3] = self.requested.tier_index() as f32;
                     }
                     mask.record(device, cmd, &data, count, self.requested, self.temporal);
-                    #[cfg(test)]
                     if let Some(pool) = self.timing {
                         device.cmd_write_timestamp(
                             cmd,
@@ -419,6 +425,13 @@ impl Graphics {
                         &[mask.set],
                         &[],
                     );
+                } else if let Some(pool) = self.timing {
+                    device.cmd_write_timestamp(
+                        cmd,
+                        vk::PipelineStageFlags::BOTTOM_OF_PIPE,
+                        pool,
+                        2,
+                    );
                 }
                 if let Some(m) = materials {
                     layout = m.layout;
@@ -431,6 +444,18 @@ impl Graphics {
                     &[map.set],
                     &[],
                 );
+            }
+            if self.shadow.is_none() {
+                if let Some(pool) = self.timing {
+                    for index in [1, 2] {
+                        device.cmd_write_timestamp(
+                            cmd,
+                            vk::PipelineStageFlags::BOTTOM_OF_PIPE,
+                            pool,
+                            index,
+                        );
+                    }
+                }
             }
             if let Some(m) = materials {
                 layout = m.layout;
@@ -467,8 +492,11 @@ impl Graphics {
                 std::slice::from_raw_parts(std::ptr::from_ref(&data).cast(), size_of::<View>());
             device.cmd_push_constants(cmd, layout, STAGES, 0, bytes);
             device.cmd_draw(cmd, count, 1, 0, 0);
-            device.cmd_end_render_pass(cmd);
             #[cfg(test)]
+            if let Some(batch) = &self.extra {
+                batch.draw(device, cmd, false);
+            }
+            device.cmd_end_render_pass(cmd);
             if let Some(pool) = self.timing {
                 device.cmd_write_timestamp(cmd, vk::PipelineStageFlags::BOTTOM_OF_PIPE, pool, 3);
             }
@@ -478,6 +506,9 @@ impl Graphics {
     pub fn destroy(&mut self, device: &Device) {
         // Вызывается после device_wait_idle и уничтожения framebuffer.
         unsafe {
+            if let Some(pool) = self.timing.take() {
+                device.destroy_query_pool(pool, None);
+            }
             if let Some(materials) = &mut self.materials {
                 materials.destroy(device);
             }
@@ -549,8 +580,20 @@ fn create_variant(
     let vertex = shader(
         device,
         match (kind, normals.is_some()) {
+            (Kind::Depth, false) if effects & 512 != 0 => {
+                include_bytes!(concat!(env!("OUT_DIR"), "/cluster-sun.vert.spv"))
+            }
+            (Kind::Shadowed, false) if effects & 512 != 0 => {
+                include_bytes!(concat!(env!("OUT_DIR"), "/cluster-shadowed.vert.spv"))
+            }
+            (Kind::Shadowed, true) if effects & 512 != 0 => {
+                include_bytes!(concat!(env!("OUT_DIR"), "/pbr-cluster-shadowed.vert.spv"))
+            }
             (Kind::Adaptive, true) if rc1.is_some() => {
                 include_bytes!(concat!(env!("OUT_DIR"), "/pbr-rc1-adaptive.vert.spv"))
+            }
+            (Kind::Adaptive, true) if effects & 128 != 0 => {
+                include_bytes!(concat!(env!("OUT_DIR"), "/pbr-rc2-adaptive.vert.spv"))
             }
             (Kind::Plain, true) => include_bytes!(concat!(env!("OUT_DIR"), "/pbr-course.vert.spv")),
             (Kind::Shadowed | Kind::Pcss, true) => {
@@ -589,6 +632,9 @@ fn create_variant(
             }
             Kind::Adaptive if rc1.is_some() => {
                 include_bytes!(concat!(env!("OUT_DIR"), "/pbr-rc1-adaptive.frag.spv")).as_slice()
+            }
+            Kind::Adaptive if effects & 128 != 0 => {
+                include_bytes!(concat!(env!("OUT_DIR"), "/pbr-rc2-adaptive.frag.spv")).as_slice()
             }
             Kind::Adaptive if effects & 64 != 0 => {
                 include_bytes!(concat!(env!("OUT_DIR"), "/pbr-early-adaptive.frag.spv")).as_slice()
@@ -665,16 +711,25 @@ fn create_variant(
         ];
         let mut flag = [0u8; 8];
         flag[..4].copy_from_slice(&u32::from(normals.unwrap_or(false)).to_ne_bytes());
-        flag[4..].copy_from_slice(&rc1.unwrap_or(effects).to_ne_bytes());
+        flag[4..].copy_from_slice(&rc1.unwrap_or(effects & !128).to_ne_bytes());
         let specialization = vk::SpecializationInfo::default()
             .map_entries(&entry)
             .data(&flag);
         if normals.is_some() {
+            if rc1.is_none() && effects & 128 == 0 {
+                stages[0] = stages[0].specialization_info(&specialization);
+            }
             stages[1] = stages[1].specialization_info(&specialization);
         }
-        let bindings = [vk::VertexInputBindingDescription::default()
-            .binding(0)
-            .stride(size_of::<Vertex>() as u32)];
+        let bindings = [
+            vk::VertexInputBindingDescription::default()
+                .binding(0)
+                .stride(size_of::<Vertex>() as u32),
+            vk::VertexInputBindingDescription::default()
+                .binding(1)
+                .stride(12)
+                .input_rate(vk::VertexInputRate::INSTANCE),
+        ];
         let attributes = [0, 1, 2, 3].map(|i| {
             vk::VertexInputAttributeDescription::default()
                 .location(i)
@@ -686,9 +741,16 @@ fn create_variant(
                 })
                 .offset(i * 12)
         });
+        let mut inputs = [vk::VertexInputAttributeDescription::default(); 5];
+        inputs[..4].copy_from_slice(&attributes);
+        inputs[4] = vk::VertexInputAttributeDescription::default()
+            .location(4)
+            .binding(1)
+            .format(vk::Format::R32G32B32_SFLOAT);
+        let instanced = usize::from(effects & 512 != 0);
         let input = vk::PipelineVertexInputStateCreateInfo::default()
-            .vertex_binding_descriptions(&bindings)
-            .vertex_attribute_descriptions(&attributes);
+            .vertex_binding_descriptions(&bindings[..1 + instanced])
+            .vertex_attribute_descriptions(&inputs[..4 + instanced]);
         let assembly = vk::PipelineInputAssemblyStateCreateInfo::default()
             .topology(vk::PrimitiveTopology::TRIANGLE_LIST);
         let views = [vk::Viewport::default()
@@ -769,6 +831,9 @@ fn shader_headers_and_vertex_layout() {
         include_bytes!(concat!(env!("OUT_DIR"), "/shadowed.vert.spv")).as_slice(),
         include_bytes!(concat!(env!("OUT_DIR"), "/shadowed.frag.spv")).as_slice(),
         include_bytes!(concat!(env!("OUT_DIR"), "/sun.vert.spv")).as_slice(),
+        include_bytes!(concat!(env!("OUT_DIR"), "/cluster-sun.vert.spv")).as_slice(),
+        include_bytes!(concat!(env!("OUT_DIR"), "/cluster-shadowed.vert.spv")).as_slice(),
+        include_bytes!(concat!(env!("OUT_DIR"), "/pbr-cluster-shadowed.vert.spv")).as_slice(),
         include_bytes!(concat!(env!("OUT_DIR"), "/pcss.frag.spv")).as_slice(),
         include_bytes!(concat!(env!("OUT_DIR"), "/rays.frag.spv")).as_slice(),
         include_bytes!(concat!(env!("OUT_DIR"), "/hybrid.vert.spv")).as_slice(),
@@ -788,6 +853,8 @@ fn shader_headers_and_vertex_layout() {
         include_bytes!(concat!(env!("OUT_DIR"), "/pbr-rc1-adaptive.vert.spv")).as_slice(),
         include_bytes!(concat!(env!("OUT_DIR"), "/pbr-rc1-adaptive.frag.spv")).as_slice(),
         include_bytes!(concat!(env!("OUT_DIR"), "/pbr-early-adaptive.frag.spv")).as_slice(),
+        include_bytes!(concat!(env!("OUT_DIR"), "/pbr-rc2-adaptive.vert.spv")).as_slice(),
+        include_bytes!(concat!(env!("OUT_DIR"), "/pbr-rc2-adaptive.frag.spv")).as_slice(),
     ] {
         let words = ash::util::read_spv(&mut Cursor::new(binary)).unwrap();
         assert_eq!(words[0], 0x07230203);

@@ -5,11 +5,13 @@ vec3 linearColor(vec3 c) {
     return mix(pow((c+0.055)/1.055,vec3(2.4)),c/12.92,lessThanEqual(c,vec3(0.04045)));
 }
 
+layout(constant_id=1) const uint effects = 15u;
 #ifdef MATERIAL_VERTEX
 layout(location=8) flat out vec4 params;
 layout(location=9) out vec2 uv;
 layout(location=10) flat out vec3 tangent;
 layout(location=11) flat out vec3 bitangent;
+layout(location=12) flat out float layer;
 struct MaterialProfile {
     vec3 base;
     float metal;
@@ -17,7 +19,7 @@ struct MaterialProfile {
     float relief;
     float scale;
 };
-const MaterialProfile profiles[8] = MaterialProfile[](
+const MaterialProfile profiles[18] = MaterialProfile[](
     MaterialProfile(vec3(0.52,0.57,0.61),0.0,0.46,0.055,1.55), // 1 окрашенная сталь
     MaterialProfile(vec3(0.53,0.54,0.52),0.0,0.82,0.18,1.12),  // 2 бетон
     MaterialProfile(vec3(1.0,0.79,0.15),0.0,0.66,0.026,1.70),  // 3 разметка
@@ -25,13 +27,24 @@ const MaterialProfile profiles[8] = MaterialProfile[](
     MaterialProfile(vec3(0.16,0.41,0.75),0.0,0.29,0.028,1.80), // 5 скользкая
     MaterialProfile(vec3(1.0),0.0,1.0,0.0,1.0),                // 6 небо
     MaterialProfile(vec3(1.0,0.79,0.15),0.0,0.56,0.036,1.40),  // 7 окрашенный кант
-    MaterialProfile(vec3(0.56,0.63,0.69),1.0,0.34,0.075,0.72)  // 8 открытая сталь
+    MaterialProfile(vec3(0.56,0.63,0.69),1.0,0.34,0.075,0.72), // 8 открытая сталь
+    MaterialProfile(vec3(0.25),0.0,0.89,0.22,1.3), // асфальт
+    MaterialProfile(vec3(0.6),1.0,0.44,0.26,0.8), // рифление
+    MaterialProfile(vec3(0.7),1.0,0.27,0.09,0.65), // шлифовка
+    MaterialProfile(vec3(0.14),0.0,0.80,0.24,0.5), // резина
+    MaterialProfile(vec3(0.6),0.0,0.68,0.15,0.72), // дерево
+    MaterialProfile(vec3(0.6),0.0,0.84,0.18,0.75), // кирпич
+    MaterialProfile(vec3(0.4),0.0,0.24,0.05,3.8), // влажный бетон
+    MaterialProfile(vec3(0.7),1.0,0.16,0.02,0.7),
+    MaterialProfile(vec3(0.7),1.0,0.40,0.02,0.7),
+    MaterialProfile(vec3(0.7),1.0,0.78,0.02,0.7)
 );
 
 void materialInputs() {
-    if(surface==0u || surface==6u || surface>7u) return;
-    bool bare = (surface==7u || surface==1u) && all(lessThan(abs(tint-vec3(0.32,0.40,0.46)),vec3(0.001)));
-    MaterialProfile profile=profiles[bare ? 7u : surface-1u];
+    if(surface==0u || surface==6u || (surface>=8u && surface<12u)) return;
+    uint detailId = material >> 8u;
+    bool bare = (surface==7u || surface==1u) && detailId==1u;
+    MaterialProfile profile=profiles[bare ? 7u : (surface>=12u ? surface-4u : surface-1u)];
     if(bare) tint=profile.base;
     float rough=profile.rough;
     if(surface==2u) rough=clamp(rough+(tint.r-profile.base.r)*1.8,0.6,1.0);
@@ -44,12 +57,36 @@ void materialInputs() {
     bitangent=normalize(cross(n,u));
     tangent=cross(bitangent,n);
     vec2 p=vec2(dot(world,tangent),dot(world,bitangent));
-    uv=vec2(0.94*p.x+0.34*p.y,0.94*p.y-0.34*p.x)/(profile.scale*2.7);
+    layer=1.0;
+    uv=p/profile.scale;
+    if(surface==2u || surface==18u) {
+        layer=detailId%5u==0u && detailId>1u ? 8.0 : 0.0;
+        uint turns=detailId&3u;
+        if(turns>=2u) { uv=-uv; tangent=-tangent; bitangent=-bitangent; }
+        if((turns&1u)!=0u) {
+            uv=vec2(uv.y,-uv.x);
+            vec3 t=tangent;
+            tangent=bitangent;
+            bitangent=-t;
+        }
+        uv=uv/3.6+vec2(float(detailId)*0.317,float(detailId)*0.731);
+        params.w=0.36;
+    } else if(bare || surface==14u || surface>=19u) {
+        layer=2.0;
+        params.w=0.23;
+    } else if(surface>=12u) {
+        layer=surface==12u ? 3.0 : (surface==13u ? 4.0 : float(surface-10u));
+        params.w=0.44;
+    } else {
+        uv=uv*0.56;
+        if(surface==1u || surface==7u) uv+=vec2(dot(world,n)*0.193,dot(world,n)*0.47);
+    }
 }
 #else
-layout(set=2,binding=1) uniform sampler2D detailMap;
+layout(set=2,binding=2) uniform sampler2DArray surfaces;
+layout(set=2,binding=3) uniform samplerCube yard;
+layout(location=12) flat in float layer;
 layout(constant_id=0) const bool microNormals = true;
-layout(constant_id=1) const uint effects = 15u;
 layout(location=8) flat in vec4 params;
 layout(location=9) in vec2 uv;
 layout(location=10) flat in vec3 tangent;
@@ -63,17 +100,21 @@ vec3 displayColor(vec3 c) {
 // Ортонормированный базис сохраняет метрический масштаб на склоне.
 vec3 shadeMaterial(vec3 paint, vec3 normal, vec3 toEye, float visible, float fog, vec3 haze) {
     vec3 n=normal;
-    vec4 detail=texture(detailMap,uv)*2.0-1.0;
+    vec4 detail=texture(surfaces,vec3(uv,layer))*2.0-1.0;
+    float metal=params.x;
     vec3 albedo=paint;
     if((effects&1u)!=0u) {
         float worn=clamp((-detail.a-0.40)*2.1,0.0,1.0);
         albedo=clamp(paint*(1.0+params.w*detail.a),0.0,1.0);
-        if(surface==1u || surface==7u) {
-            albedo=mix(albedo,vec3(0.20,0.22,0.24),worn*0.68);
+        if((surface==1u || surface==7u) && metal==0.0) {
+                float chip=smoothstep(0.35,0.8,-detail.a);
+                albedo=mix(albedo,vec3(0.31,0.37,0.43),chip);
+                metal=chip;
         } else if(surface==3u) {
             albedo=mix(albedo,vec3(0.22,0.23,0.21),worn*0.44);
         }
     }
+    if(surface==17u) albedo=mix(albedo,vec3(0.43,0.40,0.36),smoothstep(0.6,0.95,-detail.a));
     float rough=params.y;
     if((effects&2u)!=0u) rough=clamp(rough+detail.b*0.19,0.22,1.0);
     if(microNormals) n=normalize(n+params.z*(detail.r*tangent+detail.g*bitangent));
@@ -84,7 +125,7 @@ vec3 shadeMaterial(vec3 paint, vec3 normal, vec3 toEye, float visible, float fog
     float nl=max(dot(n,light),0.0);
     float nh=clamp(dot(n,halfVector),0.0,1.0);
     float vh=clamp(dot(toEye,halfVector),0.0,1.0);
-    vec3 f0=mix(vec3(0.04),albedo,params.x);
+    vec3 f0=mix(vec3(0.04),albedo,metal);
     float fifth=1.0-vh;
     float squared=fifth*fifth;
     vec3 fresnel=f0+(1.0-f0)*(squared*squared*fifth);
@@ -99,14 +140,17 @@ vec3 shadeMaterial(vec3 paint, vec3 normal, vec3 toEye, float visible, float fog
     } else {
         smith=0.5/max(nl*sqrt(nv*nv*(1.0-a2)+a2)+nv*sqrt(nl*nl*(1.0-a2)+a2),0.0001);
     }
-    vec3 diffuse=(1.0-fresnel)*(1.0-params.x)*albedo;
+    vec3 diffuse=(1.0-fresnel)*(1.0-metal)*albedo;
     vec3 specular=fresnel*(ggx*smith);
-    vec3 ambient=albedo*vec3(0.145,0.18,0.225)*(1.0-params.x);
+    vec3 ambient=albedo*vec3(0.145,0.18,0.225)*(1.0-metal);
     if((effects&8u)!=0u) {
         // Приближение отражения неба и земли по высоте отражённого луча.
         float height=2.0*nv*n.y-toEye.y;
         float sky=clamp(0.5+height/(0.38+rough),0.0,1.0);
         vec3 environment=mix(vec3(0.13,0.11,0.09),vec3(0.22,0.35,0.50),sky);
+        if((effects&256u)==0u && distance(light,normalize(vec3(0.65,1.0,-0.43)))<0.001) {
+            environment=textureLod(yard,reflect(-toEye,n),rough*6.0).rgb;
+        }
         float edge=1.0-nv;
         float edge2=edge*edge;
         vec3 reflected=f0+(1.0-f0)*(edge2*edge2*edge);
@@ -117,7 +161,7 @@ vec3 shadeMaterial(vec3 paint, vec3 normal, vec3 toEye, float visible, float fog
     if((effects&4u)!=0u) ambient*=1.0-0.42*max(-detail.a,0.0);
     vec3 direct=(diffuse+specular)*vec3(0.85,0.77,0.65)*nl*visible;
     if((effects&32u)!=0u) {
-        vec3 base=albedo*(1.0-params.x);
+        vec3 base=albedo*(1.0-metal);
         direct=(base+fresnel*(ggx*smith-base))*vec3(0.85,0.77,0.65)*(nl*visible);
     }
     vec3 result=ambient+direct;

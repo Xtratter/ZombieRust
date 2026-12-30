@@ -188,7 +188,7 @@ void main() {
     vec3 rgb = material * ambient + visible * (material * direct * facing + reflection);
     float fog = smoothstep(24.0, 85.0, distanceToEye) * 0.46;
 #ifdef PBR
-    if(surface==1u || (surface>=2u && surface<=5u) || surface==7u) {
+    if(surface==1u || (surface>=2u && surface<=5u) || surface==7u || surface>=12u) {
         pixel=vec4(shadeMaterial(material,axis,viewDir,visible,fog,haze),1.0);
         return;
     }

@@ -75,6 +75,7 @@ impl Staging {
         family: u32,
         image: vk::Image,
         edge: usize,
+        layers: u32,
         bytes: &[u8],
     ) -> Result<()> {
         let size = bytes.len() as u64;
@@ -115,7 +116,7 @@ impl Staging {
                 .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
                 .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
                 .image(image)
-                .subresource_range(range().level_count(edge.ilog2() + 1));
+                .subresource_range(range().level_count(edge.ilog2() + 1).layer_count(layers));
             let transfer = vk::ImageLayout::TRANSFER_DST_OPTIMAL;
             device.cmd_pipeline_barrier(
                 cmd,
@@ -132,11 +133,13 @@ impl Staging {
             let mut offset = 0;
             let levels = edge.ilog2() + 1;
             let mut regions = Vec::with_capacity(levels as usize);
-            for level in 0..levels {
+            for index in 0..levels * layers {
+                let level = index % levels;
                 let edge = (edge as u32) >> level;
                 let layer = vk::ImageSubresourceLayers::default()
                     .aspect_mask(vk::ImageAspectFlags::COLOR)
                     .mip_level(level)
+                    .base_array_layer(index / levels)
                     .layer_count(1);
                 regions.push(
                     vk::BufferImageCopy::default()
@@ -186,6 +189,8 @@ impl Staging {
 
 #[derive(Default)]
 pub(super) struct Materials {
+    surfaces: Texture,
+    cube: Texture,
     image: vk::Image,
     memory: vk::DeviceMemory,
     view: vk::ImageView,
@@ -233,7 +238,7 @@ impl Materials {
             self.memory = allocate(device, types, req, vk::MemoryPropertyFlags::DEVICE_LOCAL)?;
             device.bind_image_memory(self.image, self.memory, 0)?;
             let mut staging = Staging::default();
-            let result = staging.upload(device, types, queue, family, self.image, SIDE, &tile());
+            let result = staging.upload(device, types, queue, family, self.image, SIDE, 1, &tile());
             staging.destroy(device);
             result?;
             self.view = device.create_image_view(
@@ -272,6 +277,7 @@ impl Materials {
                 family,
                 self.wear_image,
                 256,
+                1,
                 &super::wear::map(),
             );
             staging.destroy(device);
@@ -284,6 +290,27 @@ impl Materials {
                     .subresource_range(range().level_count(9)),
                 None,
             )?;
+            self.surfaces.setup(
+                device,
+                types,
+                queue,
+                family,
+                256,
+                super::wear::LAYERS,
+                false,
+                &super::wear::surfaces(),
+            )?;
+            self.cube.setup(
+                device,
+                types,
+                queue,
+                family,
+                super::environment::SIDE,
+                6,
+                true,
+                &super::environment::bake(),
+            )?;
+            self.bytes += self.surfaces.bytes + self.cube.bytes;
             self.sampler = device.create_sampler(
                 &vk::SamplerCreateInfo::default()
                     .mag_filter(vk::Filter::LINEAR)
@@ -296,7 +323,7 @@ impl Materials {
                 &vk::DescriptorSetLayoutCreateInfo::default(),
                 None,
             )?;
-            let binding = [0, 1].map(|index| {
+            let binding = [0, 1, 2, 3].map(|index| {
                 vk::DescriptorSetLayoutBinding::default()
                     .binding(index)
                     .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
@@ -309,7 +336,7 @@ impl Materials {
             )?;
             let sizes = [vk::DescriptorPoolSize::default()
                 .ty(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
-                .descriptor_count(2)];
+                .descriptor_count(4)];
             self.pool = device.create_descriptor_pool(
                 &vk::DescriptorPoolCreateInfo::default()
                     .max_sets(1)
@@ -321,13 +348,19 @@ impl Materials {
                     .descriptor_pool(self.pool)
                     .set_layouts(&[self.set_layout]),
             )?[0];
-            let data = [self.view, self.wear_view].map(|view| {
+            let data = [
+                self.view,
+                self.wear_view,
+                self.surfaces.view,
+                self.cube.view,
+            ]
+            .map(|view| {
                 vk::DescriptorImageInfo::default()
                     .sampler(self.sampler)
                     .image_view(view)
                     .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
             });
-            let writes = [0, 1].map(|index| {
+            let writes = [0, 1, 2, 3].map(|index| {
                 vk::WriteDescriptorSet::default()
                     .dst_set(self.set)
                     .dst_binding(index)
@@ -403,6 +436,8 @@ impl Materials {
             device.destroy_descriptor_set_layout(self.set_layout, None);
             device.destroy_descriptor_set_layout(self.empty, None);
             device.destroy_sampler(self.sampler, None);
+            self.surfaces.destroy(device);
+            self.cube.destroy(device);
             device.destroy_image_view(self.wear_view, None);
             device.destroy_image(self.wear_image, None);
             device.free_memory(self.wear_memory, None);
@@ -474,4 +509,82 @@ fn ggx_smith_schlick_limits() {
         }
     }
     assert!(response(0.29, 0., 1., 1., 1., 1.) > response(0.82, 0., 1., 1., 1., 1.));
+}
+
+#[derive(Default)]
+struct Texture {
+    image: vk::Image,
+    memory: vk::DeviceMemory,
+    view: vk::ImageView,
+    bytes: u64,
+}
+
+impl Texture {
+    fn setup(
+        &mut self,
+        device: &Device,
+        types: &vk::PhysicalDeviceMemoryProperties,
+        queue: vk::Queue,
+        family: u32,
+        side: usize,
+        layers: u32,
+        cube: bool,
+        bytes: &[u8],
+    ) -> Result<()> {
+        let levels = side.ilog2() + 1;
+        unsafe {
+            self.image = device.create_image(
+                &vk::ImageCreateInfo::default()
+                    .flags(if cube {
+                        vk::ImageCreateFlags::CUBE_COMPATIBLE
+                    } else {
+                        vk::ImageCreateFlags::empty()
+                    })
+                    .image_type(vk::ImageType::TYPE_2D)
+                    .format(FORMAT)
+                    .extent(vk::Extent3D {
+                        width: side as u32,
+                        height: side as u32,
+                        depth: 1,
+                    })
+                    .mip_levels(levels)
+                    .array_layers(layers)
+                    .samples(vk::SampleCountFlags::TYPE_1)
+                    .tiling(vk::ImageTiling::OPTIMAL)
+                    .usage(vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST),
+                None,
+            )?;
+            let req = device.get_image_memory_requirements(self.image);
+            self.bytes = req.size;
+            self.memory = allocate(device, types, req, vk::MemoryPropertyFlags::DEVICE_LOCAL)?;
+            device.bind_image_memory(self.image, self.memory, 0)?;
+            let mut staging = Staging::default();
+            let result = staging.upload(
+                device, types, queue, family, self.image, side, layers, bytes,
+            );
+            staging.destroy(device);
+            result?;
+            self.view = device.create_image_view(
+                &vk::ImageViewCreateInfo::default()
+                    .image(self.image)
+                    .view_type(if cube {
+                        vk::ImageViewType::CUBE
+                    } else {
+                        vk::ImageViewType::TYPE_2D_ARRAY
+                    })
+                    .format(FORMAT)
+                    .subresource_range(range().level_count(levels).layer_count(layers)),
+                None,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn destroy(&self, device: &Device) {
+        unsafe {
+            device.destroy_image_view(self.view, None);
+            device.destroy_image(self.image, None);
+            device.free_memory(self.memory, None);
+        }
+    }
 }

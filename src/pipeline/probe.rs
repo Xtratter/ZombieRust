@@ -9,6 +9,7 @@ use crate::{
 };
 use ash::{Device, Entry, Instance};
 use glam::{Mat4, Vec2, Vec3, vec2, vec3};
+pub(super) mod cluster;
 const SIDE: u32 = 768;
 const COLOR: vk::Format = vk::Format::R8G8B8A8_UNORM;
 
@@ -224,6 +225,11 @@ impl Probe {
         }
     }
 
+    fn with_workshop(&mut self) {
+        self.level = Level::with_workshop();
+        self.scene = Scene::yard(&self.level);
+    }
+
     fn render(
         &mut self,
         pose: Pose,
@@ -262,7 +268,9 @@ impl Probe {
                 .unwrap(),
             );
         }
-        for effects in [0, 1, 2, 4, 8, 15, 14, 13, 11, 7, 31, 47, 79, 95] {
+        for effects in [
+            0, 1, 2, 4, 8, 15, 14, 13, 11, 7, 31, 47, 79, 95, 223, 351, 87,
+        ] {
             self.variants.push(
                 super::create_variant(
                     d,
@@ -305,12 +313,7 @@ impl Probe {
         let pool = self.graphics.timing?;
         unsafe {
             self.device
-                .get_query_pool_results(
-                    pool,
-                    0,
-                    &mut ticks,
-                    vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT,
-                )
+                .get_query_pool_results(pool, 0, &mut ticks, vk::QueryResultFlags::TYPE_64)
                 .ok()?;
         }
         let mask = u64::MAX >> (64 - self.timestamp_bits);
@@ -478,6 +481,9 @@ impl Drop for Probe {
             if let Some(pool) = self.graphics.timing.take() {
                 d.destroy_query_pool(pool, None);
             }
+            if let Some(batch) = self.graphics.extra.take() {
+                batch.destroy(d);
+            }
             self.graphics.destroy(d);
             d.destroy_render_pass(self.pass, None);
             d.destroy_image_view(self.view, None);
@@ -503,6 +509,7 @@ fn gpu_profile_materials() {
     use std::time::{Duration, Instant};
     for (width, height) in [(768, 768), (2400, 1080)] {
         let mut gpu = Probe::with_size(width, height);
+        gpu.with_workshop();
         gpu.setup_profile();
         let aspect = width as f32 / height as f32;
         let start = Instant::now();
@@ -529,6 +536,9 @@ fn gpu_profile_materials() {
             "Fused",
             "Early",
             "Final",
+            "RC2Control",
+            "Analytic",
+            "NoIBLFinal",
         ];
         for n in 0..names.len() {
             gpu.variant(n);
@@ -547,7 +557,7 @@ fn gpu_profile_materials() {
             if (2..=14).contains(&n) {
                 assert!(diff > 0);
             }
-            if n >= 15 {
+            if (15..=18).contains(&n) {
                 let base: &Vec<u8> = &frames[10];
                 let changes = frame
                     .chunks_exact(4)
@@ -880,6 +890,9 @@ fn fence_cost(materials: bool, width: u32, height: u32) {
     use crate::{benchmark::Benchmark, metrics::Counts};
     use std::time::Instant;
     let mut gpu = Probe::with_size(width, height);
+    if materials {
+        gpu.with_workshop();
+    }
     let aspect = width as f32 / height as f32;
     let mut bench = Benchmark::new(&gpu.level, aspect);
     if materials {
@@ -1277,6 +1290,9 @@ fn visual_export(materials: bool) {
     let output = std::env::var_os("ZR_CAPTURE_DIR").expect("ZR_CAPTURE_DIR");
     let path = std::path::Path::new(&output);
     let mut gpu = Probe::with_size(1600, 720);
+    if materials && std::env::var_os("ZR_ARCHIVE").is_none() {
+        gpu.with_workshop();
+    }
     let aspect = 20. / 9.;
     let mut player = Player::new(&gpu.level, aspect);
     let mut shots = vec![
@@ -1297,6 +1313,19 @@ fn visual_export(materials: bool) {
             unsafe { gpu.device.destroy_query_pool(pool, None) };
         }
         shots.truncate(3);
+        if std::env::var_os("ZR_ARCHIVE").is_none() {
+            for (name, tick) in [
+                ("yard", 0),
+                ("painted", 160),
+                ("steel", 270),
+                ("wet", 430),
+                ("shade", 740),
+            ] {
+                let view = crate::scene::workshop::route(&gpu.level, aspect)[tick];
+                shots.push((name, view.feet, view.yaw, view.pitch));
+            }
+            shots.push(("rack", vec3(7.1, 0., -27.5), std::f32::consts::PI, -0.26));
+        }
         shots.push(("start", vec3(0.65, 0., -25.85), 0.18, -0.36));
         shots.push(("ramp", vec3(10., 0.4, 15.5), 0.35, -0.36));
     }
@@ -1311,6 +1340,9 @@ fn visual_export(materials: bool) {
             &[
                 ("009", Shadows::Adaptive),
                 ("rc1", Shadows::Adaptive),
+                ("rc2", Shadows::Adaptive),
+                ("analytic", Shadows::Adaptive),
+                ("noibl", Shadows::Adaptive),
                 ("pbr", Shadows::Adaptive),
             ]
         } else {
@@ -1320,6 +1352,12 @@ fn visual_export(materials: bool) {
             gpu.graphics.pbr = tag == "pbr";
             if tag == "rc1" {
                 gpu.variant(1);
+            } else if tag == "rc2" {
+                gpu.variant(19);
+            } else if tag == "analytic" {
+                gpu.variant(20);
+            } else if tag == "noibl" {
+                gpu.variant(21);
             } else {
                 gpu.graphics.diagnostic = None;
             }
@@ -1344,6 +1382,21 @@ fn visual_export(materials: bool) {
     if frames > 0 {
         use std::io::Write;
         let mut file = std::fs::File::create(path.join("turn.raw")).unwrap();
+        if materials {
+            let poses = crate::scene::workshop::route(&gpu.level, aspect);
+            for i in 0..frames {
+                let pose = poses[480 + i * 419 / (frames - 1).max(1)];
+                let data = gpu.render(
+                    pose,
+                    pose.camera,
+                    pose.projection(aspect),
+                    Sun::default(),
+                    Shadows::Adaptive,
+                );
+                file.write_all(&data).unwrap();
+            }
+            return;
+        }
         let mut actor = Player::new(&gpu.level, aspect);
         actor.pose.feet = vec3(0.39, 0., -2.);
         actor.pose.yaw = 0.1;
@@ -1487,4 +1540,78 @@ fn gpu_tier_costs() {
         samples.push(mean);
     }
     assert!(samples.iter().all(|n| n.is_finite() && *n > 0.));
+}
+
+#[test]
+#[ignore = "Ремонтный двор, смена направления солнца и контроль отражений на Vulkan"]
+fn gpu_workshop() {
+    let mut gpu = Probe::with_size(2400, 1080);
+    gpu.with_workshop();
+    gpu.setup_profile();
+    let poses = crate::scene::workshop::route(&gpu.level, 20. / 9.);
+    let render = |gpu: &mut Probe, index: usize, sun: Sun| {
+        let p = poses[index];
+        gpu.render(p, p.camera, p.projection(20. / 9.), sun, Shadows::Adaptive)
+    };
+    let mut cpu = Vec::new();
+    let mut gpu_times = Vec::new();
+    for tick in [0, 120, 240, 360, 480, 544, 600, 700, 780, 870, 899] {
+        let sun = Sun::default();
+        gpu.variant(18);
+        let normal = render(&mut gpu, tick, sun);
+        gpu.variant(20);
+        let analytic = render(&mut gpu, tick, sun);
+        gpu.variant(21);
+        let off = render(&mut gpu, tick, sun);
+        let pixels = |a: &[u8], b: &[u8]| {
+            a.chunks_exact(4)
+                .zip(b.chunks_exact(4))
+                .filter(|(p, q)| p != q)
+                .count()
+        };
+        let delta = pixels(&normal, &analytic);
+        assert!(delta > 0);
+        println!(
+            "workshop {tick} cube vs analytic {delta} / vs off {}",
+            pixels(&normal, &off)
+        );
+        let other = Sun {
+            quarter: 1,
+            ..Default::default()
+        };
+        gpu.variant(18);
+        let rotated = render(&mut gpu, tick, other);
+        gpu.variant(20);
+        let fallback = render(&mut gpu, tick, other);
+        assert_eq!(pixels(&rotated, &fallback), 0);
+        assert!(pixels(&normal, &rotated) > 0);
+    }
+    gpu.variant(18);
+    for i in 0..248 {
+        let p = poses[i * 899 / 247];
+        let begin = std::time::Instant::now();
+        gpu.submit(
+            p,
+            p.camera,
+            p.projection(20. / 9.),
+            Sun::default(),
+            Shadows::Adaptive,
+            false,
+        );
+        if i >= 8 {
+            cpu.push(begin.elapsed().as_secs_f64() * 1000.);
+            gpu_times.push(gpu.elapsed_gpu().unwrap().iter().sum::<f64>());
+        }
+    }
+    for (name, data) in [("FENCE", &mut cpu), ("GPU", &mut gpu_times)] {
+        data.sort_by(f64::total_cmp);
+        println!(
+            "workshop {name} n {} mean {:.3} p95 {:.3} p99 {:.3} max {:.3}",
+            data.len(),
+            data.iter().sum::<f64>() / data.len() as f64,
+            data[227],
+            data[237],
+            data[239]
+        );
+    }
 }
