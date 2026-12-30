@@ -58,6 +58,20 @@ pub fn pose(level: &Level, aspect: f32, feet: Vec3, yaw: f32, pitch: f32) -> Pos
     player.pose
 }
 
+pub fn inspect(level: &Level, aspect: f32, steel: bool) -> Pose {
+    let mut view = overview(level, aspect);
+    let (eye, aim) = if steel {
+        (vec3(8.24, 1.31, -27.44), vec3(7.7, 0.74, FRONT))
+    } else {
+        (vec3(6.5, 1.1, -26.53), vec3(6.5, 0.94, FRONT))
+    };
+    let dir = (aim - eye).normalize();
+    view.camera = eye;
+    view.yaw = dir.x.atan2(dir.z);
+    view.pitch = dir.y.asin();
+    view
+}
+
 pub fn overview(level: &Level, aspect: f32) -> Pose {
     pose(level, aspect, vec3(8.7, 0., -23.), PI, -0.18)
 }
@@ -223,4 +237,19 @@ fn old_route_and_stand_geometry() {
         assert!(level.clear(p, 0., 1.8, 0.3));
     }
     println!("workshop vertices {} nodes {}", verts.len(), nodes.len());
+}
+
+#[test]
+fn inspection_all_samples_visible() {
+    let level = Level::with_workshop();
+    let view = inspect(&level, 20. / 9., false);
+    for i in 0..12 {
+        let p = view.projection(20. / 9.).project_point3(sample(i));
+        assert!(p.x.abs() < 0.9 && p.y.abs() < 0.8);
+    }
+    let close = inspect(&level, 20. / 9., true);
+    for i in 9..12 {
+        let p = close.projection(20. / 9.).project_point3(sample(i));
+        assert!(p.x.abs() < 1. && p.y.abs() < 1.);
+    }
 }

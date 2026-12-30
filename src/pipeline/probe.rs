@@ -36,6 +36,7 @@ struct Probe {
     level: Level,
     scene: Scene,
     fixture: Option<crate::trace::Tree>,
+    inspect: bool,
     timestamp_bits: u32,
     timestamp_period: f64,
     variants: Vec<vk::Pipeline>,
@@ -218,6 +219,7 @@ impl Probe {
                 level,
                 scene,
                 fixture: None,
+                inspect: false,
                 timestamp_bits,
                 timestamp_period: props.limits.timestamp_period as f64,
                 variants: Vec::new(),
@@ -345,8 +347,7 @@ impl Probe {
         );
         assert_eq!(g.shadow.is_some(), mode != Shadows::Off, "{}", g.status());
         let fixed = self.scene.static_count();
-        self.scene.update(
-            &self.level,
+        self.scene.update_view(
             pose,
             &Input::default(),
             Layout::new(
@@ -354,6 +355,7 @@ impl Probe {
                 Vec2::ZERO,
                 Vec2::ZERO,
             ),
+            self.inspect,
         );
         let (data, nodes) = self.scene.data();
         let nodes = self
@@ -1314,6 +1316,22 @@ fn visual_export(materials: bool) {
         }
         shots.truncate(3);
         if std::env::var_os("ZR_ARCHIVE").is_none() {
+            gpu.inspect = true;
+            gpu.graphics.pbr = true;
+            for (name, steel) in [("inspect", false), ("steel-close", true)] {
+                let p = crate::scene::workshop::inspect(&gpu.level, aspect, steel);
+                let data = gpu.render(
+                    p,
+                    p.camera,
+                    p.projection(aspect),
+                    Sun::default(),
+                    Shadows::Adaptive,
+                );
+                std::fs::write(path.join(format!("{name}.raw")), data).unwrap();
+            }
+            gpu.inspect = false;
+        }
+        if std::env::var_os("ZR_ARCHIVE").is_none() {
             for (name, tick) in [
                 ("yard", 0),
                 ("painted", 160),
@@ -1613,5 +1631,60 @@ fn gpu_workshop() {
             data[237],
             data[239]
         );
+    }
+}
+
+#[test]
+#[ignore = "RC4. Стоимость двора в том же ракурсе при 2400×1080"]
+fn gpu_workshop_cost() {
+    let mut gpu = Probe::with_size(2400, 1080);
+    gpu.with_workshop();
+    gpu.setup_profile();
+    gpu.variant(18);
+    let poses = crate::scene::workshop::route(&gpu.level, 20. / 9.);
+    for round in 0..2 {
+        for full in [round == 0, round != 0] {
+            let level = if full {
+                Level::with_workshop()
+            } else {
+                Level::new()
+            };
+            gpu.scene = Scene::yard(&level);
+            gpu.graphics.uploaded = None;
+            let mut total = Vec::new();
+            let mut main = Vec::new();
+            let mut shadows = Vec::new();
+            for i in 0..248 {
+                let pose = poses[i * 899 / 247];
+                gpu.submit(
+                    pose,
+                    pose.camera,
+                    pose.projection(20. / 9.),
+                    Sun::default(),
+                    Shadows::Adaptive,
+                    false,
+                );
+                if i >= 8 {
+                    let t = gpu.elapsed_gpu().unwrap();
+                    shadows.push(t[0] + t[1]);
+                    main.push(t[2]);
+                    total.push(t.iter().sum::<f64>());
+                }
+            }
+            for (name, values) in [
+                ("GPU", &mut total),
+                ("main", &mut main),
+                ("shadows", &mut shadows),
+            ] {
+                values.sort_by(f64::total_cmp);
+                println!(
+                    "round {round} full {full} {name} mean {:.3} p95 {:.3} p99 {:.3} max {:.3} ms",
+                    values.iter().sum::<f64>() / values.len() as f64,
+                    values[227],
+                    values[237],
+                    values[239]
+                );
+            }
+        }
     }
 }

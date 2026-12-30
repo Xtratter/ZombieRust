@@ -36,6 +36,10 @@ pub enum Choice {
     Normals,
     MaterialTest,
     Verify,
+    Quick,
+    Sequence,
+    Inspect,
+    Steel,
     Long60,
     Copy60,
     Workshop,
@@ -44,7 +48,7 @@ pub enum Choice {
     Effect(u8),
 }
 
-const KEYS: [Choice; 32] = [
+const KEYS: [Choice; 36] = [
     Choice::Setting(0),
     Choice::Setting(1),
     Choice::Setting(2),
@@ -61,6 +65,8 @@ const KEYS: [Choice; 32] = [
     Choice::Setting(13),
     Choice::Workshop,
     Choice::Labels,
+    Choice::Inspect,
+    Choice::Steel,
     Choice::View,
     Choice::Brake,
     Choice::Shadows,
@@ -71,6 +77,8 @@ const KEYS: [Choice; 32] = [
     Choice::Normals,
     Choice::MaterialTest,
     Choice::Verify,
+    Choice::Quick,
+    Choice::Sequence,
     Choice::Poco,
     Choice::Options,
     Choice::Benchmark,
@@ -193,6 +201,10 @@ pub fn render(
             Choice::Normals => format!("НОРМАЛИ  {}", state(s.normals)),
             Choice::Long60 => "POCO F3 60 / 10 МИН".to_owned(),
             Choice::Copy60 => "КОПИРОВАТЬ 60 FPS".to_owned(),
+            Choice::Quick => "БЫСТРЫЙ ТЕСТ 32 С".to_owned(),
+            Choice::Sequence => "60 FPS И 10 МИН".to_owned(),
+            Choice::Inspect => "ОСМОТР СТЕНДА".to_owned(),
+            Choice::Steel => "ТРИ ОБРАЗЦА СТАЛИ".to_owned(),
             Choice::Verify => "ПРОВЕРКА 60 FPS".to_owned(),
             Choice::Poco => "POCO F3 60".to_owned(),
             Choice::Workshop => "К МАТЕРИАЛАМ / НАЗАД".to_owned(),
@@ -260,6 +272,10 @@ pub fn render(
             | Choice::Workshop
             | Choice::Verify
             | Choice::Long60
+            | Choice::Quick
+            | Choice::Sequence
+            | Choice::Inspect
+            | Choice::Steel
                 if mode == Mode::K2 =>
             {
                 vec3(0.18, 0.20, 0.22)
@@ -292,7 +308,7 @@ fn menu_buttons_are_separate_and_reachable() {
         assert!(a.cmpge(layout.safe_min).all() && b.cmple(layout.safe_max).all());
         assert_eq!(hit(layout, (a + b) * 0.5, false), Some(key));
     }
-    assert!(font.vertices.len() < 3000);
+    assert!(font.vertices.len() < 3500);
 }
 
 #[cfg(test)]

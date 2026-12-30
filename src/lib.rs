@@ -12,9 +12,11 @@ mod scene;
 mod sim;
 mod state;
 mod sun;
+mod timing;
 mod trace;
 mod verify;
 mod vulkan;
+mod window;
 
 use android_activity::{
     AndroidApp, InputStatus, MainEvent, PollEvent,
@@ -33,6 +35,7 @@ use vulkan::{Frame, Renderer};
 
 struct Game {
     state: State,
+    window: window::Window,
     level: Level,
     other_level: Level,
     scene: Scene,
@@ -40,6 +43,11 @@ struct Game {
     player: Player,
     previous: Pose,
     return_player: Option<Player>,
+    inspection: Option<bool>,
+    sequence: bool,
+    short_result: Option<String>,
+    writer: Option<std::sync::mpsc::Sender<(&'static str, String)>>,
+    trace: timing::Trace,
     long_result: bool,
     copy_short: bool,
     input: Input,
@@ -82,6 +90,24 @@ impl Game {
         let mut game = Self::with_ids(process, instance, in_process);
         game.monitor = Monitor::new(app.internal_data_path().map(|dir| dir.join("monitor.v1")));
         game.adaptive.reset(game.monitor.options());
+        if let Some(dir) = app.internal_data_path() {
+            let (tx, rx) = std::sync::mpsc::channel::<(&'static str, String)>();
+            if std::thread::Builder::new()
+                .name("zr-report".into())
+                .spawn(move || {
+                    while let Ok((name, report)) = rx.recv() {
+                        let target = dir.join(name);
+                        let temporary = target.with_extension("tmp");
+                        if std::fs::write(&temporary, report).is_ok() {
+                            let _ = std::fs::rename(temporary, target);
+                        }
+                    }
+                })
+                .is_ok()
+            {
+                game.writer = Some(tx);
+            }
+        }
         game.bench_result = app
             .internal_data_path()
             .and_then(|dir| std::fs::read_to_string(dir.join("shadow-test.txt")).ok())
@@ -97,8 +123,14 @@ impl Game {
         let player = Player::new(&level, 20. / 9.);
         Self {
             state: State::default(),
+            window: window::Window::default(),
             previous: player.pose,
             return_player: None,
+            inspection: None,
+            sequence: false,
+            short_result: None,
+            writer: None,
+            trace: Default::default(),
             long_result: false,
             copy_short: false,
             level,
@@ -141,9 +173,14 @@ impl Game {
         self.pacer.reset();
         self.adaptive.pause();
         self.work_start = None;
-        self.cancel_benchmark();
+        self.cancel_with(&format!("{event:?}"));
         let was_active = self.state.active();
         self.state.update(event);
+        if self.state.active() {
+            self.window.request();
+        } else {
+            self.window.suspend();
+        }
         if self.renderer.take().is_some() {
             self.counts.rebuilds += 1;
             match event {
@@ -183,12 +220,15 @@ impl Game {
     }
 
     fn touch(&mut self, action: Touch, id: i32, pos: Vec2, now: Instant) {
+        if let Some(check) = self.benchmark.as_mut().and_then(|b| b.check.as_mut()) {
+            check.input(now);
+        }
         if self.benchmark.is_some() {
             if matches!(action, Touch::Down)
                 && pos.distance(self.layout.center(input::Action::Info))
                     <= self.layout.radius(input::Action::Info)
             {
-                self.cancel_benchmark();
+                self.cancel_with("Info tap");
                 self.enter_menu();
             }
             return;
@@ -196,7 +236,21 @@ impl Game {
         if self.monitor.menu {
             match self.monitor.touch(self.layout, action, id, pos) {
                 Some(Choice::View) => self.toggle_view(),
+                Some(key @ (Choice::Inspect | Choice::Steel))
+                    if self.scene.mode == scene::Mode::K3 =>
+                {
+                    let steel = key == Choice::Steel;
+                    self.inspection = if self.inspection == Some(steel) {
+                        None
+                    } else {
+                        Some(steel)
+                    };
+                    self.monitor.close();
+                    self.last_tick = None;
+                    self.sample.restart();
+                }
                 Some(Choice::Workshop) if self.scene.mode == scene::Mode::K3 => {
+                    self.inspection = None;
                     let player = if let Some(saved) = self.return_player.take() {
                         saved
                     } else {
@@ -225,6 +279,8 @@ impl Game {
                     | Choice::Endurance
                     | Choice::MaterialTest
                     | Choice::Verify
+                    | Choice::Quick
+                    | Choice::Sequence
                     | Choice::Long60),
                 ) if self.scene.mode == scene::Mode::K3 => {
                     let mut bench = benchmark::Benchmark::new(&self.level, self.player.aspect);
@@ -237,11 +293,16 @@ impl Game {
                         bench.endurance();
                     } else if key == Choice::Long60 {
                         bench.verify(&self.level, self.player.aspect, true);
-                    } else if key == Choice::Verify {
+                    } else if matches!(key, Choice::Verify | Choice::Quick | Choice::Sequence) {
                         bench.verify(&self.level, self.player.aspect, false);
+                        if key == Choice::Quick {
+                            bench.check.as_mut().unwrap().quick();
+                        }
+                        self.inspection = None;
                     } else if key == Choice::MaterialTest {
                         bench.materials();
                     }
+                    self.sequence = key == Choice::Sequence;
                     self.long_result = key == Choice::Long60;
                     self.benchmark = Some(bench);
                     self.adaptive.reset(self.options());
@@ -256,6 +317,7 @@ impl Game {
                     self.pacer.reset();
                     self.checkpoint = None;
                     self.bench_result.clear();
+                    self.short_result = None;
                     self.monitor.close();
                     self.sample = Sample::default();
                 }
@@ -324,14 +386,28 @@ impl Game {
             self.player = saved;
             self.previous = self.player.pose;
         }
+        self.inspection = None;
         std::mem::swap(&mut self.scene, &mut self.other_scene);
         std::mem::swap(&mut self.level, &mut self.other_level);
         self.sample = Sample::default();
     }
 
-    fn cancel_benchmark(&mut self) {
+    fn cancel_with(&mut self, reason: &str) {
         if let Some(mut bench) = self.benchmark.take() {
-            self.bench_result = bench.interrupted(self.counts);
+            self.sequence = false;
+            self.bench_result = if let Some(check) = &mut bench.check {
+                let context = format!(
+                    "{reason} / focus {} surface {} active {} window {} / {}",
+                    self.focused,
+                    self.renderer.is_some(),
+                    self.state.active(),
+                    self.window.generation,
+                    self.counts.causes()
+                );
+                check.stop(Instant::now(), &context)
+            } else {
+                bench.interrupted(self.counts)
+            };
             self.save_result = true;
             self.adaptive.reset(self.monitor.options());
             self.pacer.reset();
@@ -389,13 +465,19 @@ impl Game {
             .map(|w| vec2(w.width() as f32, w.height() as f32))
             .unwrap_or_default();
         let valid = size.min_element() > 0.;
+        if !created && valid && self.window.size == size && self.state.active() {
+            if self
+                .renderer
+                .as_ref()
+                .is_some_and(|renderer| renderer.surface_changed())
+            {
+                self.change(Event::Resize(true));
+            }
+            return;
+        }
+        self.window.size = size;
         if valid {
-            let r = app.content_rect();
-            self.layout = Layout::new(
-                size,
-                vec2(r.left as f32, r.top as f32),
-                vec2(r.right as f32, r.bottom as f32),
-            );
+            self.layout = self.window.layout();
         }
         self.change(if created {
             Event::Window(valid)
@@ -505,6 +587,16 @@ impl Game {
             .map(Renderer::wsi)
             .unwrap_or_default();
         let support = match (target, refresh) {
+            (60, _)
+                if self
+                    .renderer
+                    .as_ref()
+                    .and_then(Renderer::period)
+                    .and_then(adaptive::compatible_period)
+                    .is_some() =>
+            {
+                "FIFO compatible"
+            }
             (0, _) => "unlimited",
             (_, None) => "refresh unknown",
             (hz, Some(r)) if hz > r => "above refresh",
@@ -533,14 +625,23 @@ impl Game {
             .as_ref()
             .map(Renderer::material_status)
             .unwrap_or_default();
-        let text = format!("{text}\nMaterials {materials}");
+        let text = format!(
+            "{text}\nMaterials {materials}\n{}\nSurface {:?} / HUD {:?}..{:?}",
+            self.window.info.summary(),
+            self.layout.screen,
+            self.layout.safe_min,
+            self.layout.safe_max
+        );
         let refresh_ns = self.renderer.as_ref().and_then(Renderer::period);
         let compatibility = match refresh_ns {
             Some(ns) if adaptive::compatible_period(ns).is_some() => "compatible",
             Some(_) => "incompatible",
             None => "unknown",
         };
-        let text = format!("{text}\n60 FPS display {refresh_ns:?} ns / {compatibility}");
+        let text = format!(
+            "{text}\n60 FPS display {refresh_ns:?} ns / {compatibility} / schedule changes {}",
+            self.pacer.changes
+        );
         let text = if self.bench_result.is_empty() {
             text
         } else {
@@ -585,16 +686,23 @@ impl Game {
             self.player.camera(&self.level);
             self.renderer = Some(renderer);
         }
+        let inspect = self.inspection.is_some() && self.benchmark.is_none();
         let pose = if let Some(test) = &self.benchmark {
             test.pose(Instant::now())
+        } else if let Some(steel) = self.inspection {
+            scene::workshop::inspect(&self.level, self.player.aspect, steel)
         } else {
             self.previous
                 .interpolate(self.player.pose, self.clock.alpha())
         };
         let mode = self.scene.mode;
         let static_count = self.scene.static_count();
-        self.scene
-            .update(&self.level, pose, &self.input, self.layout);
+        if inspect {
+            self.scene.update_view(pose, &self.input, self.layout, true);
+        } else {
+            self.scene
+                .update(&self.level, pose, &self.input, self.layout);
+        }
         let selected = self
             .benchmark
             .as_ref()
@@ -610,6 +718,16 @@ impl Game {
         self.monitor
             .actual(shadows, selected, options.hz(), reduced);
         self.monitor.selected(pose, mode);
+        self.monitor.countdown(
+            self.benchmark
+                .as_ref()
+                .and_then(|b| b.check.as_ref())
+                .map(|c| {
+                    c.remaining(Instant::now())
+                        .as_nanos()
+                        .div_ceil(1_000_000_000) as u64
+                }),
+        );
         let overlay = self.monitor.vertices(
             self.layout,
             mode,
@@ -625,7 +743,17 @@ impl Game {
         renderer.temporal(options.temporal && !reduced && !self.monitor.menu);
         let checking = self.benchmark.as_ref().is_some_and(|b| b.check.is_some());
         renderer.measure(checking);
-        renderer.track_frames(checking || self.monitor.track_frames());
+        renderer.track_frames(checking || self.monitor.track_frames() || options.hz() == 60);
+        renderer.trace = self.trace;
+        renderer.trace.begin = timing::clock();
+        let planned = self
+            .benchmark
+            .as_ref()
+            .and_then(|b| b.check.as_ref())
+            .is_none_or(|c| c.planned());
+        if planned {
+            renderer.trace.desired = self.pacer.desired(self.trace.deadline, renderer.period());
+        }
         renderer.draw(
             vertices,
             nodes,
@@ -648,20 +776,43 @@ impl Game {
         (pbr, normals, self.monitor.effects())
     }
 
+    fn write_report(&self, dir: &std::path::Path, name: &'static str, report: &str) {
+        if let Some(writer) = &self.writer {
+            if writer.send((name, report.to_owned())).is_ok() {
+                return;
+            }
+        }
+        let _ = std::fs::write(dir.join(name), report);
+    }
+
     fn frame(&mut self, app: &AndroidApp) {
+        if let Some(short) = &self.short_result {
+            if let Some(dir) = app.internal_data_path() {
+                self.write_report(&dir, "poco-60.txt", short);
+            }
+            self.short_result = None;
+        }
         if std::mem::take(&mut self.save_result) {
             if let Some(dir) = app.internal_data_path() {
-                let _ = std::fs::write(dir.join("shadow-test.txt"), &self.bench_result);
+                self.write_report(&dir, "shadow-test.txt", &self.bench_result);
                 if self.long_result {
-                    let _ = std::fs::write(dir.join("poco-60-long.txt"), &self.bench_result);
-                } else if self.bench_result.starts_with("K3.010 RC3 build 13 / POCO") {
-                    let _ = std::fs::write(dir.join("poco-60.txt"), &self.bench_result);
+                    self.write_report(&dir, "poco-60-long.txt", &self.bench_result);
+                } else if self.bench_result.starts_with("K3.010 RC4 build 14 / POCO") {
+                    self.write_report(&dir, "poco-60.txt", &self.bench_result);
                 }
             }
         }
         if !self.state.active() || self.failed {
             return;
         }
+        if self.input.info && !self.window.diagnostic_ready() {
+            self.window.diagnostic();
+        }
+        self.window.update(
+            app,
+            &mut self.layout,
+            self.benchmark.is_none() && self.input.stick.is_none() && self.input.view.is_none(),
+        );
         if std::mem::take(&mut self.open_menu) {
             self.enter_menu();
         }
@@ -676,11 +827,15 @@ impl Game {
             },
             self.renderer.as_ref().and_then(Renderer::period),
         );
+        if let Some(renderer) = &self.renderer {
+            self.pacer.phase(renderer.actual, now, timing::clock());
+        }
         if !self.pacer.remaining(now).is_zero() {
             return;
         }
+        self.trace.deadline = self.pacer.deadline(now, timing::clock());
         self.work_start.get_or_insert(now);
-        if !self.monitor.menu && self.benchmark.is_none() {
+        if !self.monitor.menu && self.benchmark.is_none() && self.inspection.is_none() {
             self.advance(Instant::now());
         }
         let result = self.draw(app);
@@ -688,17 +843,21 @@ impl Game {
         if let Some(bench) = self.benchmark.as_ref().filter(|b| b.long()) {
             if self
                 .checkpoint
-                .is_none_or(|t| now.duration_since(t) >= Duration::from_secs(10))
+                .is_none_or(|t| now.duration_since(t) >= Duration::from_secs(30))
             {
-                if let Some(path) = app.internal_data_path() {
-                    let _ = std::fs::write(
-                        path.join(if self.long_result {
+                if let Some(writer) = &self.writer {
+                    let text = bench.check.as_ref().map_or_else(
+                        || format!("{}\nIncomplete / checkpoint", bench.snapshot()),
+                        |c| c.checkpoint(now),
+                    );
+                    let _ = writer.send((
+                        if self.long_result {
                             "poco-60-long.txt"
                         } else {
                             "shadow-test.txt"
-                        }),
-                        format!("{}\nIncomplete / checkpoint", bench.snapshot()),
-                    );
+                        },
+                        text,
+                    ));
                 }
                 self.checkpoint = Some(now);
             }
@@ -720,7 +879,8 @@ impl Game {
                 dialog::copy(app, &self.bench_result);
             }
         }
-        if std::mem::take(&mut self.input.info) {
+        if self.window.diagnostic_ready() && std::mem::take(&mut self.input.info) {
+            self.window.finish_diagnostic();
             self.diagnostics(app);
         }
     }
@@ -773,6 +933,7 @@ impl Game {
                         } else {
                             status
                         };
+                        let actual_mode = test.mode().short();
                         let completed = if let Some(check) = &mut test.check {
                             let renderer = self.renderer.as_ref().unwrap();
                             let status = if renderer.pbr_active() && !status.starts_with("OFF") {
@@ -780,19 +941,31 @@ impl Game {
                             } else {
                                 format!("OFF / {status}")
                             };
+                            check.info(self.window.info);
+                            check.timeline(self.pacer.changes);
                             check.record(
                                 now,
                                 self.counts,
                                 self.pacer.last_wait,
                                 self.monitor.reading(),
                                 &status,
-                                self.adaptive.mode(opt, sun::Shadows::Adaptive).short(),
+                                actual_mode,
                                 self.adaptive.reason,
                             )
                         } else {
                             test.record(now, self.counts, status)
                         };
                         if let Some(report) = completed {
+                            if self.sequence && report.ends_with("Complete / normal end\n") {
+                                self.short_result = Some(report);
+                                self.sequence = false;
+                                self.long_result = true;
+                                self.checkpoint = None;
+                                test.continue_long();
+                                self.adaptive.reset(adaptive::Options::poco());
+                                self.pacer.reset();
+                                return;
+                            }
                             self.bench_result = report;
                             self.save_result = true;
                             self.benchmark = None;
@@ -808,6 +981,15 @@ impl Game {
                         }
                     } else {
                         self.sample.record(now, self.counts);
+                    }
+                    if self.benchmark.is_none()
+                        && opt.hz() == 60
+                        && !self.monitor.track_frames()
+                        && self.frames % 15 == 0
+                    {
+                        if let Some(renderer) = self.renderer.as_mut() {
+                            renderer.display_rate(Duration::from_millis(250));
+                        }
                     }
                     if let Some(period) = self.monitor.present(now) {
                         let rate = if self.benchmark.as_ref().is_some_and(|b| b.check.is_some()) {
@@ -831,7 +1013,7 @@ impl Game {
             Err(ash::vk::Result::ERROR_OUT_OF_DATE_KHR) => self.change(Event::OutOfDate),
             Err(ash::vk::Result::NOT_READY) => self.change(Event::Resize(false)),
             Err(error) => {
-                self.cancel_benchmark();
+                self.cancel_with(&format!("Vulkan {}", error.as_raw()));
                 self.error = format!("Vulkan: {error} ({})", error.as_raw());
                 self.renderer = None;
                 self.failed = true;
@@ -869,39 +1051,65 @@ fn android_main(app: AndroidApp) {
         let timeout = (game.state.active() && !game.failed).then_some(if remaining.is_zero() {
             Duration::from_millis(2)
         } else {
-            remaining
+            adaptive::timeout(remaining)
         });
+        game.trace = timing::Trace {
+            poll: timing::clock(),
+            ..Default::default()
+        };
         app.poll_events(timeout, |event| {
+            game.trace.wake = timing::clock();
+            game.trace.why = match event {
+                PollEvent::Timeout => "timeout",
+                PollEvent::Wake => "wake",
+                PollEvent::Main(MainEvent::InputAvailable) => "input",
+                _ => "event",
+            };
             let PollEvent::Main(event) = event else {
                 return;
             };
             match event {
                 MainEvent::Resume { .. } => game.change(Event::Resume),
-                MainEvent::Pause | MainEvent::Stop => game.change(Event::Pause),
+                MainEvent::Pause => game.change(Event::Pause),
+                MainEvent::Stop => {
+                    game.cancel_with("Stop");
+                    game.change(Event::Pause);
+                }
                 MainEvent::InitWindow { .. } => game.window(&app, true),
-                MainEvent::TerminateWindow { .. } => game.change(Event::Close),
-                MainEvent::WindowResized { .. }
-                | MainEvent::ConfigChanged { .. }
-                | MainEvent::ContentRectChanged { .. } => game.window(&app, false),
+                MainEvent::TerminateWindow { .. } => {
+                    game.cancel_with("TerminateWindow");
+                    game.change(Event::Close);
+                }
+                MainEvent::WindowResized { .. } => game.window(&app, false),
+                MainEvent::ConfigChanged { .. } => {
+                    game.window(&app, false);
+                    if game.state.active() {
+                        game.window.request();
+                    }
+                }
+                MainEvent::ContentRectChanged { .. } => {}
                 MainEvent::RedrawNeeded { .. } if !game.state.active() => game.window(&app, false),
                 MainEvent::LostFocus => {
-                    game.cancel_benchmark();
+                    game.cancel_with("LostFocus");
                     game.pacer.reset();
                     game.adaptive.pause();
                     game.work_start = None;
                     game.focused = false;
+                    game.window.suspend();
                     game.monitor.set_active(false);
                     game.sample.interrupt(game.counts);
                     game.clear_input();
                 }
                 MainEvent::GainedFocus => {
                     game.focused = true;
+                    game.window.request();
                     if !game.monitor.menu {
                         game.sample.restart();
                     }
                 }
                 MainEvent::InputAvailable => game.input(&app),
                 MainEvent::Destroy => {
+                    game.cancel_with("Destroy");
                     game.change(Event::Close);
                     done = true;
                 }
@@ -1358,5 +1566,39 @@ fn long_profile_keeps_saved_selection() {
     assert!(game.long_result);
     assert_eq!(game.options(), adaptive::Options::poco());
     game.change(Event::Pause);
+    assert_eq!(game.options(), adaptive::Options::default());
+}
+
+#[test]
+fn fullscreen_events_and_inspection_return() {
+    let mut game = Game::with_ids(1, 1, 1);
+    game.change(Event::Window(true));
+    game.change(Event::Resume);
+    assert_eq!(game.window.generation, 1);
+    game.change(Event::Pause);
+    game.change(Event::Resume);
+    assert_eq!(game.window.generation, 2);
+    game.change(Event::Window(true));
+    assert_eq!(game.window.generation, 3);
+    let now = Instant::now();
+    let pose = game.player.pose;
+    for key in [
+        Choice::Inspect,
+        Choice::Steel,
+        Choice::Steel,
+        Choice::Sequence,
+    ] {
+        game.enter_menu();
+        let pos = monitor::menu_center(game.layout, key);
+        game.touch(Touch::Down, 1, pos, now);
+        game.touch(Touch::Up, 1, pos, now + Duration::from_millis(60));
+        assert_eq!(game.player.pose, pose);
+    }
+    assert!(game.inspection.is_none());
+    assert!(game.sequence);
+    assert!(game.benchmark.as_ref().unwrap().check.is_some());
+    game.cancel_with("LostFocus");
+    assert!(game.bench_result.contains("LostFocus"));
+    assert!(!game.sequence);
     assert_eq!(game.options(), adaptive::Options::default());
 }

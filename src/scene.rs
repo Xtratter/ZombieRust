@@ -354,11 +354,22 @@ impl Scene {
         input: &Input,
         layout: Layout,
     ) -> &[Vertex] {
+        self.update_view(pose, input, layout, false)
+    }
+    pub fn update_view(
+        &mut self,
+        pose: Pose,
+        input: &Input,
+        layout: Layout,
+        inspect: bool,
+    ) -> &[Vertex] {
         self.vertices.truncate(self.static_count);
         if self.mode == Mode::K3 {
             self.material = Material::Hero;
         }
-        self.mannequin(pose);
+        if !inspect {
+            self.mannequin(pose);
+        }
         self.tree.update(pose.feet);
         self.material = Material::Classic;
         let (anchor, pos) = input.stick.map(|(_, a, p)| (a, p)).unwrap_or_else(|| {

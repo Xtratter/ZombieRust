@@ -22,7 +22,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: &str = "0.3.5-K3 #010 RC3";
+const VERSION: &str = "0.3.5-K3 #010 RC4";
 
 #[derive(Default)]
 struct Rate {
@@ -111,6 +111,7 @@ pub struct Monitor {
     hud: (Shadows, Shadows, u32, bool),
     mask: u16,
     label: Option<&'static str>,
+    remaining: Option<u64>,
 }
 
 impl Monitor {
@@ -150,6 +151,7 @@ impl Monitor {
             ),
             mask: 0,
             label: None,
+            remaining: None,
         }
     }
 
@@ -298,6 +300,12 @@ impl Monitor {
         None
     }
 
+    pub fn countdown(&mut self, remaining: Option<u64>) {
+        if remaining != self.remaining {
+            self.remaining = remaining;
+            self.dirty = true;
+        }
+    }
     pub fn selected(&mut self, pose: crate::sim::Pose, mode: Mode) {
         let label = if self.settings.labels && mode == Mode::K3 && self.settings.pbr {
             crate::scene::workshop::selected(pose)
@@ -328,7 +336,7 @@ impl Monitor {
                 self.dirty = true;
             }
         }
-        if !self.active && !self.menu && self.label.is_none() {
+        if !self.active && !self.menu && self.label.is_none() && self.remaining.is_none() {
             return &[];
         }
         if self.dirty {
@@ -372,7 +380,10 @@ impl Monitor {
                 if !self.active {
                     self.font.vertices.clear();
                 }
-                if let Some(label) = self.label {
+                let countdown = self
+                    .remaining
+                    .map(|s| format!("ТЕСТ {:02}:{:02}", s / 60, s % 60));
+                if let Some(label) = countdown.as_deref().or(self.label) {
                     let center = vec2(
                         layout.screen.x * 0.5,
                         layout.safe_min.y + layout.unit * 0.07,
