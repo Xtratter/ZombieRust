@@ -10,6 +10,7 @@ use crate::{
 use ash::{Device, Entry, Instance};
 use glam::{Mat4, Vec2, Vec3, vec2, vec3};
 pub(super) mod cluster;
+mod daylight;
 const SIDE: u32 = 768;
 const COLOR: vk::Format = vk::Format::R8G8B8A8_UNORM;
 
@@ -37,6 +38,7 @@ struct Probe {
     scene: Scene,
     fixture: Option<crate::trace::Tree>,
     inspect: bool,
+    use_pose_pitch: bool,
     timestamp_bits: u32,
     timestamp_period: f64,
     variants: Vec<vk::Pipeline>,
@@ -220,6 +222,7 @@ impl Probe {
                 scene,
                 fixture: None,
                 inspect: false,
+                use_pose_pitch: false,
                 timestamp_bits,
                 timestamp_period: props.limits.timestamp_period as f64,
                 variants: Vec::new(),
@@ -395,7 +398,9 @@ impl Probe {
                 cmd,
                 matrix,
                 [1., 0.],
-                camera.extend(0.).to_array(),
+                camera
+                    .extend(if self.use_pose_pitch { pose.pitch } else { 0. })
+                    .to_array(),
                 world_count as u32,
                 &pass,
             );

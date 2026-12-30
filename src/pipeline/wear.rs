@@ -78,11 +78,11 @@ fn repeatable_channels_and_mips() {
 
 // Каждая поверхность имеет собственный рельеф. Периодические производные
 // и усреднение на mip-уровнях сглаживают переходы у дальних плит.
-pub const LAYERS: u32 = 9;
+pub const LAYERS: u32 = 10;
 pub fn surfaces() -> Vec<u8> {
     let mut bytes = Vec::with_capacity(349524 * LAYERS as usize);
     let mut surface = Vec::with_capacity(EDGE * EDGE);
-    for layer in 0..LAYERS {
+    for layer in 0..LAYERS - 1 {
         surface.clear();
         for y in 0..EDGE {
             for x in 0..EDGE {
@@ -166,6 +166,21 @@ pub fn surfaces() -> Vec<u8> {
         }
         super::material::mips(&mut bytes, EDGE);
     }
+    // Слой 9. Две независимые шкалы облаков, подготовленные один раз.
+    for y in 0..EDGE {
+        for x in 0..EDGE {
+            let field = |x: usize, y: usize| {
+                let v = 0.46 * noise(x, y, 4)
+                    + 0.29 * noise(x, y, 8)
+                    + 0.15 * noise(x, y, 16)
+                    + 0.07 * noise(x, y, 32)
+                    + 0.03 * noise(x, y, 64);
+                (127.5 + v * 161.).clamp(0., 255.) as u8
+            };
+            bytes.extend_from_slice(&[field(x, y), field(y + 31, x + 107), 0, 255]);
+        }
+    }
+    super::material::mips(&mut bytes, EDGE);
     bytes
 }
 
@@ -176,7 +191,9 @@ fn different_materials_and_cracks() {
     assert_eq!(layers.len(), LAYERS as usize);
     for (i, layer) in layers.iter().enumerate() {
         assert!(layers[..i].iter().all(|other| other != layer));
-        assert!(layer[layer.len() - 4].abs_diff(128) < 6);
+        if i < 9 {
+            assert!(layer[layer.len() - 4].abs_diff(128) < 6);
+        }
     }
     let deep = |layer: &[u8]| layer.chunks_exact(4).filter(|p| p[3] < 12).count();
     assert!(deep(layers[8]) > deep(layers[0]));

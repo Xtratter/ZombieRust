@@ -43,7 +43,16 @@ void main() {
         gl_Position = vec4(position.xy, 0.0, 1.0);
     } else if (material == 6u) {
         gl_Position = vec4(position.xy, 1.0, 1.0);
-        world.y = position.y + view.camera.w;
+        if (view.camera.w >= 2.0) {
+            // Для симметричной перспективы достаточно трёх осей.
+            // Ненормированный луч линейно интерполируется по фону.
+            mat3 rows=transpose(mat3(view.transform));
+            vec3 forward=vec3(view.transform[0].w,view.transform[1].w,view.transform[2].w);
+            world=forward+rows[0]*(position.x/dot(rows[0],rows[0]))
+                         +rows[1]*(position.y/dot(rows[1],rows[1]));
+        } else {
+            world.y = position.y + view.camera.w;
+        }
     } else if (dot(normal, normal) == 0.0) {
         gl_Position = vec4(position.xy, 0.0, 1.0);
     } else {

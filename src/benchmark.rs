@@ -133,8 +133,7 @@ impl Benchmark {
 
     pub fn materials(&mut self) {
         self.materials = true;
-        self.report =
-            "K3.010 RC4 / build 14 / material test / SUBMIT / RT 009 / 5s + 30s\n".to_owned();
+        self.report = "K3.011 / build 15 / material test / SUBMIT / RT 009 / 5s + 30s\n".to_owned();
     }
 
     pub fn pbr(&self) -> Option<bool> {

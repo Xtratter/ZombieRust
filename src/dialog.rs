@@ -131,7 +131,7 @@ impl Jni {
             if create.is_null() {
                 return None;
             }
-            let label = (self.string)(env, c"ZombieRust K3.010 RC4".as_ptr());
+            let label = (self.string)(env, c"ZombieRust K3.011".as_ptr());
             if label.is_null() {
                 return None;
             }

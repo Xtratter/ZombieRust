@@ -3,6 +3,7 @@ use std::{env, path::PathBuf, process::Command};
 fn main() {
     let output = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     println!("cargo:rerun-if-changed=shaders/light.glsl");
+    println!("cargo:rerun-if-changed=shaders/atmosphere.glsl");
     println!("cargo:rerun-if-changed=shaders/materials.glsl");
     println!("cargo:rerun-if-changed=shaders/materials-rc1.glsl");
     println!("cargo:rerun-if-changed=shaders/materials-rc2.glsl");

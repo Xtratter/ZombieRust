@@ -46,6 +46,12 @@ pub enum Choice {
     Labels,
     Poco,
     Effect(u8),
+    Atmosphere,
+    Clouds,
+    Wind,
+    Haze,
+    Ambient,
+    ResetSky,
 }
 
 const KEYS: [Choice; 36] = [
@@ -87,7 +93,7 @@ const KEYS: [Choice; 36] = [
     Choice::Close,
 ];
 
-const TUNING: [Choice; 20] = [
+const TUNING: [Choice; 26] = [
     Choice::Target,
     Choice::Priority,
     Choice::Load,
@@ -97,6 +103,12 @@ const TUNING: [Choice; 20] = [
     Choice::Max,
     Choice::Pcss,
     Choice::Temporal,
+    Choice::Atmosphere,
+    Choice::Clouds,
+    Choice::Wind,
+    Choice::Haze,
+    Choice::Ambient,
+    Choice::ResetSky,
     Choice::Effect(1),
     Choice::Effect(2),
     Choice::Effect(4),
@@ -243,6 +255,17 @@ pub fn render(
                 };
                 format!("{name}  {}", state(s.effects & bit != 0))
             }
+            Choice::Atmosphere => if s.atmosphere.enabled {
+                "АТМОСФЕРА"
+            } else {
+                "ОСВЕЩЕНИЕ RC4"
+            }
+            .to_owned(),
+            Choice::Clouds => format!("ОБЛАКА  {}%", s.atmosphere.coverage * 25),
+            Choice::Wind => format!("ДВИЖЕНИЕ ОБЛАКОВ  {}", state(s.atmosphere.moving)),
+            Choice::Haze => format!("ДЫМКА  {}%", s.atmosphere.haze * 25),
+            Choice::Ambient => format!("РАССЕЯННЫЙ СВЕТ  {}%", 50 + s.atmosphere.ambient * 25),
+            Choice::ResetSky => "СБРОС АТМОСФЕРЫ".to_owned(),
             Choice::Reset => "СБРОС НАСТРОЕК".to_owned(),
             Choice::Endurance => "ТЕСТ 10 МИН".to_owned(),
             Choice::Brake => format!(

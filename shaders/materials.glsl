@@ -83,7 +83,6 @@ void materialInputs() {
     }
 }
 #else
-layout(set=2,binding=2) uniform sampler2DArray surfaces;
 layout(set=2,binding=3) uniform samplerCube yard;
 layout(location=12) flat in float layer;
 layout(constant_id=0) const bool microNormals = true;
@@ -143,20 +142,38 @@ vec3 shadeMaterial(vec3 paint, vec3 normal, vec3 toEye, float visible, float fog
     vec3 diffuse=(1.0-fresnel)*(1.0-metal)*albedo;
     vec3 specular=fresnel*(ggx*smith);
     vec3 ambient=albedo*vec3(0.145,0.18,0.225)*(1.0-metal);
+    if(daylight()) {
+        float upward=clamp(0.5+0.5*n.y,0.0,1.0);
+        vec3 sky=mix(vec3(0.13,0.12,0.11),vec3(0.19,0.245,0.31),upward);
+        sky+=vec3(0.08,0.01,-0.05)*max(0.0,0.79-light.y);
+        ambient=albedo*sky*(1.0-metal)*ambientStrength();
+    }
     if((effects&8u)!=0u) {
         // Приближение отражения неба и земли по высоте отражённого луча.
         float height=2.0*nv*n.y-toEye.y;
         float sky=clamp(0.5+height/(0.38+rough),0.0,1.0);
         vec3 environment=mix(vec3(0.13,0.11,0.09),vec3(0.22,0.35,0.50),sky);
-        if((effects&256u)==0u && distance(light,normalize(vec3(0.65,1.0,-0.43)))<0.001) {
-            environment=textureLod(yard,reflect(-toEye,n),rough*6.0).rgb;
+        vec3 reflectedRay=reflect(-toEye,n);
+        bool hasProbe=(effects&256u)==0u && distance(light,normalize(vec3(0.65,1.0,-0.43)))<0.001;
+        if(hasProbe) {
+            environment=textureLod(yard,reflectedRay,rough*6.0).rgb;
+        }
+        if(daylight()) {
+            // Сглажённое небо без солнечного диска. При другом положении
+            // солнца статическая проба с исходным светом не используется.
+            float beam=max(dot(reflectedRay,light),0.0);
+            float glow=beam*beam*(1.0-0.65*rough);
+            vec3 indirect=mix(vec3(0.54,0.67,0.76),vec3(0.10,0.27,0.58),max(height,0.0));
+            indirect+=vec3(0.19,0.135,0.065)*glow;
+            indirect+=vec3(0.23,0.02,-0.15)*max(0.0,0.79-light.y);
+            environment=mix(environment,indirect,sky*(hasProbe ? 0.48 : 1.0))*ambientStrength();
         }
         float edge=1.0-nv;
         float edge2=edge*edge;
         vec3 reflected=f0+(1.0-f0)*(edge2*edge2*edge);
         ambient+=environment*reflected*(1.0-0.65*rough);
     } else {
-        ambient+=f0*vec3(0.19,0.22,0.25);
+        ambient+=f0*vec3(0.19,0.22,0.25)*(daylight() ? ambientStrength() : 1.0);
     }
     if((effects&4u)!=0u) ambient*=1.0-0.42*max(-detail.a,0.0);
     vec3 direct=(diffuse+specular)*vec3(0.85,0.77,0.65)*nl*visible;
@@ -168,6 +185,6 @@ vec3 shadeMaterial(vec3 paint, vec3 normal, vec3 toEye, float visible, float fog
     // Плавное ограничение бликов, одинаковое для всех материалов.
     vec3 excess=max(result-0.72,vec3(0));
     result=min(result,vec3(0.72))+0.28*excess/(0.28+excess);
-    return displayColor(mix(result,linearColor(haze),fog));
+    return displayColor(mix(result,daylight() ? haze : linearColor(haze),fog));
 }
 #endif

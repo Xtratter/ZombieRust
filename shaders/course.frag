@@ -11,6 +11,10 @@ layout(location=3) flat in uint surface;
 layout(location=4) in vec3 eye;
 layout(location=0) out vec4 pixel;
 #ifdef PBR
+layout(set=2,binding=2) uniform sampler2DArray surfaces;
+#endif
+#include "atmosphere.glsl"
+#ifdef PBR
 #include "materials.glsl"
 #endif
 
@@ -128,6 +132,11 @@ void main() {
     }
     vec3 haze = vec3(0.80, 0.86, 0.88);
     if (surface == 6u) {
+        if (daylight()) {
+            vec3 sky=daylightSky(normalize(world));
+            pixel=vec4(clamp(sky,0.0,1.0),1.0);
+            return;
+        }
         vec3 sky = mix(vec3(0.22, 0.52, 0.79), haze, smoothstep(-1.0, 0.45, world.y));
         pixel = vec4(sky, 1.0);
         return;
@@ -185,13 +194,18 @@ void main() {
 #endif
     vec3 ambient = surface == 9u ? vec3(0.54,0.58,0.64) : vec3(0.36,0.41,0.48);
     vec3 direct = surface == 9u ? vec3(0.55) : vec3(0.69, 0.62, 0.51);
-    vec3 rgb = material * ambient + visible * (material * direct * facing + reflection);
     float fog = smoothstep(24.0, 85.0, distanceToEye) * 0.46;
+    if(daylight()) {
+        fog=airAmount(distanceToEye);
+        haze=horizon(dot(-viewDir,sun));
+        ambient=vec3(0.42,0.48,0.53)*ambientStrength();
+    }
 #ifdef PBR
     if(surface==1u || (surface>=2u && surface<=5u) || surface==7u || surface>=12u) {
         pixel=vec4(shadeMaterial(material,axis,viewDir,visible,fog,haze),1.0);
         return;
     }
 #endif
+    vec3 rgb = material * ambient + visible * (material * direct * facing + reflection);
     pixel = vec4(mix(rgb, haze, fog),1.0);
 }

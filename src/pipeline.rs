@@ -47,6 +47,7 @@ pub struct Graphics {
     pub pbr: bool,
     pub normals: bool,
     pub effects: u32,
+    pub atmosphere: Option<f32>,
     pub(crate) timing: Option<vk::QueryPool>,
     #[cfg(test)]
     diagnostic: Option<vk::Pipeline>,
@@ -487,6 +488,9 @@ impl Graphics {
                         .max_depth(1.)],
                 );
                 device.cmd_set_scissor(cmd, 0, &[area]);
+            }
+            if let Some(control) = self.atmosphere {
+                data.camera[3] = control;
             }
             let bytes =
                 std::slice::from_raw_parts(std::ptr::from_ref(&data).cast(), size_of::<View>());

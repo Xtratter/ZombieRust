@@ -21,6 +21,7 @@ pub struct Settings {
     pub normals: bool,
     pub effects: u8,
     pub labels: bool,
+    pub atmosphere: crate::atmosphere::Atmosphere,
 }
 
 impl Default for Settings {
@@ -38,6 +39,7 @@ impl Default for Settings {
             normals: true,
             effects: 15,
             labels: false,
+            atmosphere: Default::default(),
         }
     }
 }
@@ -89,7 +91,7 @@ impl Settings {
         let rate = fields.next()?.parse().ok()?;
         let shadows = match version {
             "v1" => Shadows::default(),
-            "v2" | "v3" | "v4" | "v5" | "v6" => match fields.next()? {
+            "v2" | "v3" | "v4" | "v5" | "v6" | "v7" => match fields.next()? {
                 "0" => Shadows::Off,
                 "1" => Shadows::Eco,
                 "2" => Shadows::Quality,
@@ -105,7 +107,7 @@ impl Settings {
             "1" => Some(true),
             _ => None,
         };
-        if matches!(version, "v3" | "v4" | "v5" | "v6") {
+        if matches!(version, "v3" | "v4" | "v5" | "v6" | "v7") {
             options = Options {
                 target: fields.next()?.parse().ok()?,
                 priority: fields.next()?.parse().ok()?,
@@ -126,20 +128,38 @@ impl Settings {
                 return None;
             }
         }
-        let (pbr, normals) = if matches!(version, "v4" | "v5" | "v6") {
+        let (pbr, normals) = if matches!(version, "v4" | "v5" | "v6" | "v7") {
             (boolean(fields.next()?)?, boolean(fields.next()?)?)
         } else {
             (true, true)
         };
-        let effects = if matches!(version, "v5" | "v6") {
+        let effects = if matches!(version, "v5" | "v6" | "v7") {
             fields.next()?.parse().ok()?
         } else {
             15
         };
-        let labels = if version == "v6" {
+        let labels = if matches!(version, "v6" | "v7") {
             boolean(fields.next()?)?
         } else {
             false
+        };
+        let atmosphere = if version == "v7" {
+            let item = crate::atmosphere::Atmosphere {
+                enabled: boolean(fields.next()?)?,
+                coverage: fields.next()?.parse().ok()?,
+                haze: fields.next()?.parse().ok()?,
+                ambient: fields.next()?.parse().ok()?,
+                moving: boolean(fields.next()?)?,
+            };
+            if [item.coverage, item.haze, item.ambient]
+                .into_iter()
+                .any(|v| v > 4)
+            {
+                return None;
+            }
+            item
+        } else {
+            Default::default()
         };
         if effects > 15
             || mask > 0x1ff
@@ -161,6 +181,7 @@ impl Settings {
             normals,
             effects,
             labels,
+            atmosphere,
         })
     }
 
@@ -169,7 +190,7 @@ impl Settings {
         fs::write(
             &temp,
             format!(
-                "v6 {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+                "v7 {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
                 self.enabled as u8,
                 self.mask,
                 self.size,
@@ -189,7 +210,12 @@ impl Settings {
                 self.pbr as u8,
                 self.normals as u8,
                 self.effects,
-                self.labels as u8
+                self.labels as u8,
+                self.atmosphere.enabled as u8,
+                self.atmosphere.coverage,
+                self.atmosphere.haze,
+                self.atmosphere.ambient,
+                self.atmosphere.moving as u8
             ),
         )?;
         fs::rename(temp, path)
@@ -288,4 +314,22 @@ fn profile_defaults_and_legacy_choice() {
     assert_eq!(b.options.hz(), 0);
     assert_eq!(b.shadows, Shadows::Ray);
     assert!(!b.pbr);
+}
+
+#[test]
+fn lighting_upgrade_and_round_trip() {
+    let mut saved = Settings::parse("v6 1 511 1 2 0 0 4 2 1 1 1 1 1 2 0 0 1 1 15 1").unwrap();
+    assert_eq!(saved.atmosphere, Default::default());
+    saved.atmosphere = crate::atmosphere::Atmosphere {
+        enabled: false,
+        coverage: 0,
+        haze: 4,
+        ambient: 3,
+        moving: false,
+    };
+    let path = std::env::temp_dir().join(format!("zr-sky-{}.test", std::process::id()));
+    saved.save(&path).unwrap();
+    assert_eq!(Settings::load(&path), saved);
+    fs::remove_file(path).unwrap();
+    assert!(Settings::parse("v7 1 511 1 2 0 0 4 2 1 1 1 1 1 2 0 0 1 1 15 1 1 5 1 1 1").is_none());
 }

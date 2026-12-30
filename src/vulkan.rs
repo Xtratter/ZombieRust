@@ -545,6 +545,10 @@ impl Renderer {
         Ok(())
     }
 
+    pub fn atmosphere(&mut self, control: Option<f32>) {
+        self.graphics.atmosphere = control;
+    }
+
     pub fn lighting(&mut self, shadows: Shadows, sun: Sun) {
         self.shadows = shadows;
         self.sun = sun;

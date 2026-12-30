@@ -22,7 +22,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: &str = "0.3.5-K3 #010 RC4";
+const VERSION: &str = "0.3.6-K3 #011";
 
 #[derive(Default)]
 struct Rate {
@@ -233,6 +233,20 @@ impl Monitor {
                 if menu::hit(layout, pos, self.tuning) == Some(key) {
                     let options = &mut self.settings.options;
                     match key {
+                        Choice::Atmosphere => self.settings.atmosphere.enabled ^= true,
+                        Choice::Clouds => {
+                            self.settings.atmosphere.coverage =
+                                (self.settings.atmosphere.coverage + 1) % 5
+                        }
+                        Choice::Wind => self.settings.atmosphere.moving ^= true,
+                        Choice::Haze => {
+                            self.settings.atmosphere.haze = (self.settings.atmosphere.haze + 1) % 5
+                        }
+                        Choice::Ambient => {
+                            self.settings.atmosphere.ambient =
+                                (self.settings.atmosphere.ambient + 1) % 5
+                        }
+                        Choice::ResetSky => self.settings.atmosphere = Default::default(),
                         Choice::Labels => self.settings.labels = !self.settings.labels,
                         Choice::Poco => self.settings = Settings::poco(),
                         Choice::Options => self.tuning = true,
@@ -269,6 +283,12 @@ impl Monitor {
                     if matches!(
                         key,
                         Choice::Setting(_)
+                            | Choice::Atmosphere
+                            | Choice::Clouds
+                            | Choice::Wind
+                            | Choice::Haze
+                            | Choice::Ambient
+                            | Choice::ResetSky
                             | Choice::Labels
                             | Choice::Poco
                             | Choice::Shadows
@@ -421,6 +441,10 @@ impl Monitor {
 
     pub fn materials(&self) -> (bool, bool) {
         (self.settings.pbr, self.settings.normals)
+    }
+
+    pub fn atmosphere(&self) -> crate::atmosphere::Atmosphere {
+        self.settings.atmosphere
     }
 
     pub fn effects(&self) -> u32 {
@@ -624,4 +648,33 @@ fn poco_f3() -> bool {
     let length =
         unsafe { __system_property_get(c"ro.product.model".as_ptr(), buffer.as_mut_ptr().cast()) };
     length > 0 && matches!(&buffer[..length as usize], b"M2012K11AG" | b"POCO F3")
+}
+
+#[test]
+fn reset_sky_keeps_other_preferences() {
+    let mut m = Monitor::new(None);
+    let layout = Layout::new(vec2(2400., 1080.), Vec2::ZERO, Vec2::ZERO);
+    let before = m.settings;
+    m.open();
+    for choice in [
+        Choice::Options,
+        Choice::Atmosphere,
+        Choice::Wind,
+        Choice::Haze,
+        Choice::Clouds,
+        Choice::Ambient,
+        Choice::ResetSky,
+    ] {
+        let p = menu::center(layout, choice);
+        m.touch(layout, Touch::Down, 1, p);
+        assert_eq!(m.touch(layout, Touch::Up, 1, p), Some(choice));
+        if choice == Choice::Ambient {
+            assert_ne!(m.atmosphere(), before.atmosphere);
+            assert!(!m.atmosphere().enabled && !m.atmosphere().moving);
+            assert_eq!(m.atmosphere().coverage, 3);
+            assert_eq!(m.atmosphere().haze, 3);
+            assert_eq!(m.atmosphere().ambient, 3);
+        }
+    }
+    assert_eq!(m.settings, before);
 }

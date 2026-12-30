@@ -1,4 +1,5 @@
 mod adaptive;
+mod atmosphere;
 mod benchmark;
 mod dialog;
 mod input;
@@ -55,6 +56,7 @@ struct Game {
     monitor: Monitor,
     benchmark: Option<benchmark::Benchmark>,
     adaptive: adaptive::Adaptive,
+    wind: atmosphere::Wind,
     pacer: adaptive::Pacer,
     work_start: Option<Instant>,
     checkpoint: Option<Instant>,
@@ -143,6 +145,7 @@ impl Game {
             monitor: Monitor::new(None),
             benchmark: None,
             adaptive: adaptive::Adaptive::default(),
+            wind: Default::default(),
             pacer: adaptive::Pacer::default(),
             work_start: None,
             checkpoint: None,
@@ -172,6 +175,7 @@ impl Game {
     fn change(&mut self, event: Event) {
         self.pacer.reset();
         self.adaptive.pause();
+        self.wind.pause();
         self.work_start = None;
         self.cancel_with(&format!("{event:?}"));
         let was_active = self.state.active();
@@ -625,6 +629,7 @@ impl Game {
             .as_ref()
             .map(Renderer::material_status)
             .unwrap_or_default();
+        let text = format!("{text}\nAtmosphere {:?}", self.monitor.atmosphere());
         let text = format!(
             "{text}\nMaterials {materials}\n{}\nSurface {:?} / HUD {:?}..{:?}",
             self.window.info.summary(),
@@ -737,7 +742,17 @@ impl Game {
         self.scene.add_overlay(overlay);
         let (vertices, nodes) = self.scene.data();
         let (pbr, normals, effects) = self.material_selection();
+        let weather = self.monitor.atmosphere();
+        let phase = self.wind.phase(
+            Instant::now(),
+            weather.moving && !self.monitor.menu && mode == scene::Mode::K3 && weather.enabled,
+        );
         let renderer = self.renderer.as_mut().unwrap();
+        renderer.atmosphere(if mode == scene::Mode::K3 {
+            weather.control(phase)
+        } else {
+            None
+        });
         renderer.materials(mode == scene::Mode::K3 && pbr, normals, effects);
         renderer.lighting(shadows, self.monitor.sun);
         renderer.temporal(options.temporal && !reduced && !self.monitor.menu);
@@ -797,7 +812,7 @@ impl Game {
                 self.write_report(&dir, "shadow-test.txt", &self.bench_result);
                 if self.long_result {
                     self.write_report(&dir, "poco-60-long.txt", &self.bench_result);
-                } else if self.bench_result.starts_with("K3.010 RC4 build 14 / POCO") {
+                } else if self.bench_result.starts_with("K3.011 build 15 / POCO") {
                     self.write_report(&dir, "poco-60.txt", &self.bench_result);
                 }
             }
