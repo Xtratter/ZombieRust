@@ -35,10 +35,16 @@ pub enum Choice {
     Materials,
     Normals,
     MaterialTest,
+    Verify,
+    Long60,
+    Copy60,
+    Workshop,
+    Labels,
+    Poco,
     Effect(u8),
 }
 
-const KEYS: [Choice; 28] = [
+const KEYS: [Choice; 32] = [
     Choice::Setting(0),
     Choice::Setting(1),
     Choice::Setting(2),
@@ -53,6 +59,8 @@ const KEYS: [Choice; 28] = [
     Choice::Setting(11),
     Choice::Setting(12),
     Choice::Setting(13),
+    Choice::Workshop,
+    Choice::Labels,
     Choice::View,
     Choice::Brake,
     Choice::Shadows,
@@ -62,6 +70,8 @@ const KEYS: [Choice; 28] = [
     Choice::Materials,
     Choice::Normals,
     Choice::MaterialTest,
+    Choice::Verify,
+    Choice::Poco,
     Choice::Options,
     Choice::Benchmark,
     Choice::Copy,
@@ -69,7 +79,7 @@ const KEYS: [Choice; 28] = [
     Choice::Close,
 ];
 
-const TUNING: [Choice; 18] = [
+const TUNING: [Choice; 20] = [
     Choice::Target,
     Choice::Priority,
     Choice::Load,
@@ -85,6 +95,8 @@ const TUNING: [Choice; 18] = [
     Choice::Effect(8),
     Choice::Reset,
     Choice::Endurance,
+    Choice::Long60,
+    Choice::Copy60,
     Choice::Benchmark,
     Choice::Copy,
     Choice::Back,
@@ -93,7 +105,11 @@ const TUNING: [Choice; 18] = [
 fn bounds(layout: Layout, index: usize, tuning: bool) -> (Vec2, Vec2) {
     let area = layout.safe_max - layout.safe_min;
     let width = (area.x * 0.42).min(layout.unit * 0.76);
-    let rows = if tuning { TUNING.len() / 2 } else { ROWS };
+    let rows = if tuning {
+        TUNING.len() / 2
+    } else {
+        KEYS.len() / 2
+    };
     let gap = 0.92 / rows as f32;
     let height = area.y * gap * 0.92;
     let left = layout.safe_min.x + area.x * 0.5 - width - layout.unit * 0.01;
@@ -175,6 +191,12 @@ pub fn render(
                 format!("МАТЕРИАЛЫ  {}", if s.pbr { "PBR" } else { "КЛАССИКА 009" })
             }
             Choice::Normals => format!("НОРМАЛИ  {}", state(s.normals)),
+            Choice::Long60 => "POCO F3 60 / 10 МИН".to_owned(),
+            Choice::Copy60 => "КОПИРОВАТЬ 60 FPS".to_owned(),
+            Choice::Verify => "ПРОВЕРКА 60 FPS".to_owned(),
+            Choice::Poco => "POCO F3 60".to_owned(),
+            Choice::Workshop => "К МАТЕРИАЛАМ / НАЗАД".to_owned(),
+            Choice::Labels => format!("ОБРАЗЦЫ  {}", state(s.labels)),
             Choice::MaterialTest => "ТЕСТ МАТЕРИАЛОВ".to_owned(),
             Choice::Copy => "КОПИРОВАТЬ ТЕСТ".to_owned(),
             Choice::Options => "КАЧЕСТВО И FPS".to_owned(),
@@ -231,7 +253,13 @@ pub fn render(
         let color = match key {
             Choice::Close | Choice::Back | Choice::Options => vec3(0.12, 0.43, 0.40),
             Choice::Diagnostics => vec3(0.16, 0.35, 0.55),
-            Choice::Benchmark | Choice::MaterialTest | Choice::Materials | Choice::Normals
+            Choice::Benchmark
+            | Choice::MaterialTest
+            | Choice::Materials
+            | Choice::Normals
+            | Choice::Workshop
+            | Choice::Verify
+            | Choice::Long60
                 if mode == Mode::K2 =>
             {
                 vec3(0.18, 0.20, 0.22)
@@ -264,7 +292,7 @@ fn menu_buttons_are_separate_and_reachable() {
         assert!(a.cmpge(layout.safe_min).all() && b.cmple(layout.safe_max).all());
         assert_eq!(hit(layout, (a + b) * 0.5, false), Some(key));
     }
-    assert!(font.vertices.len() < 2400);
+    assert!(font.vertices.len() < 3000);
 }
 
 #[cfg(test)]

@@ -20,6 +20,7 @@ pub struct Settings {
     pub pbr: bool,
     pub normals: bool,
     pub effects: u8,
+    pub labels: bool,
 }
 
 impl Default for Settings {
@@ -36,6 +37,7 @@ impl Default for Settings {
             pbr: true,
             normals: true,
             effects: 15,
+            labels: false,
         }
     }
 }
@@ -57,6 +59,14 @@ impl Settings {
         self.enabled && self.mask & bit != 0
     }
 
+    pub fn poco() -> Self {
+        let mut settings = Self::default();
+        settings.shadows = Shadows::Adaptive;
+        settings.options = Options::poco();
+        settings
+    }
+
+    #[cfg(test)]
     pub fn load(path: &Path) -> Self {
         fs::read_to_string(path)
             .ok()
@@ -64,7 +74,7 @@ impl Settings {
             .unwrap_or_default()
     }
 
-    fn parse(raw: &str) -> Option<Self> {
+    pub(super) fn parse(raw: &str) -> Option<Self> {
         let mut fields = raw.split_whitespace();
         let version = fields.next()?;
         let enabled = match fields.next()? {
@@ -79,7 +89,7 @@ impl Settings {
         let rate = fields.next()?.parse().ok()?;
         let shadows = match version {
             "v1" => Shadows::default(),
-            "v2" | "v3" | "v4" | "v5" => match fields.next()? {
+            "v2" | "v3" | "v4" | "v5" | "v6" => match fields.next()? {
                 "0" => Shadows::Off,
                 "1" => Shadows::Eco,
                 "2" => Shadows::Quality,
@@ -95,7 +105,7 @@ impl Settings {
             "1" => Some(true),
             _ => None,
         };
-        if matches!(version, "v3" | "v4" | "v5") {
+        if matches!(version, "v3" | "v4" | "v5" | "v6") {
             options = Options {
                 target: fields.next()?.parse().ok()?,
                 priority: fields.next()?.parse().ok()?,
@@ -116,15 +126,20 @@ impl Settings {
                 return None;
             }
         }
-        let (pbr, normals) = if matches!(version, "v4" | "v5") {
+        let (pbr, normals) = if matches!(version, "v4" | "v5" | "v6") {
             (boolean(fields.next()?)?, boolean(fields.next()?)?)
         } else {
             (true, true)
         };
-        let effects = if version == "v5" {
+        let effects = if matches!(version, "v5" | "v6") {
             fields.next()?.parse().ok()?
         } else {
             15
+        };
+        let labels = if version == "v6" {
+            boolean(fields.next()?)?
+        } else {
+            false
         };
         if effects > 15
             || mask > 0x1ff
@@ -145,6 +160,7 @@ impl Settings {
             pbr,
             normals,
             effects,
+            labels,
         })
     }
 
@@ -153,7 +169,7 @@ impl Settings {
         fs::write(
             &temp,
             format!(
-                "v5 {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+                "v6 {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
                 self.enabled as u8,
                 self.mask,
                 self.size,
@@ -172,7 +188,8 @@ impl Settings {
                 self.options.temporal as u8,
                 self.pbr as u8,
                 self.normals as u8,
-                self.effects
+                self.effects,
+                self.labels as u8
             ),
         )?;
         fs::rename(temp, path)
@@ -260,4 +277,15 @@ fn v3_migration_and_limits() {
     assert!(saved.options.thermal && saved.options.load && saved.options.allow_pcss);
     assert!(Settings::parse("v3 1 511 1 2 0 0 4 3 2 1 1 2 3 1 1 0").is_none());
     assert!(Settings::parse("v3 1 511 1 2 0 0 4 8 2 1 1 2 1 3 1 0").is_none());
+}
+
+#[test]
+fn profile_defaults_and_legacy_choice() {
+    let a = Settings::poco();
+    assert_eq!(a.options.hz(), 60);
+    assert_eq!(a.shadows, Shadows::Adaptive);
+    let b = Settings::parse("v5 1 511 1 2 0 0 3 0 1 0 0 1 0 3 0 0 0 1 7").unwrap();
+    assert_eq!(b.options.hz(), 0);
+    assert_eq!(b.shadows, Shadows::Ray);
+    assert!(!b.pbr);
 }

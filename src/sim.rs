@@ -49,7 +49,7 @@ pub struct Stop {
     deceleration: f32,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Pose {
     pub feet: Vec3,
     pub yaw: f32,

@@ -13,6 +13,7 @@ mod sim;
 mod state;
 mod sun;
 mod trace;
+mod verify;
 mod vulkan;
 
 use android_activity::{
@@ -33,10 +34,14 @@ use vulkan::{Frame, Renderer};
 struct Game {
     state: State,
     level: Level,
+    other_level: Level,
     scene: Scene,
     other_scene: Scene,
     player: Player,
     previous: Pose,
+    return_player: Option<Player>,
+    long_result: bool,
+    copy_short: bool,
     input: Input,
     info_press: Option<(i32, Instant, bool, f32)>,
     monitor: Monitor,
@@ -85,14 +90,19 @@ impl Game {
     }
 
     fn with_ids(process: u64, instance: u64, in_process: u64) -> Self {
-        let level = Level::new();
+        let level = Level::with_workshop();
         let scene = Scene::yard(&level);
-        let other_scene = Scene::new(&level);
+        let other_level = Level::new();
+        let other_scene = Scene::new(&other_level);
         let player = Player::new(&level, 20. / 9.);
         Self {
             state: State::default(),
             previous: player.pose,
+            return_player: None,
+            long_result: false,
+            copy_short: false,
             level,
+            other_level,
             scene,
             other_scene,
             player,
@@ -186,12 +196,37 @@ impl Game {
         if self.monitor.menu {
             match self.monitor.touch(self.layout, action, id, pos) {
                 Some(Choice::View) => self.toggle_view(),
+                Some(Choice::Workshop) if self.scene.mode == scene::Mode::K3 => {
+                    let player = if let Some(saved) = self.return_player.take() {
+                        saved
+                    } else {
+                        let mut next = Player::new(&self.level, self.player.aspect);
+                        next.profile = self.player.profile;
+                        next.pose = scene::workshop::overview(&self.level, self.player.aspect);
+                        self.return_player = Some(std::mem::replace(&mut self.player, next));
+                        self.monitor.close();
+                        self.previous = self.player.pose;
+                        self.last_tick = None;
+                        self.sample.restart();
+                        return;
+                    };
+                    self.player = player;
+                    self.previous = self.player.pose;
+                    self.last_tick = None;
+                    self.monitor.close();
+                    self.sample.restart();
+                }
                 Some(Choice::Brake) if self.player.at_rest() => self.toggle_brake(),
                 Some(Choice::Diagnostics) => self.input.info = true,
                 Some(Choice::Copy) => self.copy_result = true,
-                Some(key @ (Choice::Benchmark | Choice::Endurance | Choice::MaterialTest))
-                    if self.scene.mode == scene::Mode::K3 =>
-                {
+                Some(Choice::Copy60) => self.copy_short = true,
+                Some(
+                    key @ (Choice::Benchmark
+                    | Choice::Endurance
+                    | Choice::MaterialTest
+                    | Choice::Verify
+                    | Choice::Long60),
+                ) if self.scene.mode == scene::Mode::K3 => {
                     let mut bench = benchmark::Benchmark::new(&self.level, self.player.aspect);
                     bench.set_budget(
                         self.monitor
@@ -200,12 +235,17 @@ impl Game {
                     );
                     if key == Choice::Endurance {
                         bench.endurance();
+                    } else if key == Choice::Long60 {
+                        bench.verify(&self.level, self.player.aspect, true);
+                    } else if key == Choice::Verify {
+                        bench.verify(&self.level, self.player.aspect, false);
                     } else if key == Choice::MaterialTest {
                         bench.materials();
                     }
+                    self.long_result = key == Choice::Long60;
                     self.benchmark = Some(bench);
                     self.adaptive.reset(self.options());
-                    if key == Choice::Endurance {
+                    if matches!(key, Choice::Endurance | Choice::Long60) {
                         let options = self.options();
                         let mode = self.adaptive.mode(options, sun::Shadows::Adaptive);
                         self.benchmark
@@ -220,7 +260,8 @@ impl Game {
                     self.sample = Sample::default();
                 }
                 Some(
-                    Choice::Shadows
+                    Choice::Poco
+                    | Choice::Shadows
                     | Choice::Azimuth
                     | Choice::Elevation
                     | Choice::Radius
@@ -279,7 +320,12 @@ impl Game {
     }
 
     fn toggle_view(&mut self) {
+        if let Some(saved) = self.return_player.take() {
+            self.player = saved;
+            self.previous = self.player.pose;
+        }
         std::mem::swap(&mut self.scene, &mut self.other_scene);
+        std::mem::swap(&mut self.level, &mut self.other_level);
         self.sample = Sample::default();
     }
 
@@ -297,7 +343,13 @@ impl Game {
     fn options(&self) -> adaptive::Options {
         let mut options = self.monitor.options();
         if let Some(test) = &self.benchmark {
-            if test.long() {
+            if let Some(check) = &test.check {
+                options = adaptive::Options::poco();
+                if !check.long() {
+                    options.thermal = false;
+                    options.load = false;
+                }
+            } else if test.long() {
                 if !options.thermal && !options.load {
                     options.thermal = true;
                     options.load = true;
@@ -482,6 +534,13 @@ impl Game {
             .map(Renderer::material_status)
             .unwrap_or_default();
         let text = format!("{text}\nMaterials {materials}");
+        let refresh_ns = self.renderer.as_ref().and_then(Renderer::period);
+        let compatibility = match refresh_ns {
+            Some(ns) if adaptive::compatible_period(ns).is_some() => "compatible",
+            Some(_) => "incompatible",
+            None => "unknown",
+        };
+        let text = format!("{text}\n60 FPS display {refresh_ns:?} ns / {compatibility}");
         let text = if self.bench_result.is_empty() {
             text
         } else {
@@ -546,9 +605,11 @@ impl Game {
             selected
         };
         let options = self.options();
-        let reduced = self.adaptive.aux_reduced && selected == sun::Shadows::Adaptive;
+        let reduced =
+            options.load && self.adaptive.aux_reduced && selected == sun::Shadows::Adaptive;
         self.monitor
             .actual(shadows, selected, options.hz(), reduced);
+        self.monitor.selected(pose, mode);
         let overlay = self.monitor.vertices(
             self.layout,
             mode,
@@ -562,7 +623,9 @@ impl Game {
         renderer.materials(mode == scene::Mode::K3 && pbr, normals, effects);
         renderer.lighting(shadows, self.monitor.sun);
         renderer.temporal(options.temporal && !reduced && !self.monitor.menu);
-        renderer.track_frames(self.monitor.track_frames());
+        let checking = self.benchmark.as_ref().is_some_and(|b| b.check.is_some());
+        renderer.measure(checking);
+        renderer.track_frames(checking || self.monitor.track_frames());
         renderer.draw(
             vertices,
             nodes,
@@ -575,6 +638,9 @@ impl Game {
     }
 
     fn material_selection(&self) -> (bool, bool, u32) {
+        if self.benchmark.as_ref().is_some_and(|b| b.check.is_some()) {
+            return (true, true, 15);
+        }
         if let Some(pbr) = self.benchmark.as_ref().and_then(benchmark::Benchmark::pbr) {
             return (pbr, true, 15);
         }
@@ -586,6 +652,11 @@ impl Game {
         if std::mem::take(&mut self.save_result) {
             if let Some(dir) = app.internal_data_path() {
                 let _ = std::fs::write(dir.join("shadow-test.txt"), &self.bench_result);
+                if self.long_result {
+                    let _ = std::fs::write(dir.join("poco-60-long.txt"), &self.bench_result);
+                } else if self.bench_result.starts_with("K3.010 RC3 build 13 / POCO") {
+                    let _ = std::fs::write(dir.join("poco-60.txt"), &self.bench_result);
+                }
             }
         }
         if !self.state.active() || self.failed {
@@ -597,11 +668,14 @@ impl Game {
         self.monitor
             .set_active_for(self.focused && !self.monitor.menu, self.benchmark.is_some());
         let now = Instant::now();
-        self.pacer.configure(if self.monitor.menu {
-            0
-        } else {
-            self.options().hz()
-        });
+        self.pacer.sync(
+            if self.monitor.menu {
+                0
+            } else {
+                self.options().hz()
+            },
+            self.renderer.as_ref().and_then(Renderer::period),
+        );
         if !self.pacer.remaining(now).is_zero() {
             return;
         }
@@ -618,11 +692,25 @@ impl Game {
             {
                 if let Some(path) = app.internal_data_path() {
                     let _ = std::fs::write(
-                        path.join("shadow-test.txt"),
+                        path.join(if self.long_result {
+                            "poco-60-long.txt"
+                        } else {
+                            "shadow-test.txt"
+                        }),
                         format!("{}\nIncomplete / checkpoint", bench.snapshot()),
                     );
                 }
                 self.checkpoint = Some(now);
+            }
+        }
+        if std::mem::take(&mut self.copy_short) {
+            if let Some(text) = app
+                .internal_data_path()
+                .and_then(|dir| std::fs::read_to_string(dir.join("poco-60.txt")).ok())
+            {
+                dialog::copy(app, &text);
+            } else {
+                dialog::show(app, "Сначала запустите Проверку 60 FPS");
             }
         }
         if std::mem::take(&mut self.copy_result) {
@@ -666,6 +754,9 @@ impl Game {
                     }
                     if let Some(test) = &mut self.benchmark {
                         test.observe(self.monitor.reading());
+                        if let Some(check) = &mut test.check {
+                            self.renderer.as_mut().unwrap().sample(check);
+                        }
                         let status = self
                             .renderer
                             .as_ref()
@@ -682,7 +773,26 @@ impl Game {
                         } else {
                             status
                         };
-                        if let Some(report) = test.record(now, self.counts, status) {
+                        let completed = if let Some(check) = &mut test.check {
+                            let renderer = self.renderer.as_ref().unwrap();
+                            let status = if renderer.pbr_active() && !status.starts_with("OFF") {
+                                format!("{status}\n{}", renderer.material_frame())
+                            } else {
+                                format!("OFF / {status}")
+                            };
+                            check.record(
+                                now,
+                                self.counts,
+                                self.pacer.last_wait,
+                                self.monitor.reading(),
+                                &status,
+                                self.adaptive.mode(opt, sun::Shadows::Adaptive).short(),
+                                self.adaptive.reason,
+                            )
+                        } else {
+                            test.record(now, self.counts, status)
+                        };
+                        if let Some(report) = completed {
                             self.bench_result = report;
                             self.save_result = true;
                             self.benchmark = None;
@@ -700,7 +810,11 @@ impl Game {
                         self.sample.record(now, self.counts);
                     }
                     if let Some(period) = self.monitor.present(now) {
-                        let rate = self.renderer.as_mut().and_then(|r| r.display_rate(period));
+                        let rate = if self.benchmark.as_ref().is_some_and(|b| b.check.is_some()) {
+                            None
+                        } else {
+                            self.renderer.as_mut().and_then(|r| r.display_rate(period))
+                        };
                         self.monitor.display_rate(rate);
                     }
                 }
@@ -1196,4 +1310,53 @@ fn shadow_menu_resets_sample_and_benchmark_preserves_player() {
     tap(&mut game, Choice::View);
     tap(&mut game, Choice::Benchmark);
     assert!(game.benchmark.is_none() && game.monitor.menu);
+}
+
+#[test]
+fn workshop_and_profile_restore() {
+    let mut game = Game::with_ids(1, 1, 1);
+    game.change(Event::Window(true));
+    game.change(Event::Resume);
+    let now = Instant::now();
+    let tap = |g: &mut Game, key| {
+        let pos = monitor::menu_center(g.layout, key);
+        g.touch(Touch::Down, 1, pos, now);
+        g.touch(Touch::Up, 1, pos, now + Duration::from_millis(60));
+    };
+    game.enter_menu();
+    let original = game.player.pose;
+    tap(&mut game, Choice::Workshop);
+    assert_ne!(game.player.pose.feet, original.feet);
+    game.enter_menu();
+    tap(&mut game, Choice::Workshop);
+    assert_eq!(game.player.pose.feet, original.feet);
+    game.enter_menu();
+    tap(&mut game, Choice::Materials);
+    let saved = game.monitor.options();
+    tap(&mut game, Choice::Verify);
+    assert_eq!(game.options().hz(), 60);
+    assert!(!game.options().thermal && !game.options().load && !game.options().temporal);
+    assert_eq!(game.material_selection(), (true, true, 15));
+    game.change(Event::Pause);
+    assert_eq!(game.monitor.options(), saved);
+    assert!(!game.monitor.materials().0);
+    assert!(game.bench_result.contains("Incomplete"));
+}
+
+#[test]
+fn long_profile_keeps_saved_selection() {
+    let mut game = Game::with_ids(1, 1, 1);
+    game.change(Event::Window(true));
+    game.change(Event::Resume);
+    game.enter_menu();
+    let now = Instant::now();
+    for key in [Choice::Options, Choice::Long60] {
+        let pos = monitor::menu_center(game.layout, key);
+        game.touch(Touch::Down, 1, pos, now);
+        game.touch(Touch::Up, 1, pos, now + Duration::from_millis(60));
+    }
+    assert!(game.long_result);
+    assert_eq!(game.options(), adaptive::Options::poco());
+    game.change(Event::Pause);
+    assert_eq!(game.options(), adaptive::Options::default());
 }

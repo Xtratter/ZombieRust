@@ -10,7 +10,7 @@ use crate::{
     sim::Profile,
 };
 use font::Font;
-use glam::Vec2;
+use glam::{Vec2, vec2};
 use hardware::{HARDWARE, Reading, Worker};
 pub use menu::Choice;
 #[cfg(test)]
@@ -22,7 +22,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: &str = "0.3.5-K3 #010 RC2";
+const VERSION: &str = "0.3.5-K3 #010 RC3";
 
 #[derive(Default)]
 struct Rate {
@@ -110,11 +110,22 @@ pub struct Monitor {
     tuning: bool,
     hud: (Shadows, Shadows, u32, bool),
     mask: u16,
+    label: Option<&'static str>,
 }
 
 impl Monitor {
     pub fn new(path: Option<PathBuf>) -> Self {
-        let settings = path.as_deref().map(Settings::load).unwrap_or_default();
+        let settings = path
+            .as_deref()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|raw| Settings::parse(&raw))
+            .unwrap_or_else(|| {
+                if path.is_some() && poco_f3() {
+                    Settings::poco()
+                } else {
+                    Settings::default()
+                }
+            });
         Self {
             settings,
             path,
@@ -138,6 +149,7 @@ impl Monitor {
                 false,
             ),
             mask: 0,
+            label: None,
         }
     }
 
@@ -219,6 +231,8 @@ impl Monitor {
                 if menu::hit(layout, pos, self.tuning) == Some(key) {
                     let options = &mut self.settings.options;
                     match key {
+                        Choice::Labels => self.settings.labels = !self.settings.labels,
+                        Choice::Poco => self.settings = Settings::poco(),
                         Choice::Options => self.tuning = true,
                         Choice::Materials => self.settings.pbr = !self.settings.pbr,
                         Choice::Normals => self.settings.normals = !self.settings.normals,
@@ -253,6 +267,8 @@ impl Monitor {
                     if matches!(
                         key,
                         Choice::Setting(_)
+                            | Choice::Labels
+                            | Choice::Poco
                             | Choice::Shadows
                             | Choice::Materials
                             | Choice::Normals
@@ -282,6 +298,18 @@ impl Monitor {
         None
     }
 
+    pub fn selected(&mut self, pose: crate::sim::Pose, mode: Mode) {
+        let label = if self.settings.labels && mode == Mode::K3 && self.settings.pbr {
+            crate::scene::workshop::selected(pose)
+        } else {
+            None
+        };
+        if self.label != label {
+            self.label = label;
+            self.dirty = true;
+        }
+    }
+
     pub fn vertices(
         &mut self,
         layout: Layout,
@@ -300,7 +328,7 @@ impl Monitor {
                 self.dirty = true;
             }
         }
-        if !self.active && !self.menu {
+        if !self.active && !self.menu && self.label.is_none() {
             return &[];
         }
         if self.dirty {
@@ -341,6 +369,23 @@ impl Monitor {
                     self.text.push_str(" SUB");
                 }
                 self.font.render(layout, self.settings, &self.text);
+                if !self.active {
+                    self.font.vertices.clear();
+                }
+                if let Some(label) = self.label {
+                    let center = vec2(
+                        layout.screen.x * 0.5,
+                        layout.safe_min.y + layout.unit * 0.07,
+                    );
+                    let half = vec2(0.23, 0.04) * layout.unit;
+                    self.font.button(
+                        layout,
+                        center - half,
+                        center + half,
+                        label,
+                        glam::vec3(0.09, 0.25, 0.31),
+                    );
+                }
             }
             self.dirty = false;
         }
@@ -555,4 +600,17 @@ fn monitor_cpu_cost() {
         average[1] - average[0],
         100. * (average[1] / average[0] - 1.)
     );
+}
+
+fn poco_f3() -> bool {
+    unsafe extern "C" {
+        fn __system_property_get(
+            name: *const std::ffi::c_char,
+            value: *mut std::ffi::c_char,
+        ) -> i32;
+    }
+    let mut buffer = [0u8; 92];
+    let length =
+        unsafe { __system_property_get(c"ro.product.model".as_ptr(), buffer.as_mut_ptr().cast()) };
+    length > 0 && matches!(&buffer[..length as usize], b"M2012K11AG" | b"POCO F3")
 }

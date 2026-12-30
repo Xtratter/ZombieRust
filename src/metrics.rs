@@ -23,6 +23,16 @@ impl Stage {
         }
     }
 
+    pub fn delta(self, first: Self) -> Self {
+        Self {
+            ok: self.ok - first.ok,
+            sub: self.sub - first.sub,
+            retry: self.retry - first.retry,
+            outdated: self.outdated - first.outdated,
+            lost: self.lost - first.lost,
+            other: self.other - first.other,
+        }
+    }
     fn share(self, first: Self) -> f64 {
         let sub = self.sub - first.sub;
         let count = self.ok - first.ok + sub;

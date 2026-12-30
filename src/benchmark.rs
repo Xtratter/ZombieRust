@@ -23,6 +23,8 @@ const MATERIAL_ORDER: [bool; 4] = [false, true, true, false];
 
 pub struct Benchmark {
     poses: Vec<Pose>,
+    workshop: Vec<Pose>,
+    pub check: Option<crate::verify::Check>,
     start: Option<Instant>,
     phase: usize,
     sample: Sample,
@@ -82,6 +84,8 @@ impl Benchmark {
     pub fn new(level: &Level, aspect: f32) -> Self {
         Self {
             poses: route(level, aspect),
+            workshop: Vec::new(),
+            check: None,
             start: None,
             phase: 0,
             sample: Sample::default(),
@@ -100,11 +104,17 @@ impl Benchmark {
         }
     }
 
+    pub fn verify(&mut self, level: &Level, aspect: f32, long: bool) {
+        self.workshop = crate::scene::workshop::route(level, aspect);
+        self.check = Some(crate::verify::Check::new(long));
+        self.endurance = long;
+        self.current = Shadows::Adaptive;
+    }
     pub fn set_budget(&mut self, budget: std::time::Duration) {
         self.sample.budget = Some(budget);
     }
     pub fn mode(&self) -> Shadows {
-        if self.endurance || self.materials {
+        if self.endurance || self.materials || self.check.is_some() {
             return self.current;
         }
         ORDER[self.phase]
@@ -118,7 +128,7 @@ impl Benchmark {
     pub fn materials(&mut self) {
         self.materials = true;
         self.report =
-            "K3.010 RC2 / build 12 / material test / SUBMIT / RT 009 / 5s + 30s\n".to_owned();
+            "K3.010 RC3 / build 13 / material test / SUBMIT / RT 009 / 5s + 30s\n".to_owned();
     }
 
     pub fn pbr(&self) -> Option<bool> {
@@ -161,6 +171,9 @@ impl Benchmark {
     }
 
     pub fn interrupted(&mut self, counts: Counts) -> String {
+        if let Some(check) = &mut self.check {
+            return check.interrupt("cancel / pause / surface");
+        }
         self.sample.interrupt(counts);
         format!(
             "{}\nIncomplete / {}\n{}\n{}",
@@ -172,10 +185,17 @@ impl Benchmark {
     }
 
     pub fn snapshot(&self) -> &str {
-        &self.report
+        self.check.as_ref().map_or(&self.report, |c| c.snapshot())
     }
 
     pub fn pose(&self, now: Instant) -> Pose {
+        if let Some(check) = &self.check {
+            let index = check.tick(now);
+            if check.workshop(now) {
+                return self.workshop[index];
+            }
+            return self.poses[index];
+        }
         let seconds = self.start.map_or(0., |start| {
             now.saturating_duration_since(start).as_secs_f64()
         });
@@ -473,4 +493,17 @@ fn paired_samples_reverse_when_over_limit() {
             assert_eq!(test.phase, phase + 1);
         }
     }
+}
+
+#[test]
+fn seventeen_route_points_with_workshop() {
+    let level = Level::with_workshop();
+    let new = route(&level, 20. / 9.);
+    let control = route(&Level::new(), 20. / 9.);
+    for i in [
+        0, 60, 119, 120, 150, 210, 270, 330, 360, 450, 510, 570, 630, 686, 756, 810, 899,
+    ] {
+        assert_eq!(new[i], control[i], "{i}");
+    }
+    assert_eq!(new, control);
 }

@@ -226,6 +226,13 @@ pub struct Renderer {
     swap: khr::swapchain::Device,
     timing: Option<display_timing::Device>,
     refresh_hz: Option<u32>,
+    period: Option<u64>,
+    bits: u32,
+    tick_ns: f64,
+    measured: bool,
+    gpu_time: Option<Duration>,
+    acquire_time: Duration,
+    present_time: Duration,
     acquire_code: Option<i32>,
     present_code: Option<i32>,
     last_caps: Option<(u32, u32, u32)>,
@@ -289,6 +296,15 @@ impl Renderer {
             ));
             let swap = khr::swapchain::Device::new(&surface.instance, &device);
             let queue = device.get_device_queue(family, 0);
+            let surface_bits = surface
+                .instance
+                .get_physical_device_queue_family_properties(gpu)[family as usize]
+                .timestamp_valid_bits;
+            let tick_ns = surface
+                .instance
+                .get_physical_device_properties(gpu)
+                .limits
+                .timestamp_period as f64;
             let mut renderer = Self {
                 surface,
                 gpu,
@@ -297,6 +313,13 @@ impl Renderer {
                 swap,
                 timing,
                 refresh_hz: None,
+                period: None,
+                bits: surface_bits,
+                tick_ns,
+                measured: false,
+                gpu_time: None,
+                acquire_time: Duration::ZERO,
+                present_time: Duration::ZERO,
                 acquire_code: None,
                 present_code: None,
                 last_caps: None,
@@ -486,6 +509,7 @@ impl Renderer {
             if let Some(timing) = &self.timing {
                 if let Ok(refresh) = timing.get_refresh_cycle_duration(self.chain) {
                     if refresh.refresh_duration > 0 {
+                        self.period = Some(refresh.refresh_duration);
                         self.refresh_hz =
                             Some((1e9 / refresh.refresh_duration as f64).round() as u32);
                         info.push_str(&format!(
@@ -617,6 +641,60 @@ pub(crate) fn main_pass(
 }
 
 impl Renderer {
+    pub fn period(&self) -> Option<u64> {
+        self.period
+    }
+
+    pub fn measure(&mut self, enabled: bool) {
+        if enabled && self.graphics.timing.is_none() && self.bits > 0 && self.tick_ns > 0. {
+            self.graphics.timing = unsafe {
+                self.device.create_query_pool(
+                    &vk::QueryPoolCreateInfo::default()
+                        .query_type(vk::QueryType::TIMESTAMP)
+                        .query_count(4),
+                    None,
+                )
+            }
+            .ok();
+        }
+        self.measured = enabled && self.graphics.timing.is_some();
+        if !enabled {
+            self.gpu_time = None;
+        }
+    }
+
+    pub fn sample(&mut self, check: &mut crate::verify::Check) {
+        if let Some(timing) = self.timing.as_ref() {
+            self.period = unsafe { timing.get_refresh_cycle_duration(self.chain) }
+                .ok()
+                .map(|r| r.refresh_duration)
+                .filter(|&ns| ns > 0);
+            let mut records = [vk::PastPresentationTimingGOOGLE::default(); 128];
+            let mut count = records.len() as u32;
+            let result = unsafe {
+                (timing.fp().get_past_presentation_timing_google)(
+                    timing.device(),
+                    self.chain,
+                    &mut count,
+                    records.as_mut_ptr(),
+                )
+            };
+            if result == vk::Result::SUCCESS && count as usize <= records.len() {
+                check.history(self.history.sent, &records[..count as usize]);
+            } else {
+                check.history_error();
+            }
+        }
+        check.frame(
+            self.history.sent,
+            self.period,
+            self.extent,
+            self.gpu_time,
+            self.acquire_time,
+            self.present_time,
+        );
+    }
+
     pub fn track_frames(&mut self, enabled: bool) {
         self.tracking = enabled && self.timing.is_some();
         if !self.tracking {
@@ -696,6 +774,17 @@ impl Renderer {
             if !self.device.get_fence_status(self.fence)? {
                 return Err(vk::Result::NOT_READY);
             }
+            if self.measured {
+                let mut values = [0u64; 4];
+                self.gpu_time = self.graphics.timing.and_then(|pool| {
+                    self.device
+                        .get_query_pool_results(pool, 0, &mut values, vk::QueryResultFlags::TYPE_64)
+                        .ok()?;
+                    let mask = u64::MAX >> (64 - self.bits);
+                    let ticks = values[3].wrapping_sub(values[0]) & mask;
+                    (ticks > 0).then(|| Duration::from_secs_f64(ticks as f64 * self.tick_ns / 1e9))
+                });
+            }
             let shadows = if mode == Mode::K3 {
                 self.shadows
             } else {
@@ -710,9 +799,11 @@ impl Renderer {
                 shadows,
                 self.sun,
             );
+            let begin = std::time::Instant::now();
             let acquired =
                 self.swap
                     .acquire_next_image(self.chain, 0, self.acquired, vk::Fence::null());
+            self.acquire_time = begin.elapsed();
             counts.acquire.record(acquired.map(|(_, sub)| sub));
             self.acquire_code =
                 Some(acquired.map_or_else(|e| e.as_raw(), |(_, sub)| present_code(sub)));
@@ -777,7 +868,9 @@ impl Renderer {
                 self.history.sent = times[0].present_id;
                 present = present.push_next(&mut timing);
             }
+            let begin = std::time::Instant::now();
             let result = self.swap.queue_present(self.queue, &present);
+            self.present_time = begin.elapsed();
             counts.present.record(result);
             self.present_code = Some(result.map_or_else(|e| e.as_raw(), present_code));
             Ok(suboptimal || result?)

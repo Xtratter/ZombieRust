@@ -35,6 +35,17 @@ impl Default for Options {
 }
 
 impl Options {
+    pub fn poco() -> Self {
+        Self {
+            target: 2,
+            load: true,
+            thermal: true,
+            min: 1,
+            max: 2,
+            ..Self::default()
+        }
+    }
+
     pub fn hz(self) -> u32 {
         TARGETS[self.target]
     }
@@ -50,10 +61,22 @@ impl Options {
     }
 }
 
+pub fn compatible_period(ns: u64) -> Option<Duration> {
+    let count = if (16_500_000..=16_835_000).contains(&ns) {
+        1
+    } else if (8_250_000..=8_417_500).contains(&ns) {
+        2
+    } else {
+        return None;
+    };
+    Some(Duration::from_nanos(ns * count))
+}
+
 #[derive(Default)]
 pub struct Pacer {
     next: Option<Instant>,
     period: Duration,
+    synchronized: bool,
     waiting: Duration,
     pub last_wait: Duration,
     pub last_work: Duration,
@@ -66,13 +89,30 @@ impl Pacer {
         } else {
             Duration::from_secs_f64(1. / hz as f64)
         };
-        if period != self.period {
+        if period != self.period || self.synchronized {
             *self = Self {
                 last_wait: self.last_wait,
                 last_work: self.last_work,
                 period,
                 ..Default::default()
             };
+        }
+    }
+
+    pub fn sync(&mut self, hz: u32, refresh: Option<u64>) {
+        let period = if hz == 60 {
+            refresh.and_then(compatible_period)
+        } else {
+            None
+        };
+        if let Some(period) = period {
+            if self.period != period || !self.synchronized {
+                self.reset();
+                self.period = period;
+                self.synchronized = true;
+            }
+        } else {
+            self.configure(hz);
         }
     }
 
@@ -89,12 +129,24 @@ impl Pacer {
             return;
         }
         let scheduled = self.next.unwrap_or(begin);
-        let due = if begin.saturating_duration_since(scheduled) >= self.period {
-            begin
-        } else {
-            scheduled
-        };
-        self.next = Some(due + self.period);
+        let late = begin.saturating_duration_since(scheduled);
+        if !self.synchronized {
+            self.next = Some(
+                if late >= self.period {
+                    begin
+                } else {
+                    scheduled
+                } + self.period,
+            );
+            return;
+        }
+        let skipped = (late.as_nanos() / self.period.as_nanos()).min(u32::MAX as u128) as u32;
+        let mut next = scheduled + self.period * (skipped + 1);
+        // Не догоняем пропущенные сроки пачкой кадров.
+        if next.saturating_duration_since(begin) < self.period / 2 {
+            next += self.period;
+        }
+        self.next = Some(next);
     }
 
     pub fn waited(&mut self, begin: Instant, finish: Instant) {
@@ -448,4 +500,21 @@ mod tests {
             assert_eq!(a.level, 3);
         }
     }
+}
+
+#[test]
+fn sync_to_refresh_without_catch_up() {
+    let now = Instant::now();
+    for period in [8_333_333, 16_666_666] {
+        let mut pacer = Pacer::default();
+        pacer.sync(60, Some(period));
+        let target = compatible_period(period).unwrap();
+        pacer.submitted(now, now);
+        assert_eq!(pacer.remaining(now), target);
+        let late = now + target * 4 + Duration::from_millis(12);
+        pacer.submitted(late, late);
+        assert!(pacer.remaining(late) >= target / 2);
+        assert!(pacer.remaining(late) <= target * 2);
+    }
+    assert!(compatible_period(11_111_111).is_none());
 }
