@@ -10,7 +10,7 @@ pub struct State {
     awaiting_frame: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub enum Event {
     Resume,
     Pause,

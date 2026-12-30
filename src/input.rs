@@ -79,7 +79,7 @@ pub enum Touch {
 #[derive(Default)]
 pub struct Input {
     pub stick: Option<(i32, Vec2, Vec2)>,
-    view: Option<(i32, Vec2)>,
+    pub(crate) view: Option<(i32, Vec2)>,
     buttons: Vec<(i32, Action)>,
     pending: Command,
     pub info: bool,
