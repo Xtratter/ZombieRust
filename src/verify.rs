@@ -122,7 +122,7 @@ impl Check {
             long,
             duration: Duration::from_secs(if long { 600 } else { 60 }),
             report: format!(
-                "K3.011 build 15 / POCO F3 60 / {}\n5s warmup / DISPLAY VK_GOOGLE_display_timing / GPU timestamp / SUBMIT\n",
+                "K3.012 build 16 / POCO F3 60 / {}\n5s warmup / DISPLAY VK_GOOGLE_display_timing / GPU timestamp / SUBMIT\n",
                 if long {
                     "600s adaptive"
                 } else {
@@ -137,7 +137,7 @@ impl Check {
         self.quick = true;
         self.duration = Duration::from_secs(10);
         self.report =
-            "K3.011 build 15 / quick timing A/B / route / 5s + 10s per window\n".to_owned();
+            "K3.012 build 16 / quick timing A/B / route / 5s + 10s per window\n".to_owned();
     }
     pub fn planned(&self) -> bool {
         !self.quick || self.phase == 1

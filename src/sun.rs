@@ -72,16 +72,6 @@ impl Shadows {
             _ => 2048,
         }
     }
-
-    pub fn next(self) -> Self {
-        match self {
-            Self::Off => Self::Eco,
-            Self::Eco => Self::Quality,
-            Self::Quality => Self::Ray,
-            Self::Ray => Self::Adaptive,
-            _ => Self::Off,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Default)]

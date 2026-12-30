@@ -119,6 +119,20 @@ impl Benchmark {
     pub fn set_budget(&mut self, budget: std::time::Duration) {
         self.sample.budget = Some(budget);
     }
+    pub fn remaining(&self, now: Instant) -> Duration {
+        if let Some(check) = &self.check {
+            return check.remaining(now);
+        }
+        let elapsed = self
+            .start
+            .map_or(Duration::ZERO, |start| now.saturating_duration_since(start));
+        let duration = if self.endurance {
+            self.duration
+        } else {
+            Duration::from_secs(35 * (if self.materials { 4 } else { 6 } - self.phase) as u64)
+        };
+        duration.saturating_sub(elapsed)
+    }
     pub fn mode(&self) -> Shadows {
         if self.endurance || self.materials || self.check.is_some() {
             return self.current;
@@ -133,7 +147,7 @@ impl Benchmark {
 
     pub fn materials(&mut self) {
         self.materials = true;
-        self.report = "K3.011 / build 15 / material test / SUBMIT / RT 009 / 5s + 30s\n".to_owned();
+        self.report = "K3.012 / build 16 / material test / SUBMIT / RT 009 / 5s + 30s\n".to_owned();
     }
 
     pub fn pbr(&self) -> Option<bool> {

@@ -7,7 +7,10 @@ fn main() {
     println!("cargo:rerun-if-changed=shaders/materials.glsl");
     println!("cargo:rerun-if-changed=shaders/materials-rc1.glsl");
     println!("cargo:rerun-if-changed=shaders/materials-rc2.glsl");
+    atlas(&output);
     for (name, binary) in [
+        ("hud.vert", "hud.vert"),
+        ("hud.frag", "hud.frag"),
         ("rc2-course.vert", "pbr-rc2-adaptive.vert"),
         ("rc2-course.frag", "pbr-rc2-adaptive.frag"),
         ("course.vert", "course.vert"),
@@ -82,4 +85,51 @@ fn main() {
             .expect("glslang 16.6.0");
         assert!(status.success(), "Shader compilation failed: {name}");
     }
+}
+
+fn atlas(output: &std::path::Path) {
+    use std::fmt::Write;
+    let mut image = Command::new("magick");
+    image.args([
+        "-size",
+        "1024x1024",
+        "xc:black",
+        "-fill",
+        "white",
+        "-pointsize",
+        "48",
+    ]);
+    for (weight, family) in ["Regular", "SemiBold"].iter().enumerate() {
+        let path = format!("assets/fonts/JetBrainsMono-{family}.ttf");
+        println!("cargo:rerun-if-changed={path}");
+        let mut draw = String::new();
+        let alphabet = (' '..='~').chain('А'..='я').chain("Ёё°−…→←×·".chars());
+        for (i, ch) in alphabet.enumerate() {
+            if ch == ' ' {
+                continue;
+            }
+            let col = i % 32;
+            let row = i / 32 + weight * 8;
+            let text = match ch {
+                '\'' => {
+                    writeln!(draw, "text {} {} \"'\"", col * 32 + 2, row * 64 + 48).unwrap();
+                    continue;
+                }
+                '\\' => {
+                    writeln!(draw, "text {} {} \"\\\\\\\\\"", col * 32 + 2, row * 64 + 48).unwrap();
+                    continue;
+                }
+                _ => ch.to_string(),
+            };
+            write!(draw, "text {} {} '{text}'\n", col * 32 + 2, row * 64 + 48).unwrap();
+        }
+        image.arg("-font").arg(path).arg("-draw").arg(draw);
+    }
+    let file = output.join("atlas.r8");
+    let status = image
+        .args(["-depth", "8"])
+        .arg(format!("gray:{}", file.display()))
+        .status()
+        .expect("ImageMagick");
+    assert!(status.success() && file.metadata().unwrap().len() == 1024 * 1024);
 }

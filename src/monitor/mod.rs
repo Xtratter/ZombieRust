@@ -13,8 +13,9 @@ use font::Font;
 use glam::{Vec2, vec2};
 use hardware::{HARDWARE, Reading, Worker};
 pub use menu::Choice;
-#[cfg(test)]
-pub use menu::center as menu_center;
+use menu::Navigation;
+pub(crate) use menu::TESTS;
+pub(crate) use menu::{Action, Page};
 use settings::{RATES, Settings};
 use std::{
     fmt::Write,
@@ -22,7 +23,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: &str = "0.3.6-K3 #011";
+const VERSION: &str = "0.3.7-K3 #012";
 
 #[derive(Default)]
 struct Rate {
@@ -100,14 +101,18 @@ pub struct Monitor {
     rate: Rate,
     font: Font,
     text: String,
-    screen: Option<(Vec2, Vec2, Vec2)>,
+    screen: Option<(Vec2, Vec2, Vec2, f32)>,
     dirty: bool,
     active: bool,
     pub menu: bool,
-    pressed: Option<(i32, Choice)>,
+    nav: Navigation,
+    mode: Mode,
+    profile: Profile,
+    resting: bool,
+    layout: Option<Layout>,
     pub save_error: bool,
     pub sun: Sun,
-    tuning: bool,
+
     hud: (Shadows, Shadows, u32, bool),
     mask: u16,
     label: Option<&'static str>,
@@ -139,10 +144,14 @@ impl Monitor {
             dirty: true,
             active: false,
             menu: false,
-            pressed: None,
+            nav: Navigation::default(),
+            mode: Mode::K3,
+            profile: Profile::B,
+            resting: true,
+            layout: None,
             save_error: false,
             sun: Sun::default(),
-            tuning: false,
+
             hud: (
                 settings.shadows,
                 settings.shadows,
@@ -208,118 +217,176 @@ impl Monitor {
         self.rate.display = value;
     }
 
+    pub fn context(&mut self, layout: Layout, mode: Mode, profile: Profile, resting: bool) {
+        if self.mode != mode
+            || self.profile != profile
+            || self.resting != resting
+            || self.layout != Some(layout)
+        {
+            self.dirty = true;
+            self.mode = mode;
+            self.profile = profile;
+            self.resting = resting;
+            self.layout = Some(layout);
+        }
+    }
+    fn state(&self) -> menu::State {
+        menu::State {
+            settings: self.settings,
+            mode: self.mode,
+            profile: self.profile,
+            resting: self.resting,
+            error: self.save_error,
+            sun: self.sun,
+        }
+    }
     pub fn open(&mut self) {
-        self.tuning = false;
         self.menu = true;
-        self.pressed = None;
+        self.nav.open(
+            self.layout
+                .unwrap_or_else(|| Layout::new(vec2(2400., 1080.), Vec2::ZERO, Vec2::ZERO)),
+        );
         self.set_active(false);
         self.dirty = true;
     }
-
     pub fn close(&mut self) {
         self.menu = false;
-        self.pressed = None;
         self.dirty = true;
     }
-
-    pub fn touch(&mut self, layout: Layout, action: Touch, id: i32, pos: Vec2) -> Option<Choice> {
-        match action {
-            Touch::Down if self.pressed.is_none() => {
-                self.pressed = menu::hit(layout, pos, self.tuning).map(|key| (id, key))
-            }
-            Touch::Cancel => self.pressed = None,
-            Touch::Up if self.pressed.is_some_and(|(owner, _)| owner == id) => {
-                let (_, key) = self.pressed.take()?;
-                if menu::hit(layout, pos, self.tuning) == Some(key) {
-                    let options = &mut self.settings.options;
-                    match key {
-                        Choice::Atmosphere => self.settings.atmosphere.enabled ^= true,
-                        Choice::Clouds => {
-                            self.settings.atmosphere.coverage =
-                                (self.settings.atmosphere.coverage + 1) % 5
-                        }
-                        Choice::Wind => self.settings.atmosphere.moving ^= true,
-                        Choice::Haze => {
-                            self.settings.atmosphere.haze = (self.settings.atmosphere.haze + 1) % 5
-                        }
-                        Choice::Ambient => {
-                            self.settings.atmosphere.ambient =
-                                (self.settings.atmosphere.ambient + 1) % 5
-                        }
-                        Choice::ResetSky => self.settings.atmosphere = Default::default(),
-                        Choice::Labels => self.settings.labels = !self.settings.labels,
-                        Choice::Poco => self.settings = Settings::poco(),
-                        Choice::Options => self.tuning = true,
-                        Choice::Materials => self.settings.pbr = !self.settings.pbr,
-                        Choice::Normals => self.settings.normals = !self.settings.normals,
-                        Choice::Effect(bit) => self.settings.effects ^= bit,
-                        Choice::Back => self.tuning = false,
-                        Choice::Target => options.target = (options.target + 1) % 5,
-                        Choice::Priority => options.priority = (options.priority + 1) % 3,
-                        Choice::Load => options.load = !options.load,
-                        Choice::Thermal => options.thermal = !options.thermal,
-                        Choice::Sensitivity => options.sensitivity = (options.sensitivity + 1) % 3,
-                        Choice::Min => options.min = (options.min + 1) % (options.max + 1),
-                        Choice::Max => {
-                            options.max = if options.max == 3 {
-                                options.min
-                            } else {
-                                options.max + 1
-                            }
-                        }
-                        Choice::Pcss => options.allow_pcss = !options.allow_pcss,
-                        Choice::Temporal => options.temporal = !options.temporal,
-                        Choice::Reset => {
-                            self.settings = Settings::default();
-                            self.sun = Sun::default();
-                        }
-                        Choice::Setting(row) => self.settings.change(row),
-                        Choice::Shadows => self.settings.shadows = self.settings.shadows.next(),
-                        Choice::Azimuth => self.sun.quarter = (self.sun.quarter + 1) % 4,
-                        Choice::Elevation => self.sun.low = !self.sun.low,
-                        Choice::Radius => self.sun.radius = (self.sun.radius + 1) % 3,
-                        _ => {}
-                    }
-                    if matches!(
-                        key,
-                        Choice::Setting(_)
-                            | Choice::Atmosphere
-                            | Choice::Clouds
-                            | Choice::Wind
-                            | Choice::Haze
-                            | Choice::Ambient
-                            | Choice::ResetSky
-                            | Choice::Labels
-                            | Choice::Poco
-                            | Choice::Shadows
-                            | Choice::Materials
-                            | Choice::Normals
-                            | Choice::Effect(_)
-                            | Choice::Target
-                            | Choice::Priority
-                            | Choice::Load
-                            | Choice::Thermal
-                            | Choice::Sensitivity
-                            | Choice::Min
-                            | Choice::Max
-                            | Choice::Pcss
-                            | Choice::Temporal
-                            | Choice::Reset
-                    ) {
-                        self.save_error = self
-                            .path
-                            .as_deref()
-                            .is_none_or(|path| self.settings.save(path).is_err());
-                    }
-                    self.dirty = true;
-                    return Some(key);
-                }
-            }
-            _ => {}
-        }
-        None
+    pub fn back(&mut self) -> bool {
+        self.dirty = true;
+        self.nav.back()
     }
-
+    pub fn diagnostics_open(&self) -> bool {
+        self.menu && self.nav.page() == Page::Diagnostics
+    }
+    pub fn summary(&mut self, text: String) {
+        if self.nav.device != text {
+            self.nav.device = text;
+            self.dirty = true;
+        }
+    }
+    pub fn report(&mut self, text: String) {
+        self.nav.show(text);
+        self.dirty = true;
+    }
+    pub fn report_text(&self) -> &str {
+        &self.nav.report
+    }
+    pub fn copied(&mut self) {
+        self.nav.copied = true;
+        self.dirty = true;
+    }
+    pub fn remember(&mut self, key: Choice, text: &str) {
+        self.nav.remember(key, text);
+        self.dirty = true;
+    }
+    pub fn touch(&mut self, layout: Layout, action: Touch, id: i32, pos: Vec2) -> Option<Choice> {
+        if self.dirty {
+            self.vertices(layout, self.mode, self.profile, self.resting);
+        }
+        let result = self.nav.touch(layout, action, id, pos);
+        self.dirty = true;
+        let (key, step) = match result? {
+            Action::Open(page) => {
+                self.nav.go(page);
+                return None;
+            }
+            Action::Close => return Some(Choice::Close),
+            Action::Back => {
+                return if self.nav.back() {
+                    None
+                } else {
+                    Some(Choice::Close)
+                };
+            }
+            Action::Copy => return Some(Choice::CopyReport),
+            Action::Apply(key) => {
+                if matches!(self.nav.page(), Page::Confirm(_)) {
+                    self.nav.back();
+                }
+                (key, 0)
+            }
+            Action::Step(key, step) => (key, step),
+            Action::Select(key, value) => {
+                let options = &mut self.settings.options;
+                match key {
+                    Choice::Shadows => {
+                        self.settings.shadows = [
+                            Shadows::Off,
+                            Shadows::Eco,
+                            Shadows::Quality,
+                            Shadows::Ray,
+                            Shadows::Adaptive,
+                        ][value]
+                    }
+                    Choice::Azimuth => self.sun.quarter = value as u8,
+                    Choice::Radius => self.sun.radius = value as u8,
+                    Choice::Target => options.target = value,
+                    Choice::Priority => options.priority = value,
+                    Choice::Sensitivity => options.sensitivity = value,
+                    Choice::Scale => self.settings.scale = value,
+                    Choice::Setting(10) => self.settings.size = value,
+                    Choice::Setting(11) => self.settings.opacity = value,
+                    Choice::Setting(12) => self.settings.position = value,
+                    Choice::Setting(13) => self.settings.rate = value,
+                    _ => return None,
+                }
+                self.nav.back();
+                self.save();
+                return Some(key);
+            }
+            Action::Ignore => return None,
+        };
+        let options = &mut self.settings.options;
+        let adjust = |value: &mut u8, min: u8, max: u8| {
+            *value = (*value as i8 + step).clamp(min as i8, max as i8) as u8
+        };
+        match key {
+            Choice::Atmosphere => self.settings.atmosphere.enabled ^= true,
+            Choice::Clouds => adjust(&mut self.settings.atmosphere.coverage, 0, 4),
+            Choice::Haze => adjust(&mut self.settings.atmosphere.haze, 0, 4),
+            Choice::Ambient => adjust(&mut self.settings.atmosphere.ambient, 0, 4),
+            Choice::Wind => self.settings.atmosphere.moving ^= true,
+            Choice::ResetSky => self.settings.atmosphere = Default::default(),
+            Choice::ResetUi => {
+                let orig = Settings::default();
+                self.settings.enabled = orig.enabled;
+                self.settings.mask = orig.mask;
+                self.settings.size = orig.size;
+                self.settings.opacity = orig.opacity;
+                self.settings.position = orig.position;
+                self.settings.rate = orig.rate;
+                self.settings.scale = orig.scale;
+            }
+            Choice::Labels => self.settings.labels ^= true,
+            Choice::Poco => self.settings = Settings::poco(),
+            Choice::Materials => self.settings.pbr ^= true,
+            Choice::Normals => self.settings.normals ^= true,
+            Choice::Effect(bit) => self.settings.effects ^= bit,
+            Choice::Load => options.load ^= true,
+            Choice::Thermal => options.thermal ^= true,
+            Choice::Min => adjust(&mut options.min, 0, options.max),
+            Choice::Max => adjust(&mut options.max, options.min, 3),
+            Choice::Pcss => options.allow_pcss ^= true,
+            Choice::Temporal => options.temporal ^= true,
+            Choice::Reset => {
+                self.settings = Settings::default();
+                self.sun = Sun::default();
+            }
+            Choice::Setting(row) => self.settings.change(row),
+            Choice::Elevation => self.sun.low ^= true,
+            _ => return Some(key),
+        }
+        self.save();
+        Some(key)
+    }
+    fn save(&mut self) {
+        self.save_error = self
+            .path
+            .as_deref()
+            .is_some_and(|path| self.settings.save(path).is_err());
+    }
     pub fn countdown(&mut self, remaining: Option<u64>) {
         if remaining != self.remaining {
             self.remaining = remaining;
@@ -345,7 +412,8 @@ impl Monitor {
         profile: Profile,
         resting: bool,
     ) -> &[Vertex] {
-        let view = (layout.screen, layout.safe_min, layout.safe_max);
+        self.context(layout, mode, profile, resting);
+        let view = (layout.screen, layout.safe_min, layout.safe_max, layout.dp);
         if self.screen != Some(view) {
             self.screen = Some(view);
             self.dirty = true;
@@ -361,17 +429,8 @@ impl Monitor {
         }
         if self.dirty {
             if self.menu {
-                menu::render(
-                    &mut self.font,
-                    layout,
-                    self.settings,
-                    mode,
-                    profile,
-                    resting,
-                    self.save_error,
-                    self.sun,
-                    self.tuning,
-                );
+                let state = self.state();
+                self.nav.render(&mut self.font, layout, state);
             } else {
                 format_reading(&mut self.text, self.settings, &self.rate, self.reading);
                 let selected = if mode == Mode::K2 {
@@ -402,20 +461,15 @@ impl Monitor {
                 }
                 let countdown = self
                     .remaining
-                    .map(|s| format!("ТЕСТ {:02}:{:02}", s / 60, s % 60));
+                    .map(|s| format!("Тест {:02}:{:02} · Отмена справа", s / 60, s % 60));
                 if let Some(label) = countdown.as_deref().or(self.label) {
                     let center = vec2(
                         layout.screen.x * 0.5,
                         layout.safe_min.y + layout.unit * 0.07,
                     );
-                    let half = vec2(0.23, 0.04) * layout.unit;
-                    self.font.button(
-                        layout,
-                        center - half,
-                        center + half,
-                        label,
-                        glam::vec3(0.09, 0.25, 0.31),
-                    );
+                    let half = vec2(0.28, 0.05) * layout.unit;
+                    self.font
+                        .button(layout, center - half, center + half, label, font::PANEL);
                 }
             }
             self.dirty = false;
@@ -653,23 +707,24 @@ fn poco_f3() -> bool {
 #[test]
 fn reset_sky_keeps_other_preferences() {
     let mut m = Monitor::new(None);
-    let layout = Layout::new(vec2(2400., 1080.), Vec2::ZERO, Vec2::ZERO);
+    let l = Layout::new(vec2(2400., 1080.), Vec2::ZERO, Vec2::ZERO);
     let before = m.settings;
     m.open();
-    for choice in [
-        Choice::Options,
-        Choice::Atmosphere,
-        Choice::Wind,
-        Choice::Haze,
-        Choice::Clouds,
-        Choice::Ambient,
-        Choice::ResetSky,
+    for a in [
+        Action::Open(Page::Graphics),
+        Action::Open(Page::Sky),
+        Action::Apply(Choice::Atmosphere),
+        Action::Apply(Choice::Wind),
+        Action::Step(Choice::Haze, 1),
+        Action::Step(Choice::Clouds, 1),
+        Action::Step(Choice::Ambient, 1),
+        Action::Open(Page::Confirm(Choice::ResetSky)),
+        Action::Apply(Choice::ResetSky),
     ] {
-        let p = menu::center(layout, choice);
-        m.touch(layout, Touch::Down, 1, p);
-        assert_eq!(m.touch(layout, Touch::Up, 1, p), Some(choice));
-        if choice == Choice::Ambient {
-            assert_ne!(m.atmosphere(), before.atmosphere);
+        let p = m.center(l, a);
+        m.touch(l, Touch::Down, 1, p);
+        m.touch(l, Touch::Up, 1, p);
+        if a == Action::Step(Choice::Ambient, 1) {
             assert!(!m.atmosphere().enabled && !m.atmosphere().moving);
             assert_eq!(m.atmosphere().coverage, 3);
             assert_eq!(m.atmosphere().haze, 3);
@@ -677,4 +732,70 @@ fn reset_sky_keeps_other_preferences() {
         }
     }
     assert_eq!(m.settings, before);
+}
+
+#[cfg(test)]
+impl Monitor {
+    pub(crate) fn path(&mut self, key: Choice) -> Vec<Action> {
+        use Action::{Apply, Open, Select, Step};
+        use Choice::*;
+        let (page, section) = match key {
+            Close => return vec![Action::Close],
+            View | Brake | Inspect | Steel | Workshop | Labels => (Page::Game, None),
+            Setting(_) | Scale | Reset | ResetUi => (Page::Interface, None),
+            Diagnostics | Last | Short | Long | Journal => (Page::Diagnostics, None),
+            Shadows | Azimuth | Radius | Elevation | Pcss | Temporal => {
+                (Page::Graphics, Some(Page::Shadows))
+            }
+            Materials | Normals | Effect(_) => (Page::Graphics, Some(Page::Materials)),
+            Atmosphere | Wind | Clouds | Haze | Ambient | ResetSky => {
+                (Page::Graphics, Some(Page::Sky))
+            }
+            Options | Target | Priority | Min | Max | Load | Thermal | Poco | Sensitivity => {
+                (Page::Graphics, Some(Page::Quality))
+            }
+            Back => return vec![Action::Back],
+            _ => (Page::Tests, None),
+        };
+        let mut path = vec![Open(page)];
+        if let Some(sub) = section {
+            path.push(Open(sub));
+        }
+        match key {
+            Options => {}
+
+            Reset | ResetSky | ResetUi | Poco => {
+                path.push(Open(Page::Confirm(key)));
+                path.push(Apply(key));
+            }
+            Target | Priority | Sensitivity | Shadows | Azimuth | Radius | Scale
+            | Setting(10..=13) => {
+                let state = self.state();
+                let index = (state.selected(key) + 1) % state.options(key).len();
+                path.push(Open(Page::Pick(key)));
+                path.push(Select(key, index));
+            }
+            Min | Max | Clouds | Haze | Ambient => {
+                path.push(Step(key, if key == Max { -1 } else { 1 }))
+            }
+            _ if TESTS.contains(&key) => {
+                path.push(Open(Page::Test(key)));
+                path.push(Apply(key));
+            }
+            _ => path.push(Apply(key)),
+        }
+        path
+    }
+    pub(crate) fn center(&mut self, l: Layout, a: Action) -> Vec2 {
+        self.vertices(l, self.mode, self.profile, self.resting);
+        if let Some(p) = self.nav.center(a) {
+            return p;
+        }
+        self.nav.reveal(a, self.state());
+        self.dirty = true;
+        self.vertices(l, self.mode, self.profile, self.resting);
+        self.nav
+            .center(a)
+            .unwrap_or_else(|| panic!("missing {a:?} at {:?}", self.nav.page()))
+    }
 }

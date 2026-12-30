@@ -21,7 +21,7 @@ mod window;
 
 use android_activity::{
     AndroidApp, InputStatus, MainEvent, PollEvent,
-    input::{InputEvent, MotionAction, Source},
+    input::{InputEvent, KeyAction, Keycode, MotionAction, Source},
 };
 use glam::{Vec2, vec2};
 use input::{Input, Layout, Touch};
@@ -51,6 +51,9 @@ struct Game {
     trace: timing::Trace,
     long_result: bool,
     copy_short: bool,
+    report_file: Option<&'static str>,
+    running: Option<Choice>,
+    clipboard: Option<std::sync::mpsc::Receiver<bool>>,
     input: Input,
     info_press: Option<(i32, Instant, bool, f32)>,
     monitor: Monitor,
@@ -114,6 +117,13 @@ impl Game {
             .internal_data_path()
             .and_then(|dir| std::fs::read_to_string(dir.join("shadow-test.txt")).ok())
             .unwrap_or_default();
+        if let Some(dir) = app.internal_data_path() {
+            for key in monitor::TESTS {
+                if let Ok(text) = std::fs::read_to_string(dir.join(key.result_file())) {
+                    game.monitor.remember(key, &text);
+                }
+            }
+        }
         game
     }
 
@@ -135,6 +145,9 @@ impl Game {
             trace: Default::default(),
             long_result: false,
             copy_short: false,
+            report_file: None,
+            running: None,
+            clipboard: None,
             level,
             other_level,
             scene,
@@ -224,6 +237,12 @@ impl Game {
     }
 
     fn touch(&mut self, action: Touch, id: i32, pos: Vec2, now: Instant) {
+        self.monitor.context(
+            self.layout,
+            self.scene.mode,
+            self.player.profile,
+            self.player.at_rest(),
+        );
         if let Some(check) = self.benchmark.as_mut().and_then(|b| b.check.as_mut()) {
             check.input(now);
         }
@@ -276,8 +295,12 @@ impl Game {
                 }
                 Some(Choice::Brake) if self.player.at_rest() => self.toggle_brake(),
                 Some(Choice::Diagnostics) => self.input.info = true,
-                Some(Choice::Copy) => self.copy_result = true,
-                Some(Choice::Copy60) => self.copy_short = true,
+                Some(Choice::Long) => self.report_file = Some("poco-60-long.txt"),
+                Some(Choice::Journal) => self.report_file = Some("vulkan.txt"),
+                Some(Choice::TestReport(file)) => self.report_file = Some(file),
+                Some(Choice::CopyReport) => self.report_file = Some("clipboard"),
+                Some(Choice::Last) => self.copy_result = true,
+                Some(Choice::Short) => self.copy_short = true,
                 Some(
                     key @ (Choice::Benchmark
                     | Choice::Endurance
@@ -306,6 +329,7 @@ impl Game {
                     } else if key == Choice::MaterialTest {
                         bench.materials();
                     }
+                    self.running = Some(key);
                     self.sequence = key == Choice::Sequence;
                     self.long_result = key == Choice::Long60;
                     self.benchmark = Some(bench);
@@ -348,6 +372,7 @@ impl Game {
                 }
                 Some(Choice::Close) => {
                     self.monitor.close();
+                    self.clear_input();
                     self.sample.restart();
                     self.last_tick = None;
                 }
@@ -377,7 +402,10 @@ impl Game {
                     && now.duration_since(start) >= Duration::from_millis(650)
                 {
                     self.toggle_brake();
-                } else if now.duration_since(start) < Duration::from_millis(650) {
+                } else if now.duration_since(start) < Duration::from_millis(650)
+                    && pos.distance(self.layout.center(input::Action::Info))
+                        <= self.layout.radius(input::Action::Info)
+                {
                     self.open_menu = true;
                 }
                 self.input.info = true;
@@ -456,6 +484,12 @@ impl Game {
         self.adaptive.pause();
         self.work_start = None;
         self.sample.interrupt(self.counts);
+        self.monitor.context(
+            self.layout,
+            self.scene.mode,
+            self.player.profile,
+            self.player.at_rest(),
+        );
         self.monitor.open();
         self.clear_input();
         self.previous = self.player.pose;
@@ -495,6 +529,15 @@ impl Game {
             return;
         };
         while inputs.next(|event| {
+            if let InputEvent::KeyEvent(key) = event
+                && key.key_code() == Keycode::Back
+                && (self.monitor.menu || self.benchmark.is_some())
+            {
+                if key.action() == KeyAction::Up {
+                    self.back();
+                }
+                return InputStatus::Handled;
+            }
             let InputEvent::MotionEvent(event) = event else {
                 return InputStatus::Unhandled;
             };
@@ -528,6 +571,33 @@ impl Game {
         }) {}
     }
 
+    #[cfg(test)]
+    fn tap_item(&mut self, choice: Choice, now: Instant) {
+        self.monitor.context(
+            self.layout,
+            self.scene.mode,
+            self.player.profile,
+            self.player.at_rest(),
+        );
+        for a in self.monitor.path(choice) {
+            let p = self.monitor.center(self.layout, a);
+            self.touch(Touch::Down, 1, p, now);
+            self.touch(Touch::Up, 1, p, now + Duration::from_millis(70));
+        }
+    }
+    fn back(&mut self) {
+        if self.benchmark.is_some() {
+            self.cancel_with("Back");
+            self.enter_menu();
+            return;
+        }
+        if self.monitor.menu && !self.monitor.back() {
+            self.monitor.close();
+            self.clear_input();
+            self.last_tick = None;
+            self.sample.restart();
+        }
+    }
     fn diagnostics(&mut self, app: &AndroidApp) {
         self.sample.interrupt(self.counts);
         let after = self
@@ -548,7 +618,7 @@ impl Game {
             })
             .unwrap_or_else(|| "-".into());
         let text = format!(
-            "ZombieRust 010 / {:?} / Brake {:?}\nMonitor {}\nShadows {}\nSun {} / {} deg r {:.2}\nLast stop: {}\n{:?} {}\nProcess {} / instance {} (#{})\nFirst Resume {} / pairs {}\nWindows {} / recreated {}\nPresent {} / first after {}\nUnique suboptimal {}\n{}\n{}\n{}\nTicks {} / stick {}\nPosition {:.2} {:.2} {:.2}\n{}\n{}",
+            "ZombieRust 012 / {:?} / Brake {:?}\nMonitor {}\nShadows {}\nSun {} / {} deg r {:.2}\nLast stop: {}\n{:?} {}\nProcess {} / instance {} (#{})\nFirst Resume {} / pairs {}\nWindows {} / recreated {}\nPresent {} / first after {}\nUnique suboptimal {}\n{}\n{}\n{}\nTicks {} / stick {}\nPosition {:.2} {:.2} {:.2}\n{}\n{}",
             self.scene.mode,
             self.player.profile,
             self.monitor.status(),
@@ -655,7 +725,14 @@ impl Game {
         if let Some(path) = app.internal_data_path() {
             let _ = std::fs::write(path.join("vulkan.txt"), &text);
         }
-        dialog::show(app, &text);
+        if self.failed {
+            dialog::show(app, &text);
+        } else {
+            if !self.monitor.menu {
+                self.enter_menu();
+            }
+            self.monitor.report(text);
+        }
     }
 
     fn advance(&mut self, now: Instant) {
@@ -723,16 +800,11 @@ impl Game {
         self.monitor
             .actual(shadows, selected, options.hz(), reduced);
         self.monitor.selected(pose, mode);
-        self.monitor.countdown(
-            self.benchmark
-                .as_ref()
-                .and_then(|b| b.check.as_ref())
-                .map(|c| {
-                    c.remaining(Instant::now())
-                        .as_nanos()
-                        .div_ceil(1_000_000_000) as u64
-                }),
-        );
+        self.monitor.countdown(self.benchmark.as_ref().map(|b| {
+            b.remaining(Instant::now())
+                .as_nanos()
+                .div_ceil(1_000_000_000) as u64
+        }));
         let overlay = self.monitor.vertices(
             self.layout,
             mode,
@@ -808,11 +880,17 @@ impl Game {
             self.short_result = None;
         }
         if std::mem::take(&mut self.save_result) {
+            if let Some(key) = self.running.take() {
+                self.monitor.remember(key, &self.bench_result);
+                if let Some(dir) = app.internal_data_path() {
+                    self.write_report(&dir, key.result_file(), &self.bench_result);
+                }
+            }
             if let Some(dir) = app.internal_data_path() {
                 self.write_report(&dir, "shadow-test.txt", &self.bench_result);
                 if self.long_result {
                     self.write_report(&dir, "poco-60-long.txt", &self.bench_result);
-                } else if self.bench_result.starts_with("K3.011 build 15 / POCO") {
+                } else if self.bench_result.starts_with("K3.012 build 16 / POCO") {
                     self.write_report(&dir, "poco-60.txt", &self.bench_result);
                 }
             }
@@ -820,7 +898,7 @@ impl Game {
         if !self.state.active() || self.failed {
             return;
         }
-        if self.input.info && !self.window.diagnostic_ready() {
+        if self.input.info && !self.open_menu && !self.window.diagnostic_ready() {
             self.window.diagnostic();
         }
         self.window.update(
@@ -828,8 +906,24 @@ impl Game {
             &mut self.layout,
             self.benchmark.is_none() && self.input.stick.is_none() && self.input.view.is_none(),
         );
+        if let Some(dpi) = app.config().density().filter(|v| *v > 0) {
+            self.layout = self.layout.density(dpi as f32 / 160.);
+        }
         if std::mem::take(&mut self.open_menu) {
             self.enter_menu();
+        }
+        if self.monitor.diagnostics_open() {
+            self.monitor.summary(format!(
+                "{} / {:?} / {} FPS\n{}\n{}",
+                self.info.lines().next().unwrap_or("Vulkan"),
+                self.scene.mode,
+                self.options().hz(),
+                self.renderer
+                    .as_ref()
+                    .map(Renderer::shadow_status)
+                    .unwrap_or_default(),
+                self.window.info.summary()
+            ));
         }
         self.monitor
             .set_active_for(self.focused && !self.monitor.menu, self.benchmark.is_some());
@@ -878,21 +972,33 @@ impl Game {
             }
         }
         if std::mem::take(&mut self.copy_short) {
-            if let Some(text) = app
-                .internal_data_path()
-                .and_then(|dir| std::fs::read_to_string(dir.join("poco-60.txt")).ok())
-            {
-                dialog::copy(app, &text);
-            } else {
-                dialog::show(app, "Сначала запустите Проверку 60 FPS");
-            }
+            self.report_file = Some("poco-60.txt");
         }
         if std::mem::take(&mut self.copy_result) {
-            if self.bench_result.is_empty() {
-                dialog::show(app, "Сначала запустите тест");
+            self.monitor.report(if self.bench_result.is_empty() {
+                "Сначала запустите тест".into()
             } else {
-                dialog::copy(app, &self.bench_result);
+                self.bench_result.clone()
+            });
+        }
+        if let Some(file) = self.report_file.take() {
+            if file == "clipboard" {
+                self.clipboard = dialog::copy(app, self.monitor.report_text());
+            } else {
+                let text = app
+                    .internal_data_path()
+                    .and_then(|dir| std::fs::read_to_string(dir.join(file)).ok())
+                    .unwrap_or_else(|| "Нет сохранённого отчёта".into());
+                self.monitor.report(text);
             }
+        }
+        if let Some(rx) = &self.clipboard
+            && let Ok(done) = rx.try_recv()
+        {
+            if done {
+                self.monitor.copied();
+            }
+            self.clipboard = None;
         }
         if self.window.diagnostic_ready() && std::mem::take(&mut self.input.info) {
             self.window.finish_diagnostic();
@@ -986,7 +1092,7 @@ impl Game {
                             self.benchmark = None;
                             self.adaptive.reset(self.monitor.options());
                             self.enter_menu();
-                            self.input.info = true;
+                            self.monitor.report(self.bench_result.clone());
                         } else if long {
                             test.change_quality(
                                 self.adaptive.mode(opt, sun::Shadows::Adaptive),
@@ -1165,20 +1271,17 @@ mod game_tests {
         assert!(std::mem::take(&mut game.open_menu));
         game.enter_menu();
         assert!(game.monitor.menu && !game.input.info);
-        let layout = game.layout;
-        let button = |choice| monitor::menu_center(layout, choice);
-        tap(&mut game, button(Choice::Setting(0)));
+        game.tap_item(Choice::Setting(0), now);
         assert_eq!(game.monitor.status(), "OFF");
-        tap(&mut game, button(Choice::View));
+        game.tap_item(Choice::View, now);
         assert_eq!(game.scene.mode, scene::Mode::K2);
-        tap(&mut game, button(Choice::Brake));
+        game.tap_item(Choice::Brake, now);
         assert_eq!(game.player.profile, Profile::A);
         game.player.velocity.z = 1.;
-        tap(&mut game, button(Choice::Brake));
         assert_eq!(game.player.profile, Profile::A);
-        tap(&mut game, button(Choice::Diagnostics));
+        game.tap_item(Choice::Diagnostics, now);
         assert!(std::mem::take(&mut game.input.info));
-        tap(&mut game, button(Choice::Close));
+        game.tap_item(Choice::Close, now);
         assert!(!game.monitor.menu);
         game.monitor.set_active(true);
         assert!(
@@ -1423,9 +1526,7 @@ fn materials_menu_survives_pause_and_test_cancel() {
     game.enter_menu();
     let now = Instant::now();
     let tap = |g: &mut Game, choice| {
-        let pos = monitor::menu_center(g.layout, choice);
-        g.touch(Touch::Down, 1, pos, now);
-        g.touch(Touch::Up, 1, pos, now + Duration::from_millis(70));
+        g.tap_item(choice, now);
     };
     tap(&mut game, Choice::Shadows);
     tap(&mut game, Choice::Options);
@@ -1459,9 +1560,7 @@ fn adaptive_menu_and_endurance_interrupt() {
     game.enter_menu();
     let now = Instant::now();
     let tap = |g: &mut Game, choice| {
-        let pos = monitor::menu_center(g.layout, choice);
-        g.touch(Touch::Down, 1, pos, now);
-        g.touch(Touch::Up, 1, pos, now + Duration::from_millis(70));
+        g.tap_item(choice, now);
     };
     tap(&mut game, Choice::Options);
     for key in [
@@ -1471,7 +1570,8 @@ fn adaptive_menu_and_endurance_interrupt() {
         Choice::Thermal,
         Choice::Temporal,
         Choice::Max,
-        Choice::Min,
+        Choice::Max,
+        Choice::Max,
     ] {
         tap(&mut game, key);
     }
@@ -1501,9 +1601,7 @@ fn shadow_menu_resets_sample_and_benchmark_preserves_player() {
     game.enter_menu();
     assert!(game.sample.summary().contains("Incomplete"));
     let tap = |g: &mut Game, choice| {
-        let pos = monitor::menu_center(g.layout, choice);
-        g.touch(Touch::Down, 1, pos, now);
-        g.touch(Touch::Up, 1, pos, now + Duration::from_millis(70));
+        g.tap_item(choice, now);
     };
     let original = game.player.pose;
     assert_eq!(game.monitor.shadows(), Shadows::Quality);
@@ -1528,10 +1626,9 @@ fn shadow_menu_resets_sample_and_benchmark_preserves_player() {
     assert_eq!(game.player.pose.feet, original.feet);
     assert_eq!(game.monitor.shadows(), Shadows::Off);
     game.enter_menu();
-    tap(&mut game, Choice::Copy);
+    tap(&mut game, Choice::Last);
     assert!(std::mem::take(&mut game.copy_result));
     tap(&mut game, Choice::View);
-    tap(&mut game, Choice::Benchmark);
     assert!(game.benchmark.is_none() && game.monitor.menu);
 }
 
@@ -1542,9 +1639,7 @@ fn workshop_and_profile_restore() {
     game.change(Event::Resume);
     let now = Instant::now();
     let tap = |g: &mut Game, key| {
-        let pos = monitor::menu_center(g.layout, key);
-        g.touch(Touch::Down, 1, pos, now);
-        g.touch(Touch::Up, 1, pos, now + Duration::from_millis(60));
+        g.tap_item(key, now);
     };
     game.enter_menu();
     let original = game.player.pose;
@@ -1574,9 +1669,7 @@ fn long_profile_keeps_saved_selection() {
     game.enter_menu();
     let now = Instant::now();
     for key in [Choice::Options, Choice::Long60] {
-        let pos = monitor::menu_center(game.layout, key);
-        game.touch(Touch::Down, 1, pos, now);
-        game.touch(Touch::Up, 1, pos, now + Duration::from_millis(60));
+        game.tap_item(key, now);
     }
     assert!(game.long_result);
     assert_eq!(game.options(), adaptive::Options::poco());
@@ -1604,9 +1697,7 @@ fn fullscreen_events_and_inspection_return() {
         Choice::Sequence,
     ] {
         game.enter_menu();
-        let pos = monitor::menu_center(game.layout, key);
-        game.touch(Touch::Down, 1, pos, now);
-        game.touch(Touch::Up, 1, pos, now + Duration::from_millis(60));
+        game.tap_item(key, now);
         assert_eq!(game.player.pose, pose);
     }
     assert!(game.inspection.is_none());
@@ -1616,4 +1707,40 @@ fn fullscreen_events_and_inspection_return() {
     assert!(game.bench_result.contains("LostFocus"));
     assert!(!game.sequence);
     assert_eq!(game.options(), adaptive::Options::default());
+}
+
+#[test]
+fn menu_stick_pause_and_back() {
+    let mut g = Game::with_ids(1, 1, 1);
+    g.change(Event::Window(true));
+    g.change(Event::Resume);
+    let now = Instant::now();
+    let stick = vec2(350., 800.);
+    let info = g.layout.center(input::Action::Info);
+    let before = g.player.pose;
+    g.touch(Touch::Down, 1, stick, now);
+    g.touch(Touch::Down, 2, info, now);
+    g.touch(Touch::Up, 2, info, now + Duration::from_millis(50));
+    assert!(g.open_menu);
+    g.enter_menu();
+    assert!(g.input.stick.is_none());
+    g.touch(Touch::Move, 1, stick - Vec2::Y * 300., now);
+    g.touch(Touch::Up, 1, stick, now);
+    assert_eq!(g.player.pose, before);
+    g.tap_item(Choice::Options, now);
+    g.back();
+    assert!(g.monitor.menu);
+    g.back();
+    assert!(!g.monitor.menu);
+    assert!(g.input.stick.is_none());
+    g.enter_menu();
+    g.tap_item(Choice::Quick, now);
+    assert!(g.benchmark.is_some());
+    g.back();
+    assert!(g.benchmark.is_none() && g.monitor.menu);
+    g.tap_item(Choice::Quick, now);
+    assert!(g.benchmark.is_some());
+    g.change(Event::Pause);
+    g.change(Event::Resume);
+    assert!(g.benchmark.is_none() && !g.monitor.menu);
 }

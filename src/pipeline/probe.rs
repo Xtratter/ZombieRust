@@ -11,6 +11,7 @@ use ash::{Device, Entry, Instance};
 use glam::{Mat4, Vec2, Vec3, vec2, vec3};
 pub(super) mod cluster;
 mod daylight;
+mod ui;
 const SIDE: u32 = 768;
 const COLOR: vk::Format = vk::Format::R8G8B8A8_UNORM;
 
@@ -39,6 +40,8 @@ struct Probe {
     fixture: Option<crate::trace::Tree>,
     inspect: bool,
     use_pose_pitch: bool,
+    ui_mode: Option<Mode>,
+    overlay: Vec<crate::scene::Vertex>,
     timestamp_bits: u32,
     timestamp_period: f64,
     variants: Vec<vk::Pipeline>,
@@ -115,7 +118,9 @@ impl Probe {
             graphics
                 .setup(&device, &types, extent, depth, pass)
                 .unwrap();
-            graphics.init_materials(&device, &types, queue, family, pass, extent, COLOR);
+            graphics
+                .init_materials(&device, &types, queue, family, pass, extent, COLOR)
+                .unwrap();
             let image = device
                 .create_image(
                     &vk::ImageCreateInfo::default()
@@ -223,6 +228,8 @@ impl Probe {
                 fixture: None,
                 inspect: false,
                 use_pose_pitch: false,
+                ui_mode: None,
+                overlay: Vec::new(),
                 timestamp_bits,
                 timestamp_period: props.limits.timestamp_period as f64,
                 variants: Vec::new(),
@@ -360,13 +367,19 @@ impl Probe {
             ),
             self.inspect,
         );
+        self.scene.add_overlay(&self.overlay);
         let (data, nodes) = self.scene.data();
         let nodes = self
             .fixture
             .as_ref()
             .map_or(nodes, |tree| tree.nodes.as_slice());
-        let world_count = data.iter().position(|v| v.normal == [0.; 3]).unwrap();
-        g.upload(d, data, nodes, Mode::K3, fixed).unwrap();
+        let world_count = if self.ui_mode.is_some() {
+            data.len()
+        } else {
+            data.iter().position(|v| v.normal == [0.; 3]).unwrap()
+        };
+        g.upload(d, data, nodes, self.ui_mode.unwrap_or(Mode::K3), fixed)
+            .unwrap();
         unsafe {
             d.reset_fences(&[self.fence]).unwrap();
             d.begin_command_buffer(

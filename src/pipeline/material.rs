@@ -60,14 +60,14 @@ fn range() -> vk::ImageSubresourceRange {
 }
 
 #[derive(Default)]
-struct Staging {
+pub(super) struct Staging {
     pool: vk::CommandPool,
     buffer: vk::Buffer,
     memory: vk::DeviceMemory,
 }
 
 impl Staging {
-    fn upload(
+    pub(super) fn upload(
         &mut self,
         device: &Device,
         types: &vk::PhysicalDeviceMemoryProperties,
@@ -76,6 +76,8 @@ impl Staging {
         image: vk::Image,
         edge: usize,
         layers: u32,
+        levels: u32,
+        stride: u32,
         bytes: &[u8],
     ) -> Result<()> {
         let size = bytes.len() as u64;
@@ -116,7 +118,7 @@ impl Staging {
                 .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
                 .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
                 .image(image)
-                .subresource_range(range().level_count(edge.ilog2() + 1).layer_count(layers));
+                .subresource_range(range().level_count(levels).layer_count(layers));
             let transfer = vk::ImageLayout::TRANSFER_DST_OPTIMAL;
             device.cmd_pipeline_barrier(
                 cmd,
@@ -131,7 +133,6 @@ impl Staging {
                     .dst_access_mask(vk::AccessFlags::TRANSFER_WRITE)],
             );
             let mut offset = 0;
-            let levels = edge.ilog2() + 1;
             let mut regions = Vec::with_capacity(levels as usize);
             for index in 0..levels * layers {
                 let level = index % levels;
@@ -151,7 +152,7 @@ impl Staging {
                             depth: 1,
                         }),
                 );
-                offset += u64::from(edge * edge * 4);
+                offset += u64::from(edge * edge * stride);
             }
             debug_assert_eq!(offset, size);
             device.cmd_copy_buffer_to_image(cmd, self.buffer, image, transfer, &regions);
@@ -178,7 +179,7 @@ impl Staging {
         }
     }
 
-    fn destroy(&self, device: &Device) {
+    pub(super) fn destroy(&self, device: &Device) {
         unsafe {
             device.destroy_command_pool(self.pool, None);
             device.destroy_buffer(self.buffer, None);
@@ -238,7 +239,18 @@ impl Materials {
             self.memory = allocate(device, types, req, vk::MemoryPropertyFlags::DEVICE_LOCAL)?;
             device.bind_image_memory(self.image, self.memory, 0)?;
             let mut staging = Staging::default();
-            let result = staging.upload(device, types, queue, family, self.image, SIDE, 1, &tile());
+            let result = staging.upload(
+                device,
+                types,
+                queue,
+                family,
+                self.image,
+                SIDE,
+                1,
+                LEVELS,
+                4,
+                &tile(),
+            );
             staging.destroy(device);
             result?;
             self.view = device.create_image_view(
@@ -278,6 +290,8 @@ impl Materials {
                 self.wear_image,
                 256,
                 1,
+                9,
+                4,
                 &super::wear::map(),
             );
             staging.destroy(device);
@@ -560,7 +574,7 @@ impl Texture {
             device.bind_image_memory(self.image, self.memory, 0)?;
             let mut staging = Staging::default();
             let result = staging.upload(
-                device, types, queue, family, self.image, side, layers, bytes,
+                device, types, queue, family, self.image, side, layers, levels, 4, bytes,
             );
             staging.destroy(device);
             result?;

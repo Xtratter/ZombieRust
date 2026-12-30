@@ -2,13 +2,13 @@ use crate::adaptive::Options;
 use crate::sun::Shadows;
 use std::{fs, io, path::Path};
 
-pub const ROWS: usize = 14;
-pub const SIZES: [f32; 3] = [0.021, 0.026, 0.031];
+pub const SIZES: [f32; 3] = [12., 13., 14.];
 pub const OPACITIES: [f32; 3] = [0.55, 0.78, 1.];
 pub const RATES: [u64; 3] = [250, 500, 1000];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Settings {
+    pub scale: usize,
     pub enabled: bool,
     pub mask: u16,
     pub size: usize,
@@ -27,6 +27,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            scale: 0,
             enabled: true,
             mask: 0x1ff,
             size: 1,
@@ -91,7 +92,7 @@ impl Settings {
         let rate = fields.next()?.parse().ok()?;
         let shadows = match version {
             "v1" => Shadows::default(),
-            "v2" | "v3" | "v4" | "v5" | "v6" | "v7" => match fields.next()? {
+            "v2" | "v3" | "v4" | "v5" | "v6" | "v7" | "v8" => match fields.next()? {
                 "0" => Shadows::Off,
                 "1" => Shadows::Eco,
                 "2" => Shadows::Quality,
@@ -107,7 +108,7 @@ impl Settings {
             "1" => Some(true),
             _ => None,
         };
-        if matches!(version, "v3" | "v4" | "v5" | "v6" | "v7") {
+        if matches!(version, "v3" | "v4" | "v5" | "v6" | "v7" | "v8") {
             options = Options {
                 target: fields.next()?.parse().ok()?,
                 priority: fields.next()?.parse().ok()?,
@@ -128,22 +129,22 @@ impl Settings {
                 return None;
             }
         }
-        let (pbr, normals) = if matches!(version, "v4" | "v5" | "v6" | "v7") {
+        let (pbr, normals) = if matches!(version, "v4" | "v5" | "v6" | "v7" | "v8") {
             (boolean(fields.next()?)?, boolean(fields.next()?)?)
         } else {
             (true, true)
         };
-        let effects = if matches!(version, "v5" | "v6" | "v7") {
+        let effects = if matches!(version, "v5" | "v6" | "v7" | "v8") {
             fields.next()?.parse().ok()?
         } else {
             15
         };
-        let labels = if matches!(version, "v6" | "v7") {
+        let labels = if matches!(version, "v6" | "v7" | "v8") {
             boolean(fields.next()?)?
         } else {
             false
         };
-        let atmosphere = if version == "v7" {
+        let atmosphere = if matches!(version, "v7" | "v8") {
             let item = crate::atmosphere::Atmosphere {
                 enabled: boolean(fields.next()?)?,
                 coverage: fields.next()?.parse().ok()?,
@@ -161,7 +162,13 @@ impl Settings {
         } else {
             Default::default()
         };
-        if effects > 15
+        let scale = if version == "v8" {
+            fields.next()?.parse().ok()?
+        } else {
+            0
+        };
+        if scale > 2
+            || effects > 15
             || mask > 0x1ff
             || [size, opacity, position, rate].iter().any(|&v| v > 2)
             || fields.next().is_some()
@@ -169,6 +176,7 @@ impl Settings {
             return None;
         }
         Some(Self {
+            scale,
             enabled,
             mask,
             size,
@@ -190,7 +198,7 @@ impl Settings {
         fs::write(
             &temp,
             format!(
-                "v7 {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+                "v8 {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
                 self.enabled as u8,
                 self.mask,
                 self.size,
@@ -215,7 +223,8 @@ impl Settings {
                 self.atmosphere.coverage,
                 self.atmosphere.haze,
                 self.atmosphere.ambient,
-                self.atmosphere.moving as u8
+                self.atmosphere.moving as u8,
+                self.scale
             ),
         )?;
         fs::rename(temp, path)
@@ -332,4 +341,15 @@ fn lighting_upgrade_and_round_trip() {
     assert_eq!(Settings::load(&path), saved);
     fs::remove_file(path).unwrap();
     assert!(Settings::parse("v7 1 511 1 2 0 0 4 2 1 1 1 1 1 2 0 0 1 1 15 1 1 5 1 1 1").is_none());
+}
+
+#[test]
+fn ui_scale_round_trip() {
+    let mut s = Settings::parse("v7 1 511 1 2 0 0 4 2 1 1 1 1 1 2 0 0 1 1 15 1 1 3 2 1 1").unwrap();
+    assert_eq!(s.scale, 0);
+    s.scale = 2;
+    let path = std::env::temp_dir().join(format!("zr-scale-{}.test", std::process::id()));
+    s.save(&path).unwrap();
+    assert_eq!(Settings::load(&path), s);
+    fs::remove_file(path).unwrap();
 }

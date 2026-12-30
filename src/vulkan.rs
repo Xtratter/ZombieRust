@@ -458,7 +458,7 @@ impl Renderer {
                 self.pass,
                 extent,
                 format.format,
-            );
+            )?;
             for handle in handles {
                 self.images.push(Image::default());
                 let image = self.images.last_mut().unwrap();

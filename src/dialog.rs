@@ -55,8 +55,13 @@ pub fn show(app: &AndroidApp, text: &str) {
     run(app, text, Jni::dialog);
 }
 
-pub fn copy(app: &AndroidApp, text: &str) {
-    run(app, text, Jni::copy_report);
+pub fn copy(app: &AndroidApp, text: &str) -> Option<std::sync::mpsc::Receiver<bool>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let message = CString::new(text).ok()?;
+    ui(app, move |api, env, activity| {
+        let _ = tx.send(api.copy_report(env, activity, &message).is_some());
+    });
+    Some(rx)
 }
 
 fn run(app: &AndroidApp, text: &str, action: fn(&Jni, Env, Object, &CString) -> Option<()>) {
@@ -131,7 +136,7 @@ impl Jni {
             if create.is_null() {
                 return None;
             }
-            let label = (self.string)(env, c"ZombieRust K3.011".as_ptr());
+            let label = (self.string)(env, c"ZombieRust K3.012".as_ptr());
             if label.is_null() {
                 return None;
             }
@@ -189,7 +194,7 @@ impl Jni {
             if (self.call)(env, builder, set, &message).is_null() {
                 return None;
             }
-            let button = (self.string)(env, c"OK".as_ptr());
+            let button = (self.string)(env, c"Закрыть".as_ptr());
             if button.is_null() {
                 return None;
             }
@@ -198,7 +203,71 @@ impl Jni {
                 return None;
             }
             let show = method(c"show", c"()Landroid/app/AlertDialog;")?;
-            (!(self.call)(env, builder, show, ptr::null()).is_null()).then_some(())
+            let dlg = (self.call)(env, builder, show, ptr::null());
+            if dlg.is_null() || (self.exception)(env) != 0 {
+                return None;
+            }
+            let method_on = |obj: Object, name: &std::ffi::CStr, sig: &std::ffi::CStr| {
+                let ty = (self.class)(env, obj);
+                if ty.is_null() {
+                    return None;
+                }
+                let id = (self.method)(env, ty, name.as_ptr(), sig.as_ptr());
+                (!id.is_null()).then_some(id)
+            };
+            let get = method_on(
+                activity,
+                c"getAssets",
+                c"()Landroid/content/res/AssetManager;",
+            )?;
+            let assets = (self.call)(env, activity, get, ptr::null());
+            if assets.is_null() {
+                return None;
+            }
+            let typeface = (self.find_class)(env, c"android/graphics/Typeface".as_ptr());
+            if typeface.is_null() {
+                return None;
+            }
+            let load=(self.static_method)(env,typeface,c"createFromAsset".as_ptr(),c"(Landroid/content/res/AssetManager;Ljava/lang/String;)Landroid/graphics/Typeface;".as_ptr());
+            if load.is_null() {
+                return None;
+            }
+            let path = (self.string)(env, c"fonts/JetBrainsMono-Regular.ttf".as_ptr());
+            let font = (self.call_static)(env, typeface, load, [assets, path].as_ptr());
+            if font.is_null() {
+                return None;
+            }
+            let find = method_on(dlg, c"findViewById", c"(I)Landroid/view/View;")?;
+            for id in [0x0102000b, 0x01020019] {
+                let target =
+                    (self.call)(env, dlg, find, (&Value { int: id } as *const Value).cast());
+                if target.is_null() {
+                    continue;
+                }
+                let set = method_on(target, c"setTypeface", c"(Landroid/graphics/Typeface;)V")?;
+                (self.call_void)(env, target, set, &font);
+                let set = method_on(target, c"setTextColor", c"(I)V")?;
+                (self.call_void)(
+                    env,
+                    target,
+                    set,
+                    (&Value {
+                        int: 0xfff2f6fau32 as i32,
+                    } as *const Value)
+                        .cast(),
+                );
+                let set = method_on(target, c"setBackgroundColor", c"(I)V")?;
+                (self.call_void)(
+                    env,
+                    target,
+                    set,
+                    (&Value {
+                        int: 0xff101820u32 as i32,
+                    } as *const Value)
+                        .cast(),
+                );
+            }
+            Some(())
         }
     }
 }
@@ -326,6 +395,18 @@ impl Jni {
             )?;
             info.keep = field(attrs, c"flags").map(|flags| flags & 0x80 != 0);
             let decor = call(window, c"getDecorView", c"()Landroid/view/View;")?;
+            if apply {
+                let name = valid((self.string)(env, c"Меню".as_ptr()))?;
+                let set_name = method(
+                    decor,
+                    c"setContentDescription",
+                    c"(Ljava/lang/CharSequence;)V",
+                )?;
+                (self.call_void)(env, decor, set_name, &name);
+                if (self.exception)(env) != 0 {
+                    (self.clear)(env);
+                }
+            }
             let controller = call(
                 window,
                 c"getInsetsController",

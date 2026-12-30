@@ -18,12 +18,13 @@ pub const BUTTONS: [Action; 5] = [
     Action::Info,
 ];
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Layout {
     pub screen: Vec2,
     pub safe_min: Vec2,
     pub safe_max: Vec2,
     pub unit: f32,
+    pub dp: f32,
 }
 
 impl Layout {
@@ -40,9 +41,14 @@ impl Layout {
             safe_min: min,
             safe_max: max,
             unit,
+            dp: unit / 392.72727,
         }
     }
 
+    pub fn density(mut self, dp: f32) -> Self {
+        self.dp = dp;
+        self
+    }
     pub fn center(self, action: Action) -> Vec2 {
         let u = self.unit;
         match action {
@@ -55,12 +61,13 @@ impl Layout {
     }
 
     pub fn radius(self, action: Action) -> f32 {
-        self.unit
+        (self.unit
             * if matches!(action, Action::Info | Action::Reset) {
                 0.065
             } else {
                 0.084
-            }
+            })
+        .max(24. * self.dp)
     }
 
     pub fn stick_radius(self) -> f32 {

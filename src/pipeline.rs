@@ -4,6 +4,7 @@ use ash::{Device, vk};
 use glam::Mat4;
 use std::{io::Cursor, mem::size_of};
 mod environment;
+mod hud;
 mod mask;
 mod material;
 #[cfg(test)]
@@ -28,6 +29,8 @@ const BUFFER_SIZE: u64 = (CAPACITY * size_of::<Vertex>()) as u64;
 
 #[derive(Default)]
 pub struct Graphics {
+    hud: hud::Hud,
+    hud_start: u32,
     depth: vk::Image,
     depth_memory: vk::DeviceMemory,
     pub depth_view: vk::ImageView,
@@ -94,23 +97,25 @@ impl Graphics {
         pass: vk::RenderPass,
         size: vk::Extent2D,
         format: vk::Format,
-    ) {
+    ) -> Result<()> {
+        self.hud.setup(device, types, queue, family, pass, size)?;
         if !matches!(
             format,
             vk::Format::R8G8B8A8_UNORM | vk::Format::B8G8R8A8_UNORM
         ) {
             self.material_error = Some(vk::Result::ERROR_FORMAT_NOT_SUPPORTED);
-            return;
+            return Ok(());
         }
         let mut materials = material::Materials::default();
         if let Err(error) = materials.setup(device, types, queue, family) {
             materials.destroy(device);
             self.material_error = Some(error);
-            return;
+            return Ok(());
         }
         self.materials = Some(materials);
         self.effects = 15;
         self.configure_materials(device, pass, size);
+        Ok(())
     }
 
     fn configure_materials(&mut self, device: &Device, pass: vk::RenderPass, size: vk::Extent2D) {
@@ -317,6 +322,10 @@ impl Graphics {
         mode: Mode,
         static_count: usize,
     ) -> Result<()> {
+        self.hud_start = vertices[static_count..]
+            .iter()
+            .position(|v| v.normal == [0.; 3] || matches!(v.material, 10 | 11))
+            .map_or(vertices.len(), |i| i + static_count) as u32;
         if vertices.len() > CAPACITY {
             return Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY);
         }
@@ -495,7 +504,17 @@ impl Graphics {
             let bytes =
                 std::slice::from_raw_parts(std::ptr::from_ref(&data).cast(), size_of::<View>());
             device.cmd_push_constants(cmd, layout, STAGES, 0, bytes);
-            device.cmd_draw(cmd, count, 1, 0, 0);
+            let world = count.min(self.hud_start);
+            device.cmd_draw(cmd, world, 1, 0, 0);
+            if world < count {
+                device.cmd_bind_vertex_buffers(
+                    cmd,
+                    0,
+                    &[self.buffer],
+                    &[u64::from(world) * size_of::<Vertex>() as u64],
+                );
+                self.hud.draw(device, cmd, &rotation, count - world);
+            }
             #[cfg(test)]
             if let Some(batch) = &self.extra {
                 batch.draw(device, cmd, false);
@@ -519,6 +538,7 @@ impl Graphics {
             if let Some(map) = &self.shadow {
                 map.destroy(device);
             }
+            self.hud.destroy(device);
             device.destroy_pipeline(self.pipeline, None);
             device.destroy_pipeline_layout(self.layout, None);
             device.destroy_buffer(self.buffer, None);
@@ -539,6 +559,7 @@ fn shader(device: &Device, binary: &[u8]) -> Result<vk::ShaderModule> {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
+    Hud,
     Plain,
     Shadowed,
     Pcss,
@@ -610,6 +631,7 @@ fn create_variant(
                 include_bytes!(concat!(env!("OUT_DIR"), "/pbr-adaptive.vert.spv"))
             }
             _ => match kind {
+                Kind::Hud => include_bytes!(concat!(env!("OUT_DIR"), "/hud.vert.spv")),
                 Kind::Depth => include_bytes!(concat!(env!("OUT_DIR"), "/sun.vert.spv")),
                 Kind::Plain | Kind::Rays | Kind::AdaptiveRays => {
                     include_bytes!(concat!(env!("OUT_DIR"), "/course.vert.spv"))
@@ -651,6 +673,10 @@ fn create_variant(
         shader(device, code)
     } else {
         match kind {
+            Kind::Hud => shader(
+                device,
+                include_bytes!(concat!(env!("OUT_DIR"), "/hud.frag.spv")),
+            ),
             Kind::Plain => shader(
                 device,
                 include_bytes!(concat!(env!("OUT_DIR"), "/course.frag.spv")),
@@ -772,8 +798,8 @@ fn create_variant(
         let multisample = vk::PipelineMultisampleStateCreateInfo::default()
             .rasterization_samples(vk::SampleCountFlags::TYPE_1);
         let depth = vk::PipelineDepthStencilStateCreateInfo::default()
-            .depth_test_enable(true)
-            .depth_write_enable(true)
+            .depth_test_enable(kind != Kind::Hud)
+            .depth_write_enable(kind != Kind::Hud)
             .depth_compare_op(vk::CompareOp::LESS_OR_EQUAL);
         let writes = [vk::PipelineColorBlendAttachmentState::default()
             .blend_enable(!matches!(kind, Kind::Rays | Kind::AdaptiveRays))
@@ -840,6 +866,8 @@ fn shader_headers_and_vertex_layout() {
         include_bytes!(concat!(env!("OUT_DIR"), "/pbr-cluster-shadowed.vert.spv")).as_slice(),
         include_bytes!(concat!(env!("OUT_DIR"), "/pcss.frag.spv")).as_slice(),
         include_bytes!(concat!(env!("OUT_DIR"), "/rays.frag.spv")).as_slice(),
+        include_bytes!(concat!(env!("OUT_DIR"), "/hud.vert.spv")).as_slice(),
+        include_bytes!(concat!(env!("OUT_DIR"), "/hud.frag.spv")).as_slice(),
         include_bytes!(concat!(env!("OUT_DIR"), "/hybrid.vert.spv")).as_slice(),
         include_bytes!(concat!(env!("OUT_DIR"), "/hybrid.frag.spv")).as_slice(),
         include_bytes!(concat!(env!("OUT_DIR"), "/adaptive.vert.spv")).as_slice(),

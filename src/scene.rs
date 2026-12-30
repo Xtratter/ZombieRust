@@ -50,19 +50,19 @@ pub struct Vertex {
 }
 
 impl Vertex {
-    pub fn glyph(p: Vec2, uv: Vec2, bits: [f32; 2], opacity: f32) -> Self {
+    pub fn glyph(p: Vec2, uv: Vec2, color: Vec3, opacity: f32) -> Self {
         Self {
             position: p.extend(0.).to_array(),
             normal: uv.extend(opacity).to_array(),
-            color: [bits[0], bits[1], 0.],
+            color: color.to_array(),
             material: Material::Glyph as u32,
         }
     }
 
-    pub fn panel(p: Vec2, color: Vec3) -> Self {
+    pub fn panel(p: Vec2, color: Vec3, coord: Vec3, alpha: f32) -> Self {
         Self {
-            position: p.extend(0.).to_array(),
-            normal: [0.; 3],
+            position: p.extend(alpha).to_array(),
+            normal: coord.to_array(),
             color: color.to_array(),
             material: Material::Panel as u32,
         }
@@ -344,7 +344,7 @@ impl Scene {
     fn icon(&mut self, layout: Layout, center: Vec2, r: f32, a: Vec2, b: Vec2) {
         let n = (b - a).normalize().perp() * 0.063;
         let points = [a + n, a - n, b - n, b + n].map(|p| Self::hud_point(layout, center + p * r));
-        self.quad(points, Vec3::ZERO, PALE);
+        self.quad(points, Vec3::ZERO, vec3(0.949, 0.965, 0.98));
     }
 
     pub fn update(
@@ -376,13 +376,10 @@ impl Scene {
             let p = vec2(layout.safe_min.x, layout.safe_max.y) + vec2(0.19, -0.19) * layout.unit;
             (p, p)
         });
-        self.disc(layout, anchor, layout.stick_radius(), DARK);
-        self.disc(
-            layout,
-            pos,
-            layout.stick_radius() * 0.44,
-            vec3(0.34, 0.73, 0.85),
-        );
+        let base = vec3(0.106, 0.161, 0.208);
+        let accent = vec3(0.333, 0.831, 0.902);
+        self.disc(layout, anchor, layout.stick_radius(), base);
+        self.disc(layout, pos, layout.stick_radius() * 0.44, accent);
         for action in BUTTONS {
             let center = layout.center(action);
             let r = layout.radius(action);
@@ -390,11 +387,7 @@ impl Scene {
                 layout,
                 center,
                 r,
-                if input.held(action) {
-                    vec3(0.1, 0.65, 0.56)
-                } else {
-                    DARK
-                },
+                if input.held(action) { accent } else { base },
             );
             let mut line = |x, y, u, v| self.icon(layout, center, r, vec2(x, y), vec2(u, v));
             match action {
@@ -415,8 +408,9 @@ impl Scene {
                     line(-0.48, 0.45, 0.48, 0.45);
                 }
                 Action::Info => {
-                    line(0., -0.12, 0., 0.47);
-                    line(0., -0.5, 0., -0.38);
+                    for y in [-0.35, 0., 0.35] {
+                        line(-0.49, y, 0.49, y);
+                    }
                 }
                 Action::Reset => {
                     line(-0.5, -0.12, 0., -0.5);
@@ -522,7 +516,7 @@ fn yard_mesh_is_deterministic_and_fits_shared_buffer() {
             }
         }
         let hud = data.iter().filter(|v| v.normal == [0.; 3]).count();
-        assert_eq!(hud, 780);
+        assert_eq!(hud, 786);
         println!(
             "mesh {mode:?} static={fixed} vertices={} triangles={} bytes={} dynamic={} HUD={hud} degenerate={degenerate}",
             data.len(),
