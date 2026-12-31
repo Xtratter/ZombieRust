@@ -40,6 +40,7 @@ pub struct Benchmark {
     materials: bool,
     stages: [Duration; 5],
     last_frame: Option<Instant>,
+    raster_only: Option<Shadows>,
 }
 
 // Один и тот же 15-секундный маршрут на каждом режиме. Игровой персонаж
@@ -101,7 +102,12 @@ impl Benchmark {
             materials: false,
             stages: [Duration::ZERO; 5],
             last_frame: None,
+            raster_only: None,
         }
+    }
+
+    pub fn rt_gate(&mut self, enabled: bool, raster: Shadows) {
+        self.raster_only = (!enabled).then_some(raster);
     }
 
     pub fn verify(&mut self, level: &Level, aspect: f32, long: bool) {
@@ -134,10 +140,16 @@ impl Benchmark {
         duration.saturating_sub(elapsed)
     }
     pub fn mode(&self) -> Shadows {
-        if self.endurance || self.materials || self.check.is_some() {
-            return self.current;
+        let selected = if self.endurance || self.materials || self.check.is_some() {
+            self.current
+        } else {
+            ORDER[self.phase]
+        };
+        if selected.ray() {
+            self.raster_only.unwrap_or(selected)
+        } else {
+            selected
         }
-        ORDER[self.phase]
     }
 
     pub fn endurance(&mut self) {

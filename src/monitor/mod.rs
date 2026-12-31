@@ -23,7 +23,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: &str = "0.3.11-K3 #016";
+const VERSION: &str = "0.3.12-K3 #017";
 
 #[derive(Default)]
 struct Rate {
@@ -350,16 +350,19 @@ impl Monitor {
                 let options = &mut self.settings.options;
                 match key {
                     Choice::Shadows => {
+                        let selected = [Shadows::Off, Shadows::Eco, Shadows::Quality][value];
+                        self.settings.raster_shadows = selected;
+                        if !self.settings.shadows.ray() {
+                            self.settings.shadows = selected;
+                        }
+                    }
+                    Choice::RayShadow => {
                         let selected = [
-                            Shadows::Off,
-                            Shadows::Eco,
-                            Shadows::Quality,
+                            self.settings.raster_shadows,
                             Shadows::Ray,
                             Shadows::Adaptive,
                         ][value];
-                        if matches!(selected, Shadows::Ray | Shadows::Adaptive)
-                            && self.settings.shadows != selected
-                            && self.mode == Mode::K3
+                        if selected.ray() && self.settings.shadows != selected && self.rt_enabled()
                         {
                             self.nav.warning = Some(key);
                             self.nav.shadow_warning = Some(selected);
@@ -421,13 +424,30 @@ impl Monitor {
             Choice::Dust => self.settings.particles.dust ^= true,
             Choice::SmokePower => adjust(&mut self.settings.particles.smoke_power, 1, 4),
             Choice::DustPower => adjust(&mut self.settings.particles.dust_power, 1, 4),
-            Choice::RayAo => self.settings.ray_methods[0] ^= true,
-            Choice::RayReflection => self.settings.ray_methods[1] ^= true,
-            Choice::RayGi => self.settings.ray_methods[2] ^= true,
+            Choice::RayEnable => self.settings.ray_enabled ^= true,
+            Choice::RayAo => {
+                self.settings.ray_methods[0] =
+                    !(self.settings.ray_methods[0] && self.settings.contact.enabled);
+                self.settings.contact.enabled |= self.settings.ray_methods[0];
+            }
+            Choice::RayReflection => {
+                self.settings.ray_methods[1] =
+                    !(self.settings.ray_methods[1] && self.settings.local);
+                self.settings.local |= self.settings.ray_methods[1];
+            }
+            Choice::RayGi => {
+                self.settings.ray_methods[2] =
+                    !(self.settings.ray_methods[2] && self.settings.bounce.enabled);
+                self.settings.bounce.enabled |= self.settings.ray_methods[2];
+            }
             Choice::RayPreview => {
                 self.nav.ray_preview ^= true;
             }
-            Choice::Poco => self.settings = Settings::poco(),
+            Choice::Poco => {
+                let enabled = self.settings.ray_enabled;
+                self.settings = Settings::poco();
+                self.settings.ray_enabled = enabled;
+            }
             Choice::Materials => self.settings.pbr ^= true,
             Choice::Normals => self.settings.normals ^= true,
             Choice::Effect(bit) => self.settings.effects ^= bit,
@@ -471,10 +491,17 @@ impl Monitor {
         use Choice::*;
         let s = self.settings;
         let [ao, reflection, gi] = s.ray_methods;
+        if key == RayEnable {
+            return !s.ray_enabled
+                && (s.shadows.ray() || s.ray_methods.contains(&true) || self.nav.ray_preview);
+        }
+        if !self.rt_enabled() {
+            return false;
+        }
         match key {
-            RayAo => !ao && s.contact.enabled,
-            RayReflection => !reflection && s.local,
-            RayGi => !gi && s.bounce.enabled,
+            RayAo => !ao || !s.contact.enabled,
+            RayReflection => !reflection || !s.local,
+            RayGi => !gi || !s.bounce.enabled,
             Contact => ao && !s.contact.enabled,
             Local => reflection && !s.local,
             Bounce => gi && !s.bounce.enabled,
@@ -615,7 +642,23 @@ impl Monitor {
     }
 
     pub fn shadows(&self) -> Shadows {
-        self.settings.shadows
+        self.effective_shadows(self.settings.shadows)
+    }
+
+    pub fn rt_enabled(&self) -> bool {
+        self.mode == Mode::K3 && self.settings.ray_enabled
+    }
+
+    pub fn effective_shadows(&self, choice: Shadows) -> Shadows {
+        if choice.ray() && !self.rt_enabled() {
+            self.settings.raster_shadows
+        } else {
+            choice
+        }
+    }
+
+    pub fn raster_shadows(&self) -> Shadows {
+        self.settings.raster_shadows
     }
 
     pub fn options(&self) -> crate::adaptive::Options {
@@ -640,12 +683,12 @@ impl Monitor {
     pub fn indirect(&self) -> [u8; 2] {
         let s = self.settings;
         [
-            if s.ray_methods[2] || self.nav.ray_preview {
+            if self.rt_enabled() && (s.ray_methods[2] || self.nav.ray_preview) {
                 0
             } else {
                 s.bounce.strength()
             },
-            if s.ray_methods[0] || self.nav.ray_preview {
+            if self.rt_enabled() && (s.ray_methods[0] || self.nav.ray_preview) {
                 0
             } else {
                 s.contact.strength()
@@ -655,6 +698,9 @@ impl Monitor {
 
     pub fn ray_effects(&self) -> crate::pipeline::rt::Options {
         let s = self.settings;
+        if !self.rt_enabled() || !s.pbr {
+            return Default::default();
+        }
         let mut power = [
             s.contact.strength(),
             if s.local { s.intensity } else { 0 },
@@ -670,6 +716,9 @@ impl Monitor {
         if s.effects & 8 == 0 {
             power[1] = 0;
         }
+        if !s.atmosphere.enabled {
+            power[2] = 0;
+        }
         crate::pipeline::rt::Options {
             power,
             quality: s.ray_quality as u8,
@@ -677,7 +726,9 @@ impl Monitor {
     }
 
     pub fn reflection(&self) -> u8 {
-        if self.settings.local && !self.settings.ray_methods[1] && !self.nav.ray_preview {
+        if self.settings.local
+            && (!self.rt_enabled() || (!self.settings.ray_methods[1] && !self.nav.ray_preview))
+        {
             self.settings.intensity
         } else {
             0
@@ -889,7 +940,7 @@ fn poco_f3() -> bool {
 #[test]
 fn reset_sky_keeps_other_preferences() {
     let mut m = Monitor::new(None);
-    let l = Layout::new(vec2(2400., 1080.), Vec2::ZERO, Vec2::ZERO);
+    let l = Layout::new(vec2(2400., 1080.), Vec2::ZERO, Vec2::ZERO).density(2.25);
     let before = m.settings;
     m.open();
     for a in [
@@ -928,13 +979,17 @@ impl Monitor {
             View | Brake | Inspect | Steel | Workshop => (Page::Game, None),
             Setting(_) | Scale | Inertia | Reset | ResetUi => (Page::Interface, None),
             Diagnostics | Last | Short | Long | Journal => (Page::Diagnostics, None),
-            Shadows | Azimuth | Radius | Elevation | Pcss | Temporal => {
-                (Page::Graphics, Some(Page::Shadows))
-            }
-            Materials | Normals | Effect(_) | Local | Intensity | ResetLocal | RayReflection => {
+            RayEnable | RayQuality => (Page::Ray, None),
+            RayShadow => (Page::Ray, Some(Page::RayShadows)),
+            RayReflection => (Page::Ray, Some(Page::RayReflections)),
+            RayAo => (Page::Ray, Some(Page::RayContact)),
+            RayGi => (Page::Ray, Some(Page::RayLight)),
+            Min | Max | Pcss | Temporal | RayPreview => (Page::Ray, Some(Page::RayAdvanced)),
+            Shadows | Azimuth | Radius | Elevation => (Page::Graphics, Some(Page::Shadows)),
+            Materials | Normals | Effect(_) | Local | Intensity | ResetLocal => {
                 (Page::Graphics, Some(Page::Materials))
             }
-            Bounce | BouncePower | Contact | ContactPower | ResetLight | RayAo | RayGi => {
+            Bounce | BouncePower | Contact | ContactPower | ResetLight => {
                 (Page::Graphics, Some(Page::Lighting))
             }
             Atmosphere | Wind | Clouds | Haze | Ambient | ResetSky => {
@@ -943,19 +998,20 @@ impl Monitor {
             Smoke | Dust | SmokePower | DustPower | ParticleQuality => {
                 (Page::Graphics, Some(Page::Particles))
             }
-            Options | Target | Priority | Min | Max | Load | Thermal | Poco | Sensitivity
-            | RayQuality | RayPreview => (Page::Graphics, Some(Page::Quality)),
+            Options | Target | Priority | Load | Thermal | Poco | Sensitivity => {
+                (Page::Graphics, Some(Page::Quality))
+            }
             Back => return vec![Action::Back],
             _ => (Page::Tests, None),
         };
-        let mut path = vec![Open(page)];
+        let mut path = self.nav.test_root_prefix();
+        path.push(Open(page));
         if let Some(sub) = section {
             path.push(Open(sub));
         }
         match key {
             Setting(1..=9) => path.push(Open(Page::Metrics)),
-            Min | Max | Load | Thermal | Sensitivity => path.push(Open(Page::Advanced)),
-            Pcss | Temporal => path.push(Open(Page::ShadowDetail)),
+            Load | Thermal | Sensitivity => path.push(Open(Page::Advanced)),
             _ => {}
         }
         if matches!(key, Setting(_)) {
@@ -969,12 +1025,13 @@ impl Monitor {
                 path.push(Apply(key));
             }
             Target | Priority | Sensitivity | Shadows | Azimuth | Radius | Scale
-            | Setting(10..=13) | CursorSize | CursorLabels | RayQuality | ParticleQuality => {
+            | Setting(10..=13) | CursorSize | CursorLabels | RayQuality | RayShadow
+            | ParticleQuality => {
                 let state = self.state();
                 let index = (state.selected(key) + 1) % state.options(key).len();
                 path.push(Open(Page::Pick(key)));
                 path.push(Select(key, index));
-                if key == Shadows && index >= 3 && self.mode == Mode::K3 {
+                if key == RayShadow && index > 0 && self.rt_enabled() {
                     path.push(Apply(key));
                 }
             }
@@ -985,7 +1042,12 @@ impl Monitor {
                 path.push(Open(Page::Test(key)));
                 path.push(Apply(key));
             }
-            _ => path.push(Apply(key)),
+            _ => {
+                path.push(Apply(key));
+                if self.ray_warning(key) {
+                    path.push(Apply(key));
+                }
+            }
         }
         path
     }
@@ -1118,7 +1180,7 @@ fn cursor_uses_view_center_and_hides_in_menu() {
 #[test]
 fn ray_controls_keep_previous_choice_when_preview_ends() {
     let mut m = Monitor::new(None);
-    let l = Layout::new(vec2(2400., 1080.), Vec2::ZERO, Vec2::ZERO);
+    let l = Layout::new(vec2(2400., 1080.), Vec2::ZERO, Vec2::ZERO).density(2.25);
     let press = |m: &mut Monitor, a| {
         let p = m.center(l, a);
         m.touch(l, Touch::Down, 1, p);
@@ -1129,19 +1191,23 @@ fn ray_controls_keep_previous_choice_when_preview_ends() {
     press(&mut m, Action::Open(Page::Lighting));
     press(&mut m, Action::Apply(Choice::Contact));
     assert_eq!(m.indirect()[1], 4);
+    press(&mut m, Action::Open(Page::Ray));
+    press(&mut m, Action::Apply(Choice::RayEnable));
+    press(&mut m, Action::Open(Page::RayContact));
     press(&mut m, Action::Apply(Choice::RayAo));
     assert_eq!(m.ray_effects().power, [0; 3]);
     press(&mut m, Action::Apply(Choice::RayAo));
     assert_eq!(m.ray_effects().power, [4, 0, 0]);
     assert_eq!(m.indirect()[1], 0);
     press(&mut m, Action::Back);
-    press(&mut m, Action::Open(Page::Quality));
+    press(&mut m, Action::Open(Page::RayAdvanced));
     press(&mut m, Action::Apply(Choice::RayPreview));
     press(&mut m, Action::Apply(Choice::RayPreview));
     assert_eq!(m.ray_effects().power, [4; 3]);
     press(&mut m, Action::Apply(Choice::RayPreview));
     assert_eq!(m.ray_effects().power, [4, 0, 0]);
     press(&mut m, Action::Back);
+    press(&mut m, Action::Open(Page::Graphics));
     press(&mut m, Action::Open(Page::Lighting));
     press(&mut m, Action::Apply(Choice::Contact));
     assert_eq!(m.ray_effects().power, [0; 3]);
@@ -1150,25 +1216,26 @@ fn ray_controls_keep_previous_choice_when_preview_ends() {
 #[test]
 fn ray_shadow_warning_must_be_confirmed() {
     let mut menu = Monitor::new(None);
-    let layout = Layout::new(vec2(2400., 1080.), Vec2::ZERO, Vec2::ZERO);
+    let layout = Layout::new(vec2(2400., 1080.), Vec2::ZERO, Vec2::ZERO).density(2.25);
     let tap = |menu: &mut Monitor, a| {
         let p = menu.center(layout, a);
         menu.touch(layout, Touch::Down, 1, p);
         menu.touch(layout, Touch::Up, 1, p)
     };
     menu.open();
-    tap(&mut menu, Action::Open(Page::Graphics));
-    tap(&mut menu, Action::Open(Page::Shadows));
-    tap(&mut menu, Action::Open(Page::Pick(Choice::Shadows)));
+    tap(&mut menu, Action::Open(Page::Ray));
+    tap(&mut menu, Action::Apply(Choice::RayEnable));
+    tap(&mut menu, Action::Open(Page::RayShadows));
+    tap(&mut menu, Action::Open(Page::Pick(Choice::RayShadow)));
     let before = menu.shadows();
-    tap(&mut menu, Action::Select(Choice::Shadows, 3));
+    tap(&mut menu, Action::Select(Choice::RayShadow, 1));
     assert_eq!(menu.shadows(), before);
     tap(&mut menu, Action::Back);
     assert_eq!(menu.shadows(), before);
-    tap(&mut menu, Action::Select(Choice::Shadows, 3));
+    tap(&mut menu, Action::Select(Choice::RayShadow, 1));
     assert_eq!(
-        tap(&mut menu, Action::Apply(Choice::Shadows)),
-        Some(Choice::Shadows)
+        tap(&mut menu, Action::Apply(Choice::RayShadow)),
+        Some(Choice::RayShadow)
     );
     assert_eq!(menu.shadows(), Shadows::Ray);
 }

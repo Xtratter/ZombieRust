@@ -172,7 +172,14 @@ impl Game {
             save_result: false,
             copy_result: false,
             open_menu: false,
-            layout: Layout::new(vec2(2400., 1080.), Vec2::ZERO, Vec2::ZERO),
+            layout: {
+                let layout = Layout::new(vec2(2400., 1080.), Vec2::ZERO, Vec2::ZERO);
+                if cfg!(test) {
+                    layout.density(2.25)
+                } else {
+                    layout
+                }
+            },
             renderer: None,
             info: String::new(),
             error: String::new(),
@@ -323,6 +330,7 @@ impl Game {
                     | Choice::Long60),
                 ) if self.scene.mode == scene::Mode::K3 => {
                     let mut bench = benchmark::Benchmark::new(&self.level, self.player.aspect);
+                    bench.rt_gate(self.monitor.rt_enabled(), self.monitor.raster_shadows());
                     bench.set_budget(
                         self.monitor
                             .options()
@@ -364,6 +372,8 @@ impl Game {
                 Some(
                     Choice::Poco
                     | Choice::Shadows
+                    | Choice::RayEnable
+                    | Choice::RayShadow
                     | Choice::Azimuth
                     | Choice::Elevation
                     | Choice::Radius
@@ -872,7 +882,9 @@ impl Game {
         let selected = self
             .benchmark
             .as_ref()
-            .map_or(self.monitor.shadows(), |test| test.mode());
+            .map_or(self.monitor.shadows(), |test| {
+                self.monitor.effective_shadows(test.mode())
+            });
         let shadows = if self.benchmark.is_none() {
             self.adaptive.mode(self.options(), selected)
         } else {
@@ -1636,7 +1648,8 @@ fn materials_menu_survives_pause_and_test_cancel() {
     let tap = |g: &mut Game, choice| {
         g.tap_item(choice, now);
     };
-    tap(&mut game, Choice::Shadows);
+    tap(&mut game, Choice::RayEnable);
+    tap(&mut game, Choice::RayShadow);
     tap(&mut game, Choice::Options);
     tap(&mut game, Choice::Load);
     tap(&mut game, Choice::Target);
@@ -1687,6 +1700,7 @@ fn adaptive_menu_and_endurance_interrupt() {
     assert_eq!(saved.hz(), 30);
     assert!(saved.load && saved.thermal && saved.temporal);
     assert_eq!((saved.min, saved.max), (0, 0));
+    tap(&mut game, Choice::RayEnable);
     tap(&mut game, Choice::Endurance);
     assert_eq!(game.benchmark.as_ref().unwrap().mode(), sun::Shadows::Fast);
     game.touch(Touch::Down, 1, game.layout.center(input::Action::Info), now);
@@ -1713,10 +1727,12 @@ fn shadow_menu_resets_sample_and_benchmark_preserves_player() {
     };
     let original = game.player.pose;
     assert_eq!(game.monitor.shadows(), Shadows::Quality);
-    tap(&mut game, Choice::Shadows);
+    tap(&mut game, Choice::RayEnable);
+    tap(&mut game, Choice::RayShadow);
     assert_eq!(game.monitor.shadows(), Shadows::Ray);
-    tap(&mut game, Choice::Shadows);
+    tap(&mut game, Choice::RayShadow);
     assert_eq!(game.monitor.shadows(), Shadows::Adaptive);
+    tap(&mut game, Choice::RayShadow);
     tap(&mut game, Choice::Shadows);
     assert_eq!(game.monitor.shadows(), Shadows::Off);
     assert_eq!(game.sample.summary(), "Present sample: pending");

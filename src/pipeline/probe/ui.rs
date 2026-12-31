@@ -9,7 +9,7 @@ fn setup() -> (Probe, Layout) {
     gpu.graphics.atmosphere = crate::atmosphere::Atmosphere::default().control(0.125);
     gpu.use_pose_pitch = true;
     gpu.ui_mode = Some(Mode::K3);
-    let layout = Layout::new(vec2(2400., 1080.), Vec2::ZERO, Vec2::ZERO);
+    let layout = Layout::new(vec2(2400., 1080.), Vec2::ZERO, Vec2::ZERO).density(2.25);
     (gpu, layout)
 }
 
@@ -243,4 +243,71 @@ fn gpu_cursor_export() {
     if let Some(path) = std::env::var_os("ZR_CAPTURE_DIR") {
         std::fs::write(std::path::Path::new(&path).join("cursor.raw"), a).unwrap();
     }
+}
+
+#[test]
+#[ignore = "Меню и фактические лучевые проходы на Vulkan"]
+fn gpu_rt_master_menu() {
+    use crate::{
+        input::Touch,
+        monitor::{Action, Choice, Page},
+    };
+    let (mut gpu, layout) = setup();
+    let mut m = Monitor::new(None);
+    m.vertices(layout, Mode::K3, Profile::B, true);
+    m.open();
+    let press = |m: &mut Monitor, a| {
+        let p = m.center(layout, a);
+        m.touch(layout, Touch::Down, 1, p);
+        m.touch(layout, Touch::Up, 1, p)
+    };
+    gpu.overlay = m.vertices(layout, Mode::K3, Profile::B, true).to_vec();
+    capture(&mut gpu, "root");
+    press(&mut m, Action::Open(Page::Ray));
+    gpu.overlay = m.vertices(layout, Mode::K3, Profile::B, true).to_vec();
+    capture(&mut gpu, "rt");
+    press(&mut m, Action::Open(Page::RayShadows));
+    press(&mut m, Action::Open(Page::Pick(Choice::RayShadow)));
+    press(&mut m, Action::Select(Choice::RayShadow, 2));
+    press(&mut m, Action::Open(Page::Ray));
+    press(&mut m, Action::Open(Page::RayContact));
+    press(&mut m, Action::Apply(Choice::RayAo));
+    let pose = Player::new(&gpu.level, 20. / 9.).pose;
+    let draw = |m: &Monitor, gpu: &mut Probe| {
+        gpu.graphics.rays = m.ray_effects();
+        gpu.submit(
+            pose,
+            pose.camera,
+            pose.projection(20. / 9.),
+            Sun::default(),
+            m.shadows(),
+            false,
+        );
+        assert!(gpu.graphics.pbr_active());
+    };
+    draw(&m, &mut gpu);
+    assert!(gpu.graphics.shadow.as_ref().unwrap().mask.is_none());
+    assert!(gpu.graphics.rt.is_none());
+    assert_eq!(m.indirect()[1], 4);
+    press(&mut m, Action::Open(Page::Ray));
+    assert_eq!(press(&mut m, Action::Apply(Choice::RayEnable)), None);
+    assert!(!m.rt_enabled());
+    press(&mut m, Action::Apply(Choice::RayEnable));
+    draw(&m, &mut gpu);
+    assert!(gpu.graphics.shadow.as_ref().unwrap().mask.is_some());
+    assert!(gpu.graphics.rt.is_some() && gpu.graphics.rays.enabled());
+    assert_eq!(m.indirect()[1], 0);
+    press(&mut m, Action::Apply(Choice::RayEnable));
+    draw(&m, &mut gpu);
+    assert!(gpu.graphics.shadow.as_ref().unwrap().mask.is_none());
+    assert_eq!(
+        gpu.graphics.shader_flags() & m.ray_effects().shader_bits(),
+        0
+    );
+    assert!(!gpu.graphics.rays.enabled() && m.indirect()[1] == 4);
+    press(&mut m, Action::Apply(Choice::RayEnable));
+    press(&mut m, Action::Apply(Choice::RayEnable));
+    draw(&m, &mut gpu);
+    assert!(gpu.graphics.shadow.as_ref().unwrap().mask.is_some());
+    assert_eq!(gpu.graphics.rays.power, [4, 0, 0]);
 }

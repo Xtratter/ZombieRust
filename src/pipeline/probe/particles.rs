@@ -172,8 +172,8 @@ fn gpu_particle_showcase() {
         touch(m, Touch::Down, p, ms);
         touch(m, Touch::Up, p, ms + 40);
     };
-    tap(&mut monitor, Action::Open(Page::Graphics), 0);
-    tap(&mut monitor, Action::Open(Page::Lighting), 70);
+    tap(&mut monitor, Action::Open(Page::Ray), 0);
+    tap(&mut monitor, Action::Open(Page::RayContact), 70);
     let p = monitor.center(layout, Action::Apply(Choice::RayAo));
     touch(&mut monitor, Touch::Down, p, 130);
     touch(&mut monitor, Touch::Up, p, 581);

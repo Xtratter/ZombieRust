@@ -18,6 +18,9 @@ pub enum Shadows {
 }
 
 impl Shadows {
+    pub fn ray(self) -> bool {
+        self == Self::Ray || self.adaptive()
+    }
     pub fn tier(level: u8) -> Self {
         [Self::Fast, Self::Low, Self::Adaptive, Self::Detail][level.min(3) as usize]
     }

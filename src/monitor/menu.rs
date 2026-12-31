@@ -77,6 +77,8 @@ pub enum Choice {
     Contact,
     ContactPower,
     ResetLight,
+    RayEnable,
+    RayShadow,
     RayAo,
     RayReflection,
     RayGi,
@@ -103,7 +105,12 @@ pub(crate) enum Page {
     Diagnostics,
     Quality,
     Advanced,
-    ShadowDetail,
+    Ray,
+    RayShadows,
+    RayReflections,
+    RayContact,
+    RayLight,
+    RayAdvanced,
     Particles,
     Hud,
     TestGroup(bool),
@@ -124,7 +131,14 @@ use Page::{
     Aim, Confirm, Game, Graphics, Interface, Lighting, Log, Metrics, Movement, Pick, Quality,
     Report, Sections, Sky, Test, Tests,
 };
-const ROOTS: [Page; 5] = [Game, Graphics, Interface, Tests, Page::Diagnostics];
+const ROOTS: [Page; 6] = [
+    Game,
+    Graphics,
+    Page::Ray,
+    Interface,
+    Tests,
+    Page::Diagnostics,
+];
 pub(crate) const TESTS: [Choice; 7] = [
     Benchmark,
     MaterialTest,
@@ -146,7 +160,12 @@ impl Page {
             Page::Diagnostics => "Диагностика",
             Quality => "Качество и FPS",
             Page::Advanced => "Дополнительно",
-            Page::ShadowDetail => "Дополнительно",
+            Page::Ray => "Ray Tracing",
+            Page::RayShadows => "Тени",
+            Page::RayReflections => "Отражения",
+            Page::RayContact => "Контактное затенение",
+            Page::RayLight => "Непрямой свет",
+            Page::RayAdvanced => "Дополнительно",
             Page::Hud => "Монитор",
             Page::Particles => "Дым и пыль",
             Page::TestGroup(false) => "Короткие проверки",
@@ -237,9 +256,11 @@ impl Choice {
             Contact => "Контактное затенение",
             ContactPower => "Сила контакта",
             ResetLight => "Сброс освещения",
-            RayAo => "Метод контакта",
-            RayGi => "Метод подсветки",
-            RayReflection => "Метод отражений",
+            RayEnable => "Лучевые эффекты",
+            RayShadow => "Режим лучевых теней",
+            RayAo => "Лучевой контакт",
+            RayGi => "Лучевая подсветка",
+            RayReflection => "Лучевые отражения",
             RayQuality => "Качество RT",
             RayPreview => "Предпросмотр RT",
             Scale => "Масштаб текста",
@@ -304,6 +325,8 @@ impl Choice {
                 | SmokePower
                 | DustPower
                 | ParticleQuality
+                | RayEnable
+                | RayShadow
                 | RayAo
                 | RayGi
                 | RayReflection
@@ -353,7 +376,8 @@ impl State {
             return labels.iter().map(|v| v.to_lowercase()).collect();
         }
         let names: &[&str] = match c {
-            Shadows => &["Выкл.", "PCSS", "Карта 007", "RT 008", "RT 009"],
+            Shadows => &["Выкл.", "PCSS", "Карта 007"],
+            RayShadow => &["Обычные тени", "RT 008", "RT 009 · авто"],
 
             Target => &["Без лимита", "30 FPS", "60 FPS", "90 FPS", "120 FPS"],
             Scale => &["100%", "115%", "130%"],
@@ -396,7 +420,12 @@ impl State {
             Target => s.options.target,
             Priority => s.options.priority,
             Sensitivity => s.options.sensitivity,
-            Shadows => s.shadows as usize,
+            Shadows => s.raster_shadows as usize,
+            RayShadow => match s.shadows {
+                crate::sun::Shadows::Ray => 1,
+                crate::sun::Shadows::Adaptive => 2,
+                _ => 0,
+            },
             Azimuth => self.sun.quarter as usize,
             Radius => self.sun.radius as usize,
             Min => s.options.min as usize,
@@ -411,6 +440,15 @@ impl State {
             RayQuality => s.ray_quality,
             CursorLabels => s.cursor_labels,
             _ => 0,
+        }
+    }
+    fn ray_unavailable(self, c: Choice) -> Option<&'static str> {
+        let s = self.settings;
+        match c {
+            RayReflection if !s.pbr || s.effects & 8 == 0 => Some("Нужны PBR и IBL"),
+            RayAo | RayGi | RayPreview if !s.pbr => Some("Нужен PBR"),
+            RayGi if !s.atmosphere.enabled => Some("Нужна атмосфера"),
+            _ => None,
         }
     }
     fn value(self, c: Choice) -> String {
@@ -432,14 +470,19 @@ impl State {
             Dust => flag(s.particles.dust).into(),
             SmokePower => format!("{}%", s.particles.smoke_power * 25),
             DustPower => format!("{}%", s.particles.dust_power * 25),
+            RayEnable => flag(s.ray_enabled).into(),
             RayAo | RayReflection | RayGi => {
                 let i = match c {
                     RayAo => 0,
                     RayReflection => 1,
                     _ => 2,
                 };
-                if s.ray_methods[i] {
-                    "RT"
+                if s.ray_methods[i] && [s.contact.enabled, s.local, s.bounce.enabled][i] {
+                    if s.ray_enabled {
+                        "RT"
+                    } else {
+                        "RT сохранён"
+                    }
                 } else if c == RayReflection {
                     "К3.012"
                 } else {
@@ -586,7 +629,7 @@ impl Navigation {
     }
     fn is_small(l: Layout) -> bool {
         let safe = (l.safe_max - l.safe_min) / l.dp;
-        safe.y < 344. || safe.x < 575.
+        safe.y < 400. || safe.x < 575.
     }
     fn sync_layout(&mut self, l: Layout) {
         let small = Self::is_small(l);
@@ -823,10 +866,14 @@ impl Navigation {
         let keys: &[Choice] = match self.page() {
             Game => &[View, Brake, Workshop, Inspect, Steel],
             Aim => &[Cursor, CursorSize, CursorLabels],
-            Quality => &[Target, Priority, Poco, RayQuality, RayPreview],
-            Page::Advanced => &[Load, Thermal, Sensitivity, Min, Max],
+            Quality => &[Target, Priority, Poco],
+            Page::Advanced => &[Load, Thermal, Sensitivity],
             Page::Shadows => &[Shadows, Azimuth, Elevation, Radius],
-            Page::ShadowDetail => &[Pcss, Temporal],
+            Page::RayShadows => &[RayShadow],
+            Page::RayReflections => &[RayReflection],
+            Page::RayContact => &[RayAo],
+            Page::RayLight => &[RayGi],
+            Page::RayAdvanced => &[Min, Max, Pcss, Temporal, RayPreview],
             Page::Particles => &[Smoke, Dust, ParticleQuality, SmokePower, DustPower],
             Page::Materials => &[
                 Materials,
@@ -836,20 +883,11 @@ impl Navigation {
                 Effect(4),
                 Effect(8),
                 Local,
-                RayReflection,
                 Intensity,
                 ResetLocal,
             ],
             Sky => &[Atmosphere, Clouds, Wind, Haze, Ambient, ResetSky],
-            Lighting => &[
-                Bounce,
-                RayGi,
-                BouncePower,
-                Contact,
-                RayAo,
-                ContactPower,
-                ResetLight,
-            ],
+            Lighting => &[Bounce, BouncePower, Contact, ContactPower, ResetLight],
             Movement => &[Gait, FootPlacement],
             Interface => &[Scale, Inertia, ResetUi, Reset],
             Page::Hud => &[
@@ -902,6 +940,7 @@ impl Navigation {
                     (Sky, Atmosphere),
                     (Lighting, Bounce),
                     (Page::Particles, Smoke),
+                    (Page::Ray, RayEnable),
                 ] {
                     let mut row = Row::new(page.title(), state.value(c), Open(page));
                     if page == Lighting {
@@ -929,6 +968,65 @@ impl Navigation {
                         .into();
                     }
                     row.enabled = state.mode == Mode::K3 || !c.k3();
+                    rows.push(row);
+                }
+            }
+            Page::Ray => {
+                for c in [RayEnable, RayQuality] {
+                    let action = if c == RayEnable {
+                        Apply(c)
+                    } else {
+                        Open(Pick(c))
+                    };
+                    let mut row = Row::new(c.name(), state.value(c), action);
+                    row.enabled = state.mode == Mode::K3;
+                    rows.push(row);
+                }
+                let s = state.settings;
+                let active =
+                    |selected: bool, available: bool| match (selected, available, s.ray_enabled) {
+                        (_, false, _) => "Недоступно",
+                        (true, _, true) => "RT",
+                        (true, _, false) => "Сохранён",
+                        _ => "Выкл.",
+                    };
+                for (page, value) in [
+                    (
+                        Page::RayShadows,
+                        if !s.ray_enabled && s.shadows.ray() {
+                            "Профиль сохранён".into()
+                        } else {
+                            state.value(RayShadow)
+                        },
+                    ),
+                    (
+                        Page::RayReflections,
+                        active(
+                            (s.ray_methods[1] && s.local) || self.ray_preview,
+                            s.pbr && s.effects & 8 != 0,
+                        )
+                        .into(),
+                    ),
+                    (
+                        Page::RayContact,
+                        active(
+                            (s.ray_methods[0] && s.contact.enabled) || self.ray_preview,
+                            s.pbr,
+                        )
+                        .into(),
+                    ),
+                    (
+                        Page::RayLight,
+                        active(
+                            (s.ray_methods[2] && s.bounce.enabled) || self.ray_preview,
+                            s.pbr && s.atmosphere.enabled,
+                        )
+                        .into(),
+                    ),
+                    (Page::RayAdvanced, String::new()),
+                ] {
+                    let mut row = Row::new(page.title(), value, Open(page));
+                    row.enabled = state.mode == Mode::K3;
                     rows.push(row);
                 }
             }
@@ -1072,12 +1170,18 @@ impl Navigation {
             let action = match c {
                 Reset | ResetSky | ResetUi | ResetLocal | ResetLight | Poco => Open(Confirm(c)),
                 Target | Priority | Sensitivity | Shadows | Azimuth | Radius | Setting(10..=13)
-                | Scale | CursorSize | CursorLabels | RayQuality | ParticleQuality => Open(Pick(c)),
+                | Scale | CursorSize | CursorLabels | RayQuality | RayShadow | ParticleQuality => {
+                    Open(Pick(c))
+                }
                 _ => Apply(c),
             };
             let mut row = Row::new(c.name(), state.value(c), action);
             row.enabled = (state.mode == Mode::K3 || !c.k3()) && (c != Brake || state.resting);
-            if c == RayPreview {
+            if let Some(reason) = state.ray_unavailable(c) {
+                row.enabled = false;
+                row.value = reason.into();
+            }
+            if c == RayPreview && row.enabled {
                 row.value = if self.ray_preview {
                     "Вкл."
                 } else {
@@ -1106,7 +1210,6 @@ impl Navigation {
         }
         if let Some(page) = match self.page() {
             Quality => Some(Page::Advanced),
-            Page::Shadows => Some(Page::ShadowDetail),
             _ => None,
         } {
             rows.push(Row::new(page.title(), String::new(), Open(page)));
@@ -1272,7 +1375,7 @@ impl Navigation {
         let tabs = !self.small && !report;
         if tabs {
             let tab_width = (normal * 0.6 * 11. + padding * 2.).max(width * 0.25);
-            let tab_h = ((b.y - top + gap) / 5. - gap).min(h);
+            let tab_h = ((b.y - top + gap) / ROOTS.len() as f32 - gap).min(h);
             for (i, p) in ROOTS.into_iter().enumerate() {
                 let pos = vec2(left, top + i as f32 * (tab_h + gap));
                 self.button(
@@ -1499,6 +1602,13 @@ fn wrap(text: &str, columns: usize) -> Vec<String> {
 
 #[cfg(test)]
 impl Navigation {
+    pub fn test_root_prefix(&self) -> Vec<Action> {
+        if self.small {
+            vec![Action::Back; self.stack.len().saturating_sub(1)]
+        } else {
+            Vec::new()
+        }
+    }
     pub fn center(&mut self, action: Action) -> Option<Vec2> {
         self.hits
             .iter()
@@ -1547,7 +1657,7 @@ fn menu_buttons_are_separate_and_reachable() {
                 };
                 let mut nav = Navigation::default();
                 nav.open(l);
-                assert_eq!(nav.page() == Sections, dp == 1.);
+                assert_eq!(nav.page() == Sections, Navigation::is_small(l));
                 for page in [
                     Sections,
                     Game,
@@ -1686,7 +1796,12 @@ fn help_covers_settings_variants_commands_and_unavailable_rows() {
         Quality,
         Page::Advanced,
         Page::Shadows,
-        Page::ShadowDetail,
+        Page::Ray,
+        Page::RayShadows,
+        Page::RayReflections,
+        Page::RayContact,
+        Page::RayLight,
+        Page::RayAdvanced,
         Page::Particles,
         Page::Materials,
         Sky,

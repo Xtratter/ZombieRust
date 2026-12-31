@@ -233,6 +233,16 @@ fn entry(choice: Choice) -> Option<Entry> {
             description: "Отключает контактное затенение и отражённый свет, возвращает исходные методы и силу.",
             cost: "Сам сброс на игровой кадр не влияет.",
         },
+        RayEnable => Entry {
+            id: "graphics.rt.enabled",
+            description: "Включает сохранённые лучевые эффекты после подтверждения. При выключении действуют обычные тени, затенение, свет и отражения. Профиль и выбор эффектов сохраняются.",
+            cost: "GPU и память. Стоимость зависит от эффектов. Замеры К3.015 указаны в карточках отдельных эффектов.",
+        },
+        RayShadow => Entry {
+            id: "graphics.rt.shadows",
+            description: "Выбирает RT 008 или адаптивные RT 009. Выбор сохраняется и действует при включённом Ray Tracing. Обычный режим задаётся на странице «Графика → Тени».",
+            cost: "GPU и память. Лучевая маска дополняет карту теней. Стоимость зависит от профиля, положения игрока и солнца.",
+        },
         RayAo => Entry {
             id: "graphics.contact.method",
             description: "Выбирает приближение К3.013 или лучевое контактное затенение. Включите контактное затенение и PBR.",
@@ -479,7 +489,12 @@ fn page_description(page: Page) -> &'static str {
         Quality => "Цель кадров, игровой профиль и общее качество лучевых эффектов.",
         Page::Advanced => "Условия реакции адаптивных теней и допустимые уровни качества.",
         Page::Shadows => "Вид теней, положение солнца и мягкость полутени.",
-        Page::ShadowDetail => "Резервный режим PCSS и использование истории кадров.",
+        Page::Ray => "Общий выключатель, профиль и независимые лучевые эффекты.",
+        Page::RayShadows => "Выбор между обычными тенями, RT 008 и адаптивными RT 009.",
+        Page::RayReflections => "Лучевые отражения PBR. Для включения нужны PBR и IBL.",
+        Page::RayContact => "Лучевое затенение около опор. Для включения нужен PBR.",
+        Page::RayLight => "Лучевой непрямой свет. Для включения нужны PBR и атмосфера.",
+        Page::RayAdvanced => "Пределы RT 009, резервный PCSS, история и предпросмотр.",
         Page::Materials => "Модель освещения поверхностей, детали и локальные отражения.",
         Sky => "Небо, облака, дымка и рассеянный свет.",
         Lighting => "Контактное затенение и отражённый свет.",
@@ -545,7 +560,12 @@ impl Navigation {
             );
         };
         let item = entry(c).expect("видимый пункт имеет справку");
-        let availability = if !target.enabled {
+        let reason = state.ray_unavailable(c);
+        let availability = if !target.enabled
+            && let Some(reason) = reason
+        {
+            reason
+        } else if !target.enabled {
             if c == Brake {
                 "Остановите персонажа. "
             } else {
@@ -554,7 +574,11 @@ impl Navigation {
         } else {
             ""
         };
-        let mut desc = format!("{availability}{}", item.description);
+        let mut desc = if reason.is_some() && !target.enabled {
+            format!("{availability}. {}", item.description)
+        } else {
+            format!("{availability}{}", item.description)
+        };
         if matches!(action, Select(_, _)) {
             desc.push_str(" Короткое нажатие выбирает этот вариант.");
         } else if let Step(_, step) = action {

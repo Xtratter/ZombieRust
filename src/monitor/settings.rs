@@ -39,6 +39,8 @@ pub struct Settings {
     pub cursor: bool,
     pub cursor_size: usize,
     pub cursor_labels: usize,
+    pub ray_enabled: bool,
+    pub raster_shadows: Shadows,
     pub ray_methods: [bool; 3],
     pub ray_quality: usize,
     pub intensity: u8,
@@ -70,6 +72,8 @@ impl Default for Settings {
             cursor: true,
             cursor_size: 1,
             cursor_labels: 1,
+            ray_enabled: false,
+            raster_shadows: Shadows::Quality,
             ray_methods: [false; 3],
             ray_quality: 1,
             intensity: 4,
@@ -125,8 +129,9 @@ impl Settings {
     pub(super) fn parse(raw: &str) -> Option<Self> {
         let mut fields = raw.split_whitespace();
         let version = fields.next()?;
-        let with_inertia = matches!(version, "v14" | "v15");
-        let with_particles = version == "v15";
+        let with_gate = version == "v16";
+        let with_inertia = matches!(version, "v14" | "v15" | "v16");
+        let with_particles = matches!(version, "v15" | "v16");
         let version = if with_inertia { "v13" } else { version };
         let enabled = match fields.next()? {
             "1" => true,
@@ -295,6 +300,26 @@ impl Settings {
         } else {
             Default::default()
         };
+        let (ray_enabled, raster_shadows) = if with_gate {
+            let enabled = boolean(fields.next()?)?;
+            let raster = match fields.next()? {
+                "0" => Shadows::Off,
+                "1" => Shadows::Eco,
+                "2" => Shadows::Quality,
+                _ => return None,
+            };
+            (enabled, raster)
+        } else {
+            // Старый выбор RT сохраняется, но запуск после миграции требует явного согласия.
+            (
+                false,
+                if shadows.ray() {
+                    Shadows::Quality
+                } else {
+                    shadows
+                },
+            )
+        };
         if ray_quality > 2
             || cursor_size > 2
             || cursor_labels > 2
@@ -318,6 +343,8 @@ impl Settings {
             cursor,
             cursor_size,
             cursor_labels,
+            ray_enabled,
+            raster_shadows,
             ray_methods,
             ray_quality,
             intensity,
@@ -342,7 +369,7 @@ impl Settings {
         fs::write(
             &temp,
             format!(
-                "v15 {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+                "v16 {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
                 self.enabled as u8,
                 self.mask,
                 self.size,
@@ -389,7 +416,9 @@ impl Settings {
                 self.particles.dust as u8,
                 self.particles.smoke_power,
                 self.particles.dust_power,
-                self.particles.quality
+                self.particles.quality,
+                self.ray_enabled as u8,
+                self.raster_shadows as u32
             ),
         )?;
         fs::rename(temp, path)
@@ -621,7 +650,7 @@ fn particle_controls_and_v14_settings_round_trip() {
     let raw = fs::read_to_string(&output).unwrap();
     assert_eq!(Settings::load(&output), settings);
     let mut previous = raw.split_whitespace().collect::<Vec<_>>();
-    previous.truncate(previous.len() - 5);
+    previous.truncate(previous.len() - 7);
     previous[0] = "v14";
     let migrated = Settings::parse(&previous.join(" ")).unwrap();
     assert!(!migrated.inertia);
@@ -630,4 +659,27 @@ fn particle_controls_and_v14_settings_round_trip() {
     *invalid.last_mut().unwrap() = "9";
     assert!(Settings::parse(&invalid.join(" ")).is_none());
     fs::remove_file(output).unwrap();
+}
+
+#[test]
+fn old_rt_profile_migrates_without_activating_rays() {
+    let path = std::env::temp_dir().join(format!("zr-rt-gate-{}.prefs", std::process::id()));
+    let settings = Settings {
+        shadows: Shadows::Adaptive,
+        ray_enabled: true,
+        ray_methods: [true, false, true],
+        ..Default::default()
+    };
+    settings.save(&path).unwrap();
+    let raw = fs::read_to_string(&path).unwrap();
+    assert_eq!(Settings::load(&path), settings);
+    let mut old = raw.split_whitespace().collect::<Vec<_>>();
+    old.truncate(old.len() - 2);
+    old[0] = "v15";
+    let migrated = Settings::parse(&old.join(" ")).unwrap();
+    assert!(!migrated.ray_enabled);
+    assert_eq!(migrated.shadows, settings.shadows);
+    assert_eq!(migrated.ray_methods, settings.ray_methods);
+    assert_eq!(migrated.raster_shadows, Shadows::Quality);
+    fs::remove_file(path).unwrap();
 }
