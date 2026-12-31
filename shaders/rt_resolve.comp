@@ -1,0 +1,47 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// RallyNVX composite.wgsl / gi_atrous.wgsl, Apache-2.0.
+// Вариант GLSL с отсечением несовместимых отсчётов. Без истории.
+#define RT_RESOLVE
+#include "rt.glsl"
+layout(local_size_x=64) in;
+layout(std430,set=0,binding=0) readonly buffer Low { Query samples[]; };
+layout(std430,set=0,binding=1) buffer Full { Query target[]; };
+layout(push_constant) uniform Params { uvec4 dimensions; } params;
+
+float spline(int x) {
+    return x == 0 ? 0.375 : (abs(x) == 1 ? 0.25 : 0.0625);
+}
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= target.length()) return;
+    uint width = params.dimensions.x;
+    uint block = params.dimensions.z;
+    ivec2 extent = ivec2((params.dimensions.xy + block - 1u) / block);
+    vec2 pixel = vec2(i % width, i / width);
+    vec2 uv = (pixel + 0.5) / float(block) - 0.5;
+    ivec2 base = ivec2(floor(uv));
+    Query receiver = target[i];
+    vec4 result = vec4(0.0);
+    bool gi = receiver.normal.w == 3.0 && params.dimensions.w != 0u;
+    int start = gi ? -2 : 0;
+    int end = gi ? 2 : 1;
+    if (gi) base = ivec2(floor(uv + 0.5));
+    for (int y = start; y <= end; ++y) {
+        for (int x = start; x <= end; ++x) {
+            ivec2 p = clamp(base + ivec2(x,y), ivec2(0), extent-1);
+            Query s = samples[p.y*extent.x + p.x];
+            if (s.facts.y < 0.5 || receiver.normal.w != s.normal.w) continue;
+            if (receiver.normal.w == 2.0 && s.facts.x == 0.0) continue;
+            vec2 d = abs(uv - vec2(base + ivec2(x,y)));
+            float w = gi ? spline(x)*spline(y) : (1.0-d.x)*(1.0-d.y);
+            w = bilateralWeight(w, receiver.normal.xyz, receiver.direction.w, uint(receiver.point.w),
+                               s.normal.xyz, s.direction.w, uint(s.point.w));
+            result += vec4(s.outputData.rgb,1.0)*w;
+        }
+    }
+    target[i].facts.w = result.w;
+    // При отсутствии допустимых выборок сохраняем исходный вклад окружения.
+    if (result.w > 0.00001) target[i].outputData.rgb = result.rgb/result.w;
+}

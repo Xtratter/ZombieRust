@@ -155,3 +155,38 @@ fn hierarchy_covers_rotated_box_and_triangle() {
     tree.update(center);
     assert_eq!(tree.nodes.len(), 4);
 }
+
+// Вторичное дерево строится из видимых граней, сохраняя исходные
+// индексы материалов и средний цвет. Прямые тени используют своё дерево.
+#[cfg(test)]
+impl Tree {
+    pub fn secondary(vertices: &[crate::scene::Vertex]) -> Self {
+        let mut tree = Self::default();
+        tree.add_surfaces(vertices);
+        tree.seal();
+        tree.update(Vec3::ZERO);
+        tree
+    }
+
+    pub fn add_surfaces(&mut self, vertices: &[crate::scene::Vertex]) {
+        for face in vertices.chunks_exact(3) {
+            let v = face[0];
+            let material = v.material & 255;
+            if v.normal == [0.; 3] || matches!(material, 0 | 6 | 8 | 10 | 11) {
+                continue;
+            }
+            let [a, b, c] = [0, 1, 2].map(|i| Vec3::from(face[i].position));
+            let mut node = Node::triangle(a, b, c);
+            node.lo[3] = material as f32;
+            let linear = v.color.map(|x| {
+                if x <= 0.04045 {
+                    x / 12.92
+                } else {
+                    ((x + 0.055) / 1.055).powf(2.4)
+                }
+            });
+            [node.a[3], node.b[3], node.c[3]] = linear;
+            self.leaves.push(node);
+        }
+    }
+}

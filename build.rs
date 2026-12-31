@@ -7,8 +7,12 @@ fn main() {
     println!("cargo:rerun-if-changed=shaders/materials.glsl");
     println!("cargo:rerun-if-changed=shaders/materials-rc1.glsl");
     println!("cargo:rerun-if-changed=shaders/materials-rc2.glsl");
+    println!("cargo:rerun-if-changed=shaders/intersections.glsl");
+    println!("cargo:rerun-if-changed=shaders/rt.glsl");
     atlas(&output);
     for (name, binary) in [
+        ("rt.comp", "rt.comp"),
+        ("rt_resolve.comp", "rt_resolve.comp"),
         ("hud.vert", "hud.vert"),
         ("hud.frag", "hud.frag"),
         ("rc2-course.vert", "pbr-rc2-adaptive.vert"),

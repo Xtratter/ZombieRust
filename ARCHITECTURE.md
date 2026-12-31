@@ -11,4 +11,6 @@ Android NativeActivity → `src/lib.rs` (`android_main`, Game, цикл кадр
 | Интерфейс | `monitor/mod.rs` → `monitor/menu.rs`, `settings.rs`, `hardware.rs`. `pipeline/hud.rs`, `shaders/hud.*`, `assets/fonts`. `dialog.rs` и `window.rs` для Android. |
 | Измерения | `benchmark.rs`, `metrics.rs`, `timing.rs`, `adaptive.rs`, `verify.rs`. Различай GPU, DISPLAY, SUBMIT и FENCE. |
 
+Проверка переноса RallyNVX в подготовительной ветке — `src/pipeline/probe/rt.rs` → `shaders/rt.comp`, `rt_resolve.comp`, `rt.glsl`. Дерево и пересечения в `trace.rs` и `shaders/intersections.glsl`. Источник и условия в [licenses/RallyNVX/README.md](licenses/RallyNVX/README.md).
+
 Тесты рядом с кодом (`#[test]`). Внеоконный Vulkan в `src/pipeline/probe.rs` и `probe/{lighting,reflections,daylight,ui,cluster}.rs`, отдельные прогоны `--ignored`. Команды и условия испытаний в [05_QA.md](05_QA.md). Сборка через `tools/build-android.sh`. Упаковка и ротация по [REPORTS.md](REPORTS.md).

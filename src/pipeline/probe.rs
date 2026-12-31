@@ -13,6 +13,7 @@ pub(super) mod cluster;
 mod daylight;
 mod lighting;
 mod reflections;
+mod rt;
 mod ui;
 const SIDE: u32 = 768;
 const COLOR: vk::Format = vk::Format::R8G8B8A8_UNORM;
@@ -171,9 +172,9 @@ impl Probe {
                 .unwrap();
             let buffer = device
                 .create_buffer(
-                    &vk::BufferCreateInfo::default()
-                        .size(size)
-                        .usage(vk::BufferUsageFlags::TRANSFER_DST),
+                    &vk::BufferCreateInfo::default().size(size).usage(
+                        vk::BufferUsageFlags::TRANSFER_DST | vk::BufferUsageFlags::STORAGE_BUFFER,
+                    ),
                     None,
                 )
                 .unwrap();

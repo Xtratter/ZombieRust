@@ -1,0 +1,57 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "rt.glsl"
+
+// Пакет независимых запросов для стенда. Материал 0 исключает фоновый отсчёт.
+layout(local_size_x=64) in;
+layout(std430,set=0,binding=1) buffer Queries { Query batch[]; };
+layout(push_constant) uniform Params { vec4 sun; } params;
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= batch.length()) return;
+    Query q = batch[i];
+    uint mode = uint(q.normal.w);
+    uint id = uint(q.point.w);
+    vec3 n = q.normal.xyz;
+    vec3 origin = q.point.xyz;
+    vec3 ray = q.direction.xyz;
+    float limit = q.direction.w;
+    uint seed = pcg(i + 1u);
+    batch[i].facts = vec4(0);
+    batch[i].outputData = vec4(0);
+    if (mode == 4u) {
+        batch[i].facts.w = bilateralWeight(1.0, n, q.point.x, id,
+            ray, q.point.y, uint(q.point.z));
+        return;
+    }
+    if (mode != 0u) {
+        if (id == 0u || id == 6u || id == 9u) return;
+        origin += n*0.004;
+        if (mode == 2u) {
+            if (id != 18u && id != 19u && id != 20u) return;
+            float roughness = id == 19u ? 0.16 : (id == 20u ? 0.40 : 0.24);
+            ray = reflectionDirection(-ray,n,roughness,seed);
+        } else {
+            ray = cosineHemisphere(n,seed);
+        }
+    }
+    Hit hit = traceSegment(origin,ray,limit,false);
+    bool found = hit.material != 0u;
+    vec3 light = vec3(0);
+    if (mode == 1u) {
+        float ao = found ? 1.0-smoothstep(0.0,limit,hit.distance) : 0.0;
+        light = vec3(ao);
+    } else if (found) {
+        light = secondaryLight(hit,origin+hit.distance*ray,params.sun.xyz);
+    } else if (mode == 2u) {
+        // Промах помечен нулевым ID. Окружение остаётся за основным материалом.
+        light = vec3(0);
+    }
+    if (mode == 2u && found) {
+        vec3 f0 = id == 18u ? vec3(0.04) : vec3(0.65,0.70,0.74);
+        light *= fresnel(dot(q.direction.xyz,n),f0);
+    }
+    batch[i].outputData = vec4(light,hit.distance);
+    batch[i].facts = vec4(float(hit.material),1.0,found ? 1.0 : 0.0,0.0);
+}
