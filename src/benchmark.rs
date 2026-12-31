@@ -42,6 +42,7 @@ pub struct Benchmark {
     last_frame: Option<Instant>,
     raster_only: Option<Shadows>,
     walls: bool,
+    gait: Option<crate::gait_replay::Tape>,
 }
 
 // Один и тот же 15-секундный маршрут на каждом режиме. Игровой персонаж
@@ -105,6 +106,7 @@ impl Benchmark {
             last_frame: None,
             raster_only: None,
             walls: false,
+            gait: None,
         }
     }
 
@@ -122,8 +124,27 @@ impl Benchmark {
         );
     }
 
+    #[cfg(test)]
     pub fn is_walls(&self) -> bool {
         self.walls
+    }
+
+    pub fn is_replay(&self) -> bool {
+        self.walls || self.gait.is_some()
+    }
+
+    pub fn gait(&mut self, tape: crate::gait_replay::Tape, mode: Shadows) {
+        self.current = mode;
+        self.duration = Duration::from_secs_f32(crate::gait_replay::TICKS as f32 / 60.);
+        self.report = tape.status.clone();
+        self.gait = Some(tape);
+    }
+
+    pub fn gait_sample(&self, level: &Level, now: Instant) -> Option<(Pose, crate::movement::Rig)> {
+        let t = self.start.map_or(0., |start| {
+            now.saturating_duration_since(start).as_secs_f32() * 60.
+        });
+        self.gait.as_ref().map(|tape| tape.sample(level, t))
     }
 
     pub fn rt_gate(&mut self, enabled: bool, raster: Shadows) {
@@ -152,7 +173,7 @@ impl Benchmark {
         let elapsed = self
             .start
             .map_or(Duration::ZERO, |start| now.saturating_duration_since(start));
-        let duration = if self.endurance || self.walls {
+        let duration = if self.endurance || self.is_replay() {
             self.duration
         } else {
             Duration::from_secs(35 * (if self.materials { 4 } else { 6 } - self.phase) as u64)
@@ -160,11 +181,12 @@ impl Benchmark {
         duration.saturating_sub(elapsed)
     }
     pub fn mode(&self) -> Shadows {
-        let selected = if self.walls || self.endurance || self.materials || self.check.is_some() {
-            self.current
-        } else {
-            ORDER[self.phase]
-        };
+        let selected =
+            if self.is_replay() || self.endurance || self.materials || self.check.is_some() {
+                self.current
+            } else {
+                ORDER[self.phase]
+            };
         if selected.ray() {
             self.raster_only.unwrap_or(selected)
         } else {
@@ -251,6 +273,9 @@ impl Benchmark {
             now.saturating_duration_since(start).as_secs_f64()
         });
         let tick = seconds * 60.;
+        if let Some(tape) = &self.gait {
+            return tape.pose(tick as f32);
+        }
         if self.walls {
             let frame = tick.min(crate::wall_replay::TICKS as f64);
             let i = frame as usize;
@@ -294,7 +319,7 @@ impl Benchmark {
             .replace(now)
             .map_or(Duration::ZERO, |t| now.duration_since(t));
         self.sample.record(now, counts);
-        if self.walls {
+        if self.is_replay() {
             let elapsed = now.saturating_duration_since(self.start.unwrap());
             if elapsed >= self.duration {
                 return Some(format!(

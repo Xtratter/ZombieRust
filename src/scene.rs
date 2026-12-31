@@ -342,7 +342,8 @@ impl Scene {
 
     fn animated_mannequin(&mut self, pose: Pose, rig: crate::movement::Rig) {
         let heading = Quat::from_rotation_y(pose.yaw);
-        let h = pose.height / crate::sim::STAND;
+        let torso = heading * Quat::from_rotation_y(-0.45 * rig.twist);
+        let h = rig.height / crate::sim::STAND;
         let scale = vec3(1., h, 1.);
         let pelvis = rig.pelvis(pose);
         let jacket = vec3(0.13, 0.76, 0.70);
@@ -365,8 +366,8 @@ impl Scene {
                 part(limb.center, limb.rotation, limb.half * 2., color);
             }
             let sign = i as f32 * 2. - 1.;
-            let swing = heading * Quat::from_rotation_x(rig.arm_swing * sign);
-            let shoulder = pelvis + heading * (vec3(sign * 0.32, 1.39, 0.) * scale);
+            let swing = torso * Quat::from_rotation_x(rig.arm_swing * sign);
+            let shoulder = pelvis + torso * (vec3(sign * 0.32, 1.39, 0.) * scale);
             part(
                 shoulder - swing * Vec3::Y * (0.29 * h),
                 swing,
@@ -384,9 +385,10 @@ impl Scene {
             ),
             (vec3(0., 1.66, 0.16), vec3(0.30, 0.10, 0.06), DARK),
         ] {
+            let rotation = if origin.y > 1.5 { heading } else { torso };
             part(
-                pelvis + heading * (origin * scale),
-                heading,
+                pelvis + rotation * (origin * scale),
+                rotation,
                 size * scale,
                 color,
             );

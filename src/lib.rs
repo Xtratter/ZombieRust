@@ -330,7 +330,8 @@ impl Game {
                     | Choice::Quick
                     | Choice::Sequence
                     | Choice::Long60
-                    | Choice::WallReplay),
+                    | Choice::WallReplay
+                    | Choice::GaitReplay),
                 ) if self.scene.mode == scene::Mode::K3 => {
                     let mut bench = benchmark::Benchmark::new(&self.level, self.player.aspect);
                     bench.rt_gate(self.monitor.rt_enabled(), self.monitor.raster_shadows());
@@ -339,7 +340,18 @@ impl Game {
                             .options()
                             .budget(self.renderer.as_ref().and_then(Renderer::refresh)),
                     );
-                    if key == Choice::WallReplay {
+                    if key == Choice::GaitReplay {
+                        bench.gait(
+                            gait_replay::Tape::build(
+                                &self.level,
+                                self.player.aspect,
+                                self.player.profile,
+                                self.monitor.movement().feet,
+                            ),
+                            self.monitor.shadows(),
+                        );
+                        self.inspection = None;
+                    } else if key == Choice::WallReplay {
                         bench.walls(&self.level, self.player.aspect, self.monitor.shadows());
                         self.inspection = None;
                     } else if key == Choice::Endurance {
@@ -500,7 +512,7 @@ impl Game {
     fn options(&self) -> adaptive::Options {
         let mut options = self.monitor.options();
         if let Some(test) = &self.benchmark {
-            if test.is_walls() {
+            if test.is_replay() {
                 return options;
             }
             if let Some(check) = &test.check {
@@ -860,8 +872,15 @@ impl Game {
             self.renderer = Some(renderer);
         }
         let inspect = self.inspection.is_some() && self.benchmark.is_none();
-        let pose = if let Some(test) = &self.benchmark {
-            test.pose(Instant::now())
+        let now = Instant::now();
+        let replay = self
+            .benchmark
+            .as_ref()
+            .and_then(|b| b.gait_sample(&self.level, now));
+        let pose = if let Some((pose, _)) = replay {
+            pose
+        } else if let Some(test) = &self.benchmark {
+            test.pose(now)
         } else if let Some(steel) = self.inspection {
             scene::workshop::inspect(&self.level, self.player.aspect, steel)
         } else {
@@ -870,7 +889,9 @@ impl Game {
         };
         let mode = self.scene.mode;
         let static_count = self.scene.static_count();
-        let rig = if mode == scene::Mode::K3
+        let rig = if let Some((_, rig)) = replay {
+            Some(rig)
+        } else if mode == scene::Mode::K3
             && !inspect
             && self.benchmark.is_none()
             && self.monitor.movement().enabled()
@@ -894,7 +915,7 @@ impl Game {
             .map_or(self.monitor.shadows(), |test| {
                 self.monitor.effective_shadows(test.mode())
             });
-        let live_settings = self.benchmark.as_ref().is_none_or(|b| b.is_walls());
+        let live_settings = self.benchmark.as_ref().is_none_or(|b| b.is_replay());
         let shadows = if live_settings {
             self.adaptive.mode(self.options(), selected)
         } else {
@@ -1152,7 +1173,7 @@ impl Game {
                     let refresh = self.renderer.as_ref().and_then(Renderer::refresh);
                     let long = self.benchmark.as_ref().is_some_and(|b| b.long());
                     if long
-                        || (self.benchmark.as_ref().is_none_or(|b| b.is_walls())
+                        || (self.benchmark.as_ref().is_none_or(|b| b.is_replay())
                             && self.monitor.shadows() == sun::Shadows::Adaptive)
                     {
                         self.adaptive.record(
@@ -1900,4 +1921,24 @@ fn wall_replay_launches_directly_and_keeps_current_rt_gate() {
     game.touch(Touch::Down, 1, game.layout.center(input::Action::Info), now);
     assert!(game.bench_result.contains(wall_replay::ID));
     assert!(game.bench_result.contains("Incomplete"));
+}
+
+#[test]
+fn gait_replay_starts_from_tests_and_preserves_live_player() {
+    let now = Instant::now();
+    let mut game = Game::with_ids(1, 1, 1);
+    game.change(Event::Window(true));
+    game.change(Event::Resume);
+    let pose = game.player.pose;
+    let settings = game.monitor.movement();
+    game.enter_menu();
+    game.tap_item(Choice::GaitReplay, now);
+    let playback = game.benchmark.as_ref().unwrap();
+    assert!(playback.is_replay());
+    assert!(playback.gait_sample(&game.level, now).is_some());
+    assert_eq!(pose, game.player.pose);
+    game.touch(Touch::Down, 1, game.layout.center(input::Action::Info), now);
+    assert!(game.bench_result.contains(gait_replay::ID));
+    assert_eq!(settings, game.monitor.movement());
+    assert_eq!(pose, game.player.pose);
 }

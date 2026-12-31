@@ -36,3 +36,70 @@ pub fn command(tick: usize) -> Command {
         ..Default::default()
     }
 }
+
+use crate::{
+    movement::{self, Animator, Options, Rig},
+    sim::{DT, Pose, Profile},
+};
+use glam::Vec3Swizzles;
+
+pub(crate) struct Tape {
+    frames: Vec<(Pose, Rig, bool)>,
+    options: Options,
+    pub status: String,
+}
+
+impl Tape {
+    pub fn build(level: &Level, aspect: f32, profile: Profile, feet: bool) -> Self {
+        let options = Options { gait: true, feet };
+        let mut p = origin(level, aspect);
+        p.profile = profile;
+        let mut anim = Animator::default();
+        anim.step(level, p.pose, 0., &p, options, true);
+        let mut frames = Vec::with_capacity(TICKS + 1);
+        frames.push((p.pose, anim.sample(level, p.pose, 1.).unwrap(), p.grounded));
+        let mut distance = 0.;
+        let mut steps = 0;
+        for tick in 0..TICKS {
+            let old = p.pose;
+            let y = p.velocity.y;
+            p.step(level, command(tick));
+            anim.step(level, old, y, &p, options, false);
+            let rig = anim.sample(level, p.pose, 1.).unwrap();
+            let last = frames.last().unwrap().1.feet;
+            steps += (0..2)
+                .filter(|&i| !last[i].planted && rig.feet[i].planted)
+                .count();
+            distance += old.feet.xz().distance(p.pose.feet.xz());
+            frames.push((p.pose, rig, p.grounded));
+        }
+        let status = format!(
+            "{ID} / 60 Hz simulation / {} s\nПодстройка стоп {}\nДистанция {distance:.3} м / постановок {steps}\n",
+            TICKS as f32 * DT,
+            if feet { "вкл." } else { "выкл." }
+        );
+        Self {
+            frames,
+            options,
+            status,
+        }
+    }
+
+    pub fn sample(&self, level: &Level, tick: f32) -> (Pose, Rig) {
+        let index = tick.clamp(0., TICKS as f32);
+        let i = index as usize;
+        let (old_pose, old_rig, _) = self.frames[i];
+        let (new_pose, new_rig, ground) = self.frames[(i + 1).min(TICKS)];
+        let alpha = index.fract();
+        let pose = old_pose.interpolate(new_pose, alpha);
+        let rig = movement::sample_pair(level, pose, old_rig, new_rig, alpha, self.options, ground);
+        (pose, rig)
+    }
+
+    pub fn pose(&self, tick: f32) -> Pose {
+        let i = tick.clamp(0., TICKS as f32);
+        self.frames[i as usize]
+            .0
+            .interpolate(self.frames[(i as usize + 1).min(TICKS)].0, i.fract())
+    }
+}

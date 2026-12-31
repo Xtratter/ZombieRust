@@ -1,4 +1,4 @@
-use super::*;
+use super::{parts::Part, *};
 use crate::{
     gait_replay,
     replay::scenarios,
@@ -53,6 +53,13 @@ pub(crate) fn overlap(rig: Rig, pose: Pose) -> (f32, usize, usize) {
 struct ContactStats {
     peaks: Vec<f32>,
     bends: Vec<f32>,
+    knee_window: Vec<f32>,
+    bend_window: Vec<f32>,
+    knee_peak: Option<(f32, usize, usize, bool)>,
+    inversions: usize,
+    cycles: Vec<f32>,
+    stance_ms: Vec<f32>,
+    swing_ms: Vec<f32>,
     last: Option<([Vec3; 2], [f32; 2])>,
     gap: Option<(f32, usize, usize, usize, f32)>,
     overlap: usize,
@@ -89,6 +96,9 @@ fn run(
     let mut stats = ContactStats::default();
     let mut touched = [false; 2];
     let mut previous = None::<Rig>;
+    let mut last_contact = [None::<(usize, Vec2)>; 2];
+    let mut last_lift = [None::<usize>; 2];
+    let mut old_support = [false; 2];
     let mut animator = Animator::default();
     let options = Options { gait: true, feet };
     game.profile = Profile::B;
@@ -112,12 +122,24 @@ fn run(
                     stats.stance[i] += 1;
                     if !old {
                         stats.touches += 1;
+                        if let Some((_, point)) = last_contact[i] {
+                            stats.cycles.push(game.pose.feet.xz().distance(point));
+                        }
+                        if let Some(lift) = last_lift[i] {
+                            stats.swing_ms.push((t - lift) as f32 * DT * 1000.);
+                        }
+                        last_contact[i] = Some((t, game.pose.feet.xz()));
                     }
                     if let Some(prev) = previous
                         && prev.feet[i].planted
                     {
                         stats.slip = stats.slip.max(f.sole.distance(prev.feet[i].sole));
                     }
+                } else if old {
+                    if let Some((land, _)) = last_contact[i] {
+                        stats.stance_ms.push((t - land) as f32 * DT * 1000.);
+                    }
+                    last_lift[i] = Some(t);
                 }
             }
         }
@@ -128,15 +150,26 @@ fn run(
         let knees = leg.map(|v| v[1] - pelvis);
         let bends = leg.map(|[h, k, a]| (k - h).angle_between(a - k));
         if let Some((old, angles)) = stats.last {
-            stats
-                .peaks
-                .push(knees[0].distance(old[0]).max(knees[1].distance(old[1])));
-            stats.bends.push(
-                (angles[0] - bends[0])
-                    .abs()
-                    .max((angles[1] - bends[1]).abs()),
-            );
+            let distances = [knees[0].distance(old[0]), knees[1].distance(old[1])];
+            let bends = (angles[0] - bends[0])
+                .abs()
+                .max((angles[1] - bends[1]).abs());
+            let i = usize::from(distances[1] > distances[0]);
+            let change = distances[i];
+            stats.peaks.push(change);
+            stats.bends.push(bends);
+            if name == "sprint"
+                || (name == "floor" && (229..270).contains(&t))
+                || (name == "steps" && t < 60)
+            {
+                stats.knee_window.push(change);
+                stats.bend_window.push(bends);
+                if stats.knee_peak.is_none_or(|peak| change > peak.0) {
+                    stats.knee_peak = Some((change, t, i, old_support[i] != touched[i]));
+                }
+            }
         }
+        old_support = touched;
         stats.last = Some((knees, bends));
         for alpha in [0.25, 0.5, 0.75, 1.] {
             let pose = past.interpolate(game.pose, alpha);
@@ -154,7 +187,11 @@ fn run(
                     stats.crossing += 1;
                 }
                 let [h, k, a] = rig.leg(pose, rig.pelvis(pose), i);
-                let length = LEG * pose.height / STAND;
+                let facing = Quat::from_rotation_y(pose.yaw) * Vec3::Z;
+                if (k - (h + a) * 0.5).dot(facing) < -0.003 {
+                    stats.inversions += 1;
+                }
+                let length = LEG * rig.height / STAND;
                 stats.reach = stats.reach.max(
                     (h.distance(k) - length)
                         .abs()
@@ -173,7 +210,7 @@ fn run(
     let time = DT * stats.ticks as f32;
     let max = stats.peaks.iter().copied().fold(0., f32::max);
     let bend = stats.bends.iter().copied().fold(0., f32::max);
-    let p95 = p95(&mut stats.peaks);
+    let knee_p95 = p95(&mut stats.peaks);
     println!(
         "GAIT {name} feet={feet} trace={:016x} dist={:.3} speed={:.3} steps={} m_per_step={:.3} spm={:.1} stance={:.2}/{:.2} gap={:.2}mm pair={}/{} tick={tick}/{alpha} hits={} crosses={} walk_air={} slip={:.2}mm ground={:.2}mm reach={:.2}mm knee={:.2}/{:.2}mm bend_max={:.2}deg",
         stats.hash,
@@ -193,10 +230,30 @@ fn run(
         stats.slip * 1000.,
         stats.ground * 1000.,
         stats.reach * 1000.,
-        p95 * 1000.,
+        knee_p95 * 1000.,
         max * 1000.,
         bend.to_degrees()
     );
+    let avg = |items: &[f32]| items.iter().sum::<f32>() / items.len().max(1) as f32;
+    println!(
+        "SUPPORT {name} feet={feet} cycle={:.3}m stance={:.0}ms swing={:.0}ms inversions={}",
+        avg(&stats.cycles),
+        avg(&stats.stance_ms),
+        avg(&stats.swing_ms),
+        stats.inversions
+    );
+    if let Some((value, tick, side, changed)) = stats.knee_peak {
+        let p = p95(&mut stats.knee_window);
+        let bmax = stats.bend_window.iter().copied().fold(0., f32::max);
+        let b = p95(&mut stats.bend_window);
+        println!(
+            "KNEE_WINDOW {name} feet={feet} p95={:.2}mm max={:.2}mm angle={:.2}/{:.2}deg tick={tick} side={side} switched={changed}",
+            p * 1000.,
+            value * 1000.,
+            b.to_degrees(),
+            bmax.to_degrees()
+        );
+    }
     stats
 }
 
@@ -204,7 +261,7 @@ fn run(
 #[ignore = "Численный аудит финальных объёмов К3.018 на фиксированном маршруте"]
 fn gait_audit() {
     let level = Level::with_workshop();
-    let accept = std::env::var_os("ZR_GAIT_ASSERT").is_some();
+    let accept = std::env::var_os("ZR_GAIT_ALLOW_FAILURE").is_none();
     for feet in [false, true] {
         let mut results = Vec::new();
         for (name, dir) in [
@@ -306,6 +363,18 @@ fn gait_audit() {
             for (name, s) in results {
                 assert_eq!(s.overlap, 0, "{name}/{feet} {:?}", s.gap);
                 assert_eq!(s.crossing, 0, "{name}/{feet}");
+                assert_eq!(s.inversions, 0, "{name}/{feet}");
+                assert!(
+                    s.reach <= TOLERANCE && s.slip <= TOLERANCE,
+                    "{name}/{feet} length or anchor"
+                );
+                assert!(s.ground <= TOLERANCE, "{name}/{feet} ground");
+                if matches!(name, "forward" | "back" | "left" | "right" | "slow") {
+                    assert_eq!(s.airborne_walk, 0, "{name}/{feet} no support");
+                }
+                if name == "steps" {
+                    assert!(s.knee_peak.unwrap().0 < 0.100, "first step");
+                }
             }
         }
     }

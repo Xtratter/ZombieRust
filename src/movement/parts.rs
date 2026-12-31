@@ -18,7 +18,7 @@ impl Part {
 impl Rig {
     // Размеры идут непосредственно в меш. Аудит проверяет именно эти объёмы.
     pub(crate) fn leg_parts(self, pose: Pose, pelvis: Vec3, i: usize) -> [Part; 3] {
-        let h = pose.height / STAND;
+        let h = self.height / STAND;
         let points = self.leg(pose, pelvis, i);
         let forward = Quat::from_rotation_y(pose.yaw) * Vec3::Z;
         let segments = [0, 1].map(|j| {
@@ -46,4 +46,28 @@ impl Rig {
             },
         ]
     }
+}
+
+impl Part {
+    // Консервативная быстрая проверка граней для решателя. Полный SAT с
+    // перекрёстными осями и межкадровыми отсчётами выполняется в аудите.
+    fn possibly_overlaps(self, other: Self) -> bool {
+        let a = self.axes();
+        let b = other.axes();
+        let offset = other.center - self.center;
+        let radius = |axis: Vec3, [x, y, z]: [Vec3; 3], half| {
+            vec3(axis.dot(x), axis.dot(y), axis.dot(z)).abs().dot(half)
+        };
+        a.into_iter().chain(b).all(|axis| {
+            offset.dot(axis).abs()
+                < radius(axis, a, self.half) + radius(axis, b, other.half) + 0.0007
+        })
+    }
+}
+
+pub(super) fn intersect(rig: Rig, pose: Pose) -> bool {
+    let center = rig.pelvis(pose);
+    let [a, b] = [0, 1].map(|i| rig.leg_parts(pose, center, i));
+    a.into_iter()
+        .any(|first| b.into_iter().any(|second| first.possibly_overlaps(second)))
 }

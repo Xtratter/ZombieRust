@@ -3,10 +3,9 @@ use crate::{
     level::{Level, MAX_SLOPE},
     sim::{DT, Player, Pose, STAND},
 };
-mod parts;
-pub(crate) use parts::Part;
 #[cfg(test)]
 mod check;
+mod parts;
 
 use glam::{Quat, Vec2, Vec3, Vec3Swizzles, vec3};
 
@@ -59,9 +58,14 @@ impl Foot {
 #[derive(Clone, Copy, Debug)]
 pub struct Rig {
     pub feet: [Foot; 2],
+    pub height: f32,
     pub hip_drop: f32,
     pub arm_swing: f32,
     pub sway: f32,
+    pub twist: f32,
+    pub knee_out: f32,
+    pub hip_span: f32,
+    pub lateral_guard: bool,
 }
 
 fn sideways(yaw: f32) -> Vec3 {
@@ -140,27 +144,97 @@ fn rest(level: &Level, p: Vec3, yaw: f32, exact: bool) -> Foot {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+fn contact(level: &Level, p: Vec3, yaw: f32, aligned: bool) -> Foot {
+    let Some(mut foot) = support(level, p, yaw) else {
+        return Foot::flat(p, yaw);
+    };
+    if !aligned {
+        foot.rotation = Quat::from_rotation_y(yaw);
+        foot.sole.y = corners()
+            .into_iter()
+            .filter_map(|q| top(level, (p + foot.rotation * q).xz(), p.y + UP).map(|v| v.0))
+            .fold(foot.sole.y.min(p.y + UP), f32::max);
+    }
+    foot
+}
+
+fn clear_foot(level: &Level, foot: &mut Foot, ceiling: f32) {
+    let floor = corners()
+        .into_iter()
+        .filter_map(|corner| {
+            let q = foot.rotation * corner;
+            top(level, (foot.sole + q).xz(), ceiling).map(|(height, _)| height - q.y)
+        })
+        .fold(foot.sole.y, f32::max);
+    foot.sole.y = floor;
+}
+
+#[derive(Clone, Copy)]
 struct Swing {
-    side: usize,
     origin: Foot,
-    progress: f32,
-    distance: f32,
-    target: Vec3,
+    target: Foot,
+    elapsed: f32,
+    duration: f32,
     lift: f32,
+}
+
+impl Swing {
+    fn progress(self) -> f32 {
+        (self.elapsed / self.duration).min(1.)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Cadence {
+    interval: f32,
+    stance: f32,
+    running: bool,
+}
+
+impl Cadence {
+    fn new(speed: f32, local: Vec2, lateral: bool, height: f32) -> Self {
+        let stride = if speed <= 1.65 {
+            (0.32 + speed * 0.27)
+                * if lateral {
+                    0.72
+                } else if local.y < 0. {
+                    0.86
+                } else {
+                    1.
+                }
+        } else {
+            (0.66 + speed * 0.125) * if lateral { 0.79 } else { 1. }
+        };
+        let interval = (stride * (height / STAND).sqrt() / speed.max(0.35)).clamp(0.185, 0.69);
+        let running = speed > 1.65;
+        let stance = if running {
+            (0.46 - 0.035 * (speed - 1.65) - if lateral { 0.06 } else { 0. }).clamp(0.24, 0.45)
+        } else {
+            0.56
+        };
+        Self {
+            interval,
+            stance,
+            running,
+        }
+    }
 }
 
 #[derive(Default)]
 pub struct Animator {
     current: Option<Rig>,
     previous: Option<Rig>,
-    swing: Option<Swing>,
+    swing: [Option<Swing>; 2],
     next: usize,
+    delay: f32,
+    lateral: bool,
     grounded: bool,
     stopped: u8,
     compression: f32,
     spring: f32,
     options: Options,
+    previous_speed: f32,
+    visual_ground: Option<f32>,
 }
 
 impl Animator {
@@ -187,64 +261,111 @@ impl Animator {
             }
             return;
         }
-        let pose = p.pose;
+        let mut pose = p.pose;
         let delta = pose.feet - old.feet;
-        let travel = delta.xz().length();
-        let yaw_delta = (pose.yaw - old.yaw).abs();
         if reset || options != self.options || delta.length_squared() > 0.6 * 0.6 {
             self.reset();
         }
         self.options = options;
         let fresh = self.current.is_none();
         let mut rig = self.current.unwrap_or(Rig {
-            feet: [0, 1].map(|i| rest(level, neutral(pose, i), pose.yaw, options.feet)),
+            feet: [0, 1].map(|i| {
+                let p = neutral(pose, i);
+                if options.gait {
+                    contact(level, p, pose.yaw, options.feet)
+                } else {
+                    rest(level, p, pose.yaw, options.feet)
+                }
+            }),
+            height: if options.gait {
+                old.height
+            } else {
+                pose.height
+            },
             hip_drop: 0.,
             arm_swing: 0.,
             sway: 0.,
+            twist: 0.,
+            knee_out: if options.gait { 0.13 } else { 0. },
+            hip_span: 0.115,
+            lateral_guard: false,
         });
         self.previous = Some(rig);
+        // Коллизия может присесть на один такт у ступени. Размеры меша
+        // переходят к новой высоте с конечной скоростью, независимо от камеры.
+        rig.height += if options.gait {
+            (pose.height - rig.height).clamp(-0.055, 0.055)
+        } else {
+            pose.height - rig.height
+        };
+        pose.height = rig.height;
         let landed = p.grounded && !self.grounded && !fresh;
         self.grounded = p.grounded;
         if landed {
-            self.swing = None;
-            self.spring += (-velocity_y * 0.37).clamp(0., 1.95);
+            self.swing = [None; 2];
+            self.delay = 0.;
+            self.spring += (-velocity_y * 0.37).clamp(0., 1.55);
         }
         self.spring -= (124. * self.compression + 19. * self.spring) * DT;
         self.compression = (self.compression + self.spring * DT).clamp(0., 0.105);
-        rig.hip_drop = (if options.gait { 0.012 } else { 0. }) + self.compression;
-        if fresh && p.grounded {
-            self.stopped = 0;
-        } else if !p.grounded {
-            self.swing = None;
-            for (i, f) in rig.feet.iter_mut().enumerate() {
+        let base = self.visual_ground.get_or_insert(pose.feet.y);
+        if p.grounded && options.gait {
+            *base += (pose.feet.y - *base).clamp(-0.034, 0.024);
+        } else {
+            *base = pose.feet.y;
+        }
+        rig.hip_drop = if options.gait {
+            pose.feet.y - *base + 0.034
+        } else {
+            0.
+        };
+        rig.hip_drop += self.compression;
+        rig.knee_out += (0.13 * f32::from(options.gait) - rig.knee_out) * 0.16;
+        rig.hip_span += (0.115 - rig.hip_span) * 0.20;
+        let mut planting = [false; 2];
+        if !p.grounded {
+            self.swing = [None; 2];
+            self.delay = 0.;
+            for (i, foot) in rig.feet.iter_mut().enumerate() {
                 let tuck = if options.gait {
-                    let rise = (p.velocity.y * 0.018).clamp(-0.02, 0.12);
+                    let rise = (p.velocity.y * 0.019).clamp(0., 0.12);
                     let lead = if i == 0 { 0.09 } else { -0.06 };
-                    Quat::from_rotation_y(pose.yaw) * vec3(0., rise.max(0.), lead)
+                    Quat::from_rotation_y(pose.yaw) * vec3(0., rise, lead)
                 } else {
                     Vec3::ZERO
                 };
-                let mut air = Foot::flat(neutral(pose, i) + tuck, pose.yaw);
-                if fresh {
-                    air.sole = neutral(pose, i);
-                } else {
-                    // Сначала переносим стопу с телом, затем плавно убираем остаток шага.
-                    air.sole = (f.sole + delta).lerp(air.sole, 0.35);
-                }
-                *f = air;
+                let goal = neutral(pose, i) + tuck;
+                *foot = Foot::flat(
+                    (foot.sole + delta).lerp(goal, if fresh { 1. } else { 0.28 }),
+                    pose.yaw,
+                );
             }
         } else if options.gait {
-            self.walk(level, pose, delta, yaw_delta, &mut rig);
+            if !fresh {
+                planting = self.walk(level, pose, delta, (pose.yaw - old.yaw).abs(), &mut rig);
+            }
         } else {
             rig.feet = [0, 1].map(|i| rest(level, neutral(pose, i), pose.yaw, true));
         }
-        let step = self.swing.map_or(0., |s| {
-            (s.progress * std::f32::consts::PI).sin() * (1. - 2. * s.side as f32)
-        });
-        rig.arm_swing += (step * 0.22 - rig.arm_swing) * 0.28;
-        rig.sway += (-step * 0.026 - rig.sway) * 0.24;
-        if travel > 0.001 {
-            rig.hip_drop += step.abs() * 0.02;
+        let phase = self
+            .swing
+            .into_iter()
+            .enumerate()
+            .fold(0., |sum, (i, swing)| {
+                sum + swing.map_or(0., |s| {
+                    s.progress().mul_add(std::f32::consts::PI, 0.).sin() * sign(i)
+                })
+            });
+        rig.arm_swing += (phase * 0.20 - rig.arm_swing) * 0.22;
+        rig.sway += (-phase * 0.022 - rig.sway) * 0.24;
+        rig.twist += (phase * 0.053 - rig.twist) * 0.20;
+        if options.gait {
+            stabilize(&mut rig, level, pose, p.grounded);
+            for i in 0..2 {
+                if planting[i] {
+                    rig.feet[i].planted = true;
+                }
+            }
         }
         if fresh || reset {
             self.previous = Some(rig);
@@ -252,153 +373,361 @@ impl Animator {
         self.current = Some(rig);
     }
 
-    fn walk(&mut self, level: &Level, pose: Pose, delta: Vec3, yaw_delta: f32, rig: &mut Rig) {
-        let travel = delta.xz().length();
-        let angular = yaw_delta.min(0.35) * 0.18;
-        let moving = travel > 0.0015 || angular > 0.003;
+    fn walk(
+        &mut self,
+        level: &Level,
+        pose: Pose,
+        delta: Vec3,
+        yaw_step: f32,
+        rig: &mut Rig,
+    ) -> [bool; 2] {
+        let velocity = delta.with_y(0.) / DT;
+        let speed = velocity.length();
+        let moving = speed > 0.10;
+        let heading = Quat::from_rotation_y(pose.yaw);
+        let local = (heading.conjugate() * velocity).xz();
+        self.lateral = local.x.abs() > local.y.abs() * if self.lateral { 1.08 } else { 1.32 };
+        rig.lateral_guard = local.x.abs()
+            > local.y.abs() * if rig.lateral_guard { 0.55 } else { 0.70 }
+            && local.x.abs() > 0.18
+            && yaw_step < 0.019;
+        let accelerating = (speed - self.previous_speed) / DT;
+        let starting = self.stopped > 3 || self.previous_speed < 0.12;
+        self.previous_speed = speed;
         self.stopped = if moving {
             0
         } else {
             self.stopped.saturating_add(1)
         };
-        let direction = delta.with_y(0.).normalize_or_zero();
-        let speed = travel / DT;
-        let stride = (0.32 + speed * 0.043).clamp(0.33, 0.59);
-        if self.swing.is_none() {
-            let error = [0, 1].map(|i| rig.feet[i].sole.xz().distance(neutral(pose, i).xz()));
-            let lagging = usize::from(error[1] > error[0]);
-            let replant = (0..2).find(|&i| {
-                !rig.feet[i].planted
-                    && rest(level, neutral(pose, i), pose.yaw, self.options.feet).planted
-            });
-            let settle = self.stopped == 4 && error[lagging] > 0.12;
-            if moving || replant.is_some() || settle {
-                let side = if let Some(i) = replant {
-                    i
-                } else if error[lagging] > 0.26 || settle {
-                    lagging
+        let gait = Cadence::new(speed, local, self.lateral, pose.height);
+        self.delay = (self.delay - DT).max(0.).min(gait.interval);
+        if starting && moving && rig.lateral_guard && self.swing.iter().all(Option::is_none) {
+            self.next = usize::from(local.x > 0.);
+        }
+        let twist = |f: Foot| (f.rotation * Vec3::Z).dot(heading * Vec3::Z) < 0.95;
+        let settle = (0..2).find(|&i| {
+            self.swing[i].is_none()
+                && (!rig.feet[i].planted
+                    || twist(rig.feet[i])
+                    || (self.stopped == 6
+                        && rig.feet[i].sole.xz().distance(neutral(pose, i).xz()) > 0.13))
+        });
+        let early = moving
+            .then(|| {
+                (0..2)
+                    .filter(|&i| self.swing[i].is_none() && rig.feet[i].planted)
+                    .map(|i| (i, rig.feet[i].sole.xz().distance(neutral(pose, i).xz())))
+                    .filter(|&(_, distance)| distance > 0.52 * pose.height / STAND)
+                    .max_by(|a, b| a.1.total_cmp(&b.1))
+                    .map(|(i, _)| i)
+            })
+            .flatten();
+        if let Some(i) = early
+            && !gait.running
+            && let Some(swing) = &mut self.swing[1 - i]
+        {
+            swing.duration = swing.duration.min(swing.elapsed + 0.095);
+        }
+        let side = if moving {
+            early.unwrap_or(self.next)
+        } else {
+            settle.unwrap_or(self.next)
+        };
+        let free = self.swing[side].is_none();
+        if free
+            && (self.delay <= 0.0001 || early.is_some())
+            && (moving || settle.is_some())
+            && (gait.running || self.swing[1 - side].is_none())
+        {
+            let duration = if !rig.feet[side].planted && !rig.feet[1 - side].planted {
+                0.09
+            } else if moving {
+                (2. * gait.interval * (1. - gait.stance)).max(0.12)
+            } else {
+                0.22
+            };
+            let origin = rig.feet[side];
+            self.swing[side] = Some(Swing {
+                origin,
+                target: origin,
+                elapsed: 0.,
+                duration,
+                lift: if moving {
+                    (0.09 + speed * 0.010).min(0.18)
                 } else {
-                    self.next
-                };
-                self.swing = Some(Swing {
-                    side,
-                    origin: rig.feet[side],
-                    progress: 0.,
-                    distance: stride,
-                    target: neutral(pose, side) + direction * (stride * 0.68),
-                    lift: (0.105 + speed * 0.008).min(0.16),
-                });
+                    0.064
+                },
+            });
+            self.delay = if moving {
+                gait.interval
+            } else {
+                duration + 0.025
+            };
+            self.next = 1 - side;
+        }
+        let mut recovering = None;
+        if !gait.running && rig.feet.iter().all(|f| !f.planted) {
+            let at = [0, 1].map(|i| contact(level, rig.feet[i].sole, pose.yaw, self.options.feet));
+            let lift = [0, 1].map(|i| {
+                if at[i].planted {
+                    rig.feet[i].sole.distance(at[i].sole)
+                } else {
+                    f32::INFINITY
+                }
+            });
+            let i = usize::from(lift[1] < lift[0]);
+            if lift[i].is_finite() {
+                recovering = Some((i, at[i]));
             }
         }
-        if let Some(s) = &mut self.swing {
-            let other = 1 - s.side;
-            let reach = (0.50 * pose.height / STAND).max(0.30);
-            let near = neutral(pose, other);
-            let support_foot = &mut rig.feet[other];
-            if support_foot.sole.xz().distance(near.xz()) > reach {
-                // На быстром ходу начинается перенос второй ноги до постановки первой.
-                support_foot.planted = false;
+        let previous = rig.feet;
+        let mut plant = [false; 2];
+        for i in 0..2 {
+            if let Some((index, goal)) = recovering
+                && index == i
+            {
+                let mut foot = rig.feet[i];
+                let shift = goal.sole - foot.sole;
+                foot.sole += shift.clamp_length_max(0.030);
+                foot.rotation = foot.rotation.slerp(goal.rotation, 0.42);
+                plant[i] = shift.length_squared() <= 0.0009
+                    && foot.rotation.dot(goal.rotation).abs() >= 0.998;
+                if plant[i] {
+                    self.swing[i] = None;
+                }
+                rig.feet[i] = foot;
+                continue;
             }
-            // После прыжка первая опора ставится сразу только при достижении поверхности.
-            if !rig.feet[other].planted {
-                let target = rest(
+            let Some(mut swing) = self.swing[i] else {
+                continue;
+            };
+            swing.elapsed += DT;
+            let phase = swing.progress();
+            let remaining = (swing.duration - swing.elapsed).max(0.);
+            let direction = velocity.normalize_or_zero();
+            let deceleration = if accelerating < -0.6 {
+                accelerating.max(-29.)
+            } else {
+                0.
+            };
+            let horizon = remaining + gait.interval * gait.stance;
+            let travel_time = if deceleration < 0. {
+                horizon.min(speed / -deceleration)
+            } else {
+                horizon
+            };
+            let reach = (speed * travel_time + 0.5 * deceleration * travel_time.powi(2)).max(0.);
+            let mut goal = neutral(pose, i)
+                + direction * reach.min(speed * remaining + 0.44 * pose.height / STAND);
+            // При приставном шаге ведомая стопа остаётся по свою сторону опоры.
+            // Это ограничение цели, а не сдвиг уже поставленной ноги.
+            if rig.lateral_guard && phase > 0.40 {
+                let axis = sideways(pose.yaw) * sign(i);
+                let separation = (goal - previous[1 - i].sole).dot(axis);
+                goal += axis * (0.228 - separation).max(0.) * ((phase - 0.40) / 0.28).min(1.);
+            }
+            let target = contact(level, goal, pose.yaw, self.options.feet);
+            if swing.elapsed <= DT {
+                swing.target = target;
+            } else {
+                swing.target.sole +=
+                    (target.sole - swing.target.sole).clamp_length_max(0.063 + speed * DT * 0.5);
+                swing.target.rotation = swing.target.rotation.slerp(target.rotation, 0.28);
+                swing.target.planted = target.planted;
+            }
+            let smooth = phase * phase * (3. - 2. * phase);
+            let mut foot = Foot {
+                sole: swing.origin.sole.lerp(swing.target.sole, smooth),
+                rotation: swing.origin.rotation.slerp(swing.target.rotation, smooth),
+                planted: false,
+            };
+            let lift_phase = ((phase - 0.045) / 0.955).max(0.);
+            let arc = (std::f32::consts::PI * lift_phase).sin().max(0.);
+            foot.sole.y += swing.lift * arc;
+            // При подъёме первым освобождается носок. К контакту подошва
+            // возвращается к плоскости опоры.
+            let roll = (0.18 * arc * (0.75 - phase)).clamp(-0.035, 0.093);
+            let pivot = if roll >= 0. { -LENGTH } else { LENGTH };
+            let edge = foot.sole + foot.rotation * vec3(0., 0., pivot);
+            foot.rotation *= Quat::from_rotation_x(-roll);
+            foot.sole = edge - foot.rotation * vec3(0., 0., pivot);
+            let max_motion = 0.040 + 1.52 * speed * DT;
+            let intended = (foot.sole - previous[i].sole).clamp_length_max(max_motion);
+            foot.sole = previous[i].sole + intended;
+            foot.rotation = previous[i].rotation.slerp(foot.rotation, 0.50);
+            restrict_swing(&mut foot, pose, i, 0.027 + speed * DT * 0.55);
+            clear_foot(level, &mut foot, pose.feet.y + UP);
+            let final_contact = if phase >= 1. {
+                Some(contact(
                     level,
-                    near + direction * (travel * 3.).min(0.20),
+                    foot.sole.with_y(pose.feet.y),
                     pose.yaw,
                     self.options.feet,
-                );
-                if rig.feet[other].sole.distance(target.sole) < 0.022 {
-                    rig.feet[other] = target;
-                } else {
-                    let offset = target.sole - rig.feet[other].sole;
-                    let travel_step = (travel + 0.057).max(offset.length() * 0.16);
-                    rig.feet[other].sole += offset.clamp_length_max(travel_step);
-                    rig.feet[other].sole.y = rig.feet[other]
-                        .sole
-                        .y
-                        .max(target.sole.y + 0.030 * (offset.length() / 0.18).clamp(0., 1.));
-                    rig.feet[other].rotation =
-                        rig.feet[other].rotation.slerp(target.rotation, 0.34);
-                }
-            }
-            let progress = if self.stopped >= 3 {
-                0.14
+                ))
             } else {
-                ((travel + angular) / s.distance).min(0.3)
+                None
             };
-            s.progress = (s.progress + progress).min(1.);
-            let t = s.progress;
-            let smooth = t * t * (3. - 2. * t);
-            let remaining = (1. - t) * 0.10;
-            let lead = if self.stopped >= 3 {
-                0.
+            if let Some(landing) = final_contact
+                && landing.planted
+                && foot.sole.y - landing.sole.y <= 0.031
+            {
+                foot.sole.y = landing.sole.y;
+                foot.rotation = landing.rotation;
+                plant[i] = true;
+                self.swing[i] = None;
             } else {
-                (s.distance * 0.47 + remaining).min(0.37)
-            };
-            let desired = neutral(pose, s.side) + direction * lead;
-            s.target += (desired - s.target).clamp_length_max(0.037 + travel * 0.44);
-            let target = rest(level, s.target, pose.yaw, self.options.feet);
-            let lift = 4. * smooth * (1. - smooth) * s.lift;
-            let foot = &mut rig.feet[s.side];
-            let desired = s.origin.sole.lerp(target.sole, smooth) + Vec3::Y * lift;
-            let max_stride = 0.075 + 1.31 * travel;
-            let shift = desired - foot.sole;
-            foot.sole += shift.clamp_length_max(max_stride);
-            foot.rotation = foot
-                .rotation
-                .slerp(s.origin.rotation.slerp(target.rotation, smooth), 0.65);
-            foot.planted = false;
-            if t >= 1. && shift.length_squared() <= max_stride * max_stride {
-                // На последнем шаге доводим только малый остаток поворота.
-                if foot.rotation.dot(target.rotation).abs() > 0.9988 {
-                    *foot = target;
-                    self.next = other;
-                    self.swing = None;
+                if phase >= 1. && swing.elapsed > swing.duration + 0.1 {
+                    swing.origin = foot;
+                    swing.target = final_contact.unwrap_or(swing.target);
+                    swing.elapsed = 0.;
+                    swing.duration = 0.12;
+                    swing.lift = 0.02;
                 }
+                self.swing[i] = Some(swing);
             }
+            rig.feet[i] = foot;
         }
+        plant
     }
 
     pub fn sample(&self, level: &Level, pose: Pose, alpha: f32) -> Option<Rig> {
         let now = self.current?;
         let old = self.previous.unwrap_or(now);
-        let mut rig = Rig {
-            feet: [0, 1].map(|i| Foot {
-                sole: old.feet[i].sole.lerp(now.feet[i].sole, alpha),
-                rotation: old.feet[i].rotation.slerp(now.feet[i].rotation, alpha),
-                planted: now.feet[i].planted && (old.feet[i].planted || alpha >= 0.999),
-            }),
-            hip_drop: old.hip_drop + (now.hip_drop - old.hip_drop) * alpha,
-            arm_swing: old.arm_swing + (now.arm_swing - old.arm_swing) * alpha,
-            sway: old.sway + (now.sway - old.sway) * alpha,
-        };
-        if self.options.feet {
-            for foot in &mut rig.feet {
-                // Интерполяция перехода может пересекать кромку ступени.
-                // Поднятие углов не изменяет мировой якорь установленной стопы.
-                if !foot.planted {
-                    for q in corners() {
-                        let corner = foot.sole + foot.rotation * q;
-                        let ceiling = if self.grounded {
-                            pose.feet.y + UP
-                        } else {
-                            foot.sole.y + 0.07
-                        };
-                        if let Some((y, _)) = top(level, corner.xz(), ceiling) {
-                            foot.sole.y += (y - corner.y).clamp(0., 0.18);
-                        }
-                    }
-                }
-            }
-        }
-        Some(rig)
+        Some(sample_pair(
+            level,
+            pose,
+            old,
+            now,
+            alpha,
+            self.options,
+            self.grounded,
+        ))
     }
 }
 
-pub fn knee(hip: Vec3, ankle: Vec3, forward: Vec3, length: f32) -> Vec3 {
+pub(crate) fn sample_pair(
+    level: &Level,
+    pose: Pose,
+    old: Rig,
+    now: Rig,
+    alpha: f32,
+    options: Options,
+    grounded: bool,
+) -> Rig {
+    let mut rig = Rig {
+        feet: [0, 1].map(|i| Foot {
+            sole: old.feet[i].sole.lerp(now.feet[i].sole, alpha),
+            rotation: old.feet[i].rotation.slerp(now.feet[i].rotation, alpha),
+            planted: now.feet[i].planted && (old.feet[i].planted || alpha >= 0.999),
+        }),
+        height: old.height + (now.height - old.height) * alpha,
+        hip_drop: old.hip_drop + (now.hip_drop - old.hip_drop) * alpha,
+        arm_swing: old.arm_swing + (now.arm_swing - old.arm_swing) * alpha,
+        sway: old.sway + (now.sway - old.sway) * alpha,
+        twist: old.twist + (now.twist - old.twist) * alpha,
+        knee_out: old.knee_out + (now.knee_out - old.knee_out) * alpha,
+        hip_span: old.hip_span + (now.hip_span - old.hip_span) * alpha,
+        lateral_guard: old.lateral_guard && now.lateral_guard,
+    };
+    if options.gait {
+        if alpha < 0.999 {
+            let dimensions = Pose {
+                height: rig.height,
+                ..pose
+            };
+            stabilize(&mut rig, level, dimensions, grounded);
+        }
+    } else if options.feet {
+        for foot in &mut rig.feet {
+            if !foot.planted {
+                clear_foot(
+                    level,
+                    foot,
+                    if grounded {
+                        pose.feet.y + UP
+                    } else {
+                        foot.sole.y + 0.07
+                    },
+                );
+            }
+        }
+    }
+    rig
+}
+
+fn sign(i: usize) -> f32 {
+    i as f32 * 2. - 1.
+}
+
+fn restrict_swing(foot: &mut Foot, pose: Pose, side: usize, correction: f32) {
+    let point = neutral(pose, side).xz();
+    let delta = foot.sole.xz() - point;
+    let q = point
+        + delta
+        + (delta.clamp_length_max(0.54 * (pose.height / STAND)) - delta)
+            .clamp_length_max(correction);
+    foot.sole.x = q.x;
+    foot.sole.z = q.y;
+}
+
+fn stabilize(rig: &mut Rig, level: &Level, pose: Pose, grounded: bool) {
+    let right = sideways(pose.yaw);
+    let one = [!rig.feet[0].planted, !rig.feet[1].planted];
+    let movable = one.into_iter().filter(|v| *v).count();
+    let lateral = (rig.feet[1].sole - rig.feet[0].sole).dot(right);
+    if movable != 0 && rig.lateral_guard {
+        let shift = right * (0.222 - lateral).max(0.) / movable as f32;
+        for (i, foot) in rig.feet.iter_mut().enumerate() {
+            if one[i] {
+                foot.sole += shift * sign(i);
+            }
+        }
+    }
+    if grounded {
+        for (i, foot) in rig.feet.iter_mut().enumerate() {
+            if one[i] {
+                clear_foot(level, foot, pose.feet.y + UP);
+            }
+        }
+    }
+    if !parts::intersect(*rig, pose) {
+        return;
+    }
+    let base = *rig;
+    for (outward, bend) in [
+        (0.017_f32, 0.28),
+        (0.035, 0.42),
+        (0.060, 0.60),
+        (0.10, 0.78),
+        (0.17, 0.92),
+    ] {
+        let mut candidate = base;
+        candidate.knee_out = candidate.knee_out.max(bend);
+        candidate.hip_span = candidate.hip_span.max((0.115 + outward * 0.35).min(0.151));
+        candidate.twist *= 0.5;
+        for (i, foot) in candidate.feet.iter_mut().enumerate() {
+            if one[i] {
+                foot.sole += right * (sign(i) * outward);
+                if grounded {
+                    clear_foot(level, foot, pose.feet.y + UP);
+                }
+            }
+        }
+        *rig = candidate;
+        if !parts::intersect(candidate, pose) {
+            break;
+        }
+    }
+}
+
+fn knee(hip: Vec3, ankle: Vec3, forward: Vec3, outward: Vec3, bias: f32, length: f32) -> Vec3 {
     let n = (ankle - hip).normalize_or_zero();
     let distance = hip.distance(ankle);
-    let bend = (forward - n * forward.dot(n)).normalize_or_zero();
+    let primary = (forward - n * forward.dot(n)).normalize_or_zero();
+    // Боковая поправка ортогональна основной плоскости сгиба.
+    // Держим её длину у вырожденных осей, чтобы направление не переворачивалось.
+    let side = outward - n * outward.dot(n) - primary * outward.dot(primary);
+    let bend = (primary + side * bias).normalize_or_zero();
     let height = (length * length - distance * distance * 0.25)
         .max(0.)
         .sqrt();
@@ -407,32 +736,56 @@ pub fn knee(hip: Vec3, ankle: Vec3, forward: Vec3, length: f32) -> Vec3 {
 
 impl Rig {
     pub fn pelvis(self, pose: Pose) -> Vec3 {
-        let scale = pose.height / STAND;
-        let mut pelvis = pose.feet + sideways(pose.yaw) * self.sway;
-        let hip_height = HIP * scale;
-        let mut drop = self.hip_drop;
-        for (i, foot) in self.feet.into_iter().enumerate() {
-            let hip = pelvis + sideways(pose.yaw) * ((i as f32 * 2. - 1.) * 0.115);
-            let ankle = foot.ankle(pose.height);
-            let horizontal = hip.xz().distance_squared(ankle.xz());
-            let reach = (((2. * LEG - 0.017) * scale).powi(2) - horizontal)
-                .max(0.04)
-                .sqrt();
-            drop = drop.max(hip.y + hip_height - ankle.y - reach);
+        let scale = self.height / STAND;
+        let right = sideways(pose.yaw);
+        let hips = sideways(pose.yaw + self.twist) * self.hip_span;
+        let ankles = self.feet.map(|foot| foot.ankle(self.height));
+        let mut center = (pose.feet + right * self.sway).xz();
+        let centers = [ankles[0].xz() + hips.xz(), ankles[1].xz() - hips.xz()];
+        let limit = (2. * LEG - 0.025) * scale;
+        let radius = limit * 0.82;
+        // Выбираем центр в области досягаемости обеих опор. Горизонтальная
+        // поправка применяется к визуальному тазу.
+        for _ in 0..2 {
+            for target in centers {
+                center = target + (center - target).clamp_length_max(radius);
+            }
         }
-        pelvis.y -= drop.min(0.20 * scale);
-        pelvis
+        let axis = right.xz();
+        let left = self.feet[0].sole.xz().dot(axis) + 0.028;
+        let right = self.feet[1].sole.xz().dot(axis) - 0.028;
+        if self.lateral_guard && left <= right {
+            let at = center.dot(axis);
+            center += axis * (at.clamp(left, right) - at);
+        }
+        let mut highest = f32::INFINITY;
+        let mut lowest = f32::NEG_INFINITY;
+        for i in 0..2 {
+            let horizontal = center.distance_squared(centers[i]);
+            let vertical = (limit * limit - horizontal).max(0.).sqrt();
+            highest = highest.min(ankles[i].y + vertical);
+            lowest = lowest.max(ankles[i].y - vertical);
+        }
+        let wanted = pose.feet.y + HIP * scale - self.hip_drop;
+        let y = wanted.min(highest).max(lowest.min(highest));
+        vec3(center.x, y - HIP * scale, center.y)
     }
 
     pub fn leg(self, pose: Pose, pelvis: Vec3, i: usize) -> [Vec3; 3] {
-        let hip = pelvis
-            + sideways(pose.yaw) * ((i as f32 * 2. - 1.) * 0.115)
-            + Vec3::Y * (HIP * pose.height / STAND);
-        let ankle = self.feet[i].ankle(pose.height);
+        let side = sideways(pose.yaw + self.twist);
+        let hip = pelvis + side * (sign(i) * self.hip_span) + Vec3::Y * (HIP * self.height / STAND);
+        let ankle = self.feet[i].ankle(self.height);
         let forward = Quat::from_rotation_y(pose.yaw) * Vec3::Z;
         [
             hip,
-            knee(hip, ankle, forward, LEG * pose.height / STAND),
+            knee(
+                hip,
+                ankle,
+                forward,
+                side * sign(i),
+                self.knee_out,
+                LEG * self.height / STAND,
+            ),
             ankle,
         ]
     }
@@ -505,7 +858,7 @@ mod tests {
                                 assert!(knee.is_finite());
                                 peak_extension = peak_extension.max(
                                     (hip.distance(knee).max(knee.distance(ankle))
-                                        - LEG * p.pose.height / STAND)
+                                        - LEG * rig.height / STAND)
                                         .max(0.),
                                 );
                                 knee

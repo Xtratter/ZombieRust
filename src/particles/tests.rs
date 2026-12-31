@@ -76,9 +76,14 @@ fn dust_contacts_respect_ground_speed_surface_and_pose() {
             rotation: Quat::IDENTITY,
             planted: false,
         }; 2],
+        height: player.pose.height,
         hip_drop: 0.,
         arm_swing: 0.,
         sway: 0.,
+        twist: 0.,
+        knee_out: 0.13,
+        hip_span: 0.115,
+        lateral_guard: false,
     };
     let recent = pos - Vec3::Z * 0.06;
     fx.tick(

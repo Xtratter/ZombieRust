@@ -4,7 +4,7 @@ Android NativeActivity → `src/lib.rs` (`android_main`, Game, цикл кадр
 
 | Задача | Путь и связи |
 |---|---|
-| Управление и движение | `input.rs` → `sim.rs` (Player, Pose, шаг, камера) → `level.rs` (Solid, опоры). `movement.rs` строит визуальную позу на фиксированном шаге. `replay.rs` для повторов. |
+| Управление и движение | `input.rs` → `sim.rs` (Player, Pose, шаг, камера) → `level.rs` (Solid, опоры). `movement.rs` планирует опоры и строит визуальную позу на фиксированном шаге. `movement/parts.rs` задаёт объёмы ног для меша и проверки, `movement/check.rs` проверяет их методом разделяющих осей. `replay.rs` хранит сценарии, `gait_replay.rs` записывает повтор для меню «Тесты». |
 | Мир | `scene.rs` (Scene, Vertex, герой, К2/К3) → `scene/yard.rs`, `scene/workshop.rs`. `trace.rs` строит дерево теней и дерево точных граней для указателя и вторичных лучей. Поза ног общая для меша, теней и контактов. |
 | Тени | `sun.rs` → `pipeline/shadow.rs`, `mask.rs` → `shaders/sun.vert`, `rays.frag`, `course.frag`. |
 | Материалы и свет | `pipeline/material.rs` (ресурсы и специализация), `wear.rs`, `environment.rs`, `lighting.rs` (сетка навеса, контакты). `atmosphere.rs` → `shaders/atmosphere.glsl`. `course.vert` и `course.frag` подключают `materials.glsl`. `pipeline/rt.rs` → `rt_effect.frag` и `rt_lighting.glsl`. |

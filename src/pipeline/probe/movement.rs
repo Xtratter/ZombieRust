@@ -254,7 +254,7 @@ fn gpu_gait_clip() {
     let peak = std::env::var("ZR_GAIT_PEAK")
         .ok()
         .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(57)
+        .unwrap_or(17)
         .clamp(12, 144);
     for clip in 0..5 {
         let mut p = if clip == 4 {
@@ -268,7 +268,7 @@ fn gpu_gait_clip() {
             1 => 58..145,
             2 => 34..117,
             3 => peak.saturating_sub(10)..peak + 11,
-            _ => 6..46,
+            _ => 0..40,
         };
         for tick in 0..range.end {
             let cmd = match clip {

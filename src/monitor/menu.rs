@@ -50,6 +50,7 @@ pub enum Choice {
     Steel,
     Long60,
     WallReplay,
+    GaitReplay,
     Workshop,
     Cursor,
     CursorSize,
@@ -140,7 +141,7 @@ const ROOTS: [Page; 6] = [
     Tests,
     Page::Diagnostics,
 ];
-pub(crate) const TESTS: [Choice; 8] = [
+pub(crate) const TESTS: [Choice; 9] = [
     Benchmark,
     MaterialTest,
     Verify,
@@ -149,6 +150,7 @@ pub(crate) const TESTS: [Choice; 8] = [
     Endurance,
     Long60,
     WallReplay,
+    GaitReplay,
 ];
 
 impl Page {
@@ -277,6 +279,7 @@ impl Choice {
             Endurance => "Адаптация",
             Long60 => "POCO F3 60 · 10 мин",
             WallReplay => "Стены со старта",
+            GaitReplay => "Походка",
             Last => "Последний тест",
             Short => "Отчёт 60 FPS",
             Long => "Длительный отчёт",
@@ -301,6 +304,7 @@ impl Choice {
             Endurance => "test-adaptive.txt",
             Long60 => "test-long.txt",
             WallReplay => "test-walls-start.txt",
+            GaitReplay => "test-gait.txt",
             _ => unreachable!(),
         }
     }
@@ -312,7 +316,7 @@ impl Choice {
             Quick => "32 с",
             Sequence => "12 мин 13 с",
             Endurance | Long60 => "10 мин",
-            WallReplay => "8 с",
+            WallReplay | GaitReplay => "8 с",
             _ => "",
         }
     }
@@ -1036,13 +1040,11 @@ impl Navigation {
                 }
             }
             Tests => {
-                let mut row = Row::new(
-                    WallReplay.name(),
-                    WallReplay.duration().into(),
-                    Apply(WallReplay),
-                );
-                row.enabled = state.mode == Mode::K3;
-                rows.push(row);
+                for c in [WallReplay, GaitReplay] {
+                    let mut row = Row::new(c.name(), c.duration().into(), Apply(c));
+                    row.enabled = state.mode == Mode::K3;
+                    rows.push(row);
+                }
                 for long in [false, true] {
                     let page = Page::TestGroup(long);
                     rows.push(Row::new(page.title(), String::new(), Open(page)));
@@ -1050,7 +1052,7 @@ impl Navigation {
             }
             Page::TestGroup(long) => {
                 for (i, &c) in TESTS.iter().enumerate() {
-                    if c == WallReplay || long != Self::long_test(c) {
+                    if matches!(c, WallReplay | GaitReplay) || long != Self::long_test(c) {
                         continue;
                     }
                     let status = if self.summaries[i].is_empty() {
