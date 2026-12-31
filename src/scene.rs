@@ -232,6 +232,10 @@ impl Scene {
     }
 
     fn box_faces(&mut self, b: Solid, rot: Quat, offset: Vec3) {
+        self.box_faces_except(b, rot, offset, None);
+    }
+
+    fn box_faces_except(&mut self, b: Solid, rot: Quat, offset: Vec3, omit: Option<Vec3>) {
         let (a, t) = (b.min, b.max);
         let cast = self.mode == Mode::K3
             && matches!(self.material, Material::Steel | Material::Hero)
@@ -267,7 +271,9 @@ impl Scene {
             ([0, 3, 7, 4], -Vec3::X),
             ([1, 2, 6, 5], Vec3::X),
         ] {
-            self.quad(face.map(|i| points[i]), rot * n, b.color);
+            if omit != Some(n) {
+                self.quad(face.map(|i| points[i]), rot * n, b.color);
+            }
         }
         if cast && b.rise != 0. {
             self.trace_triangles(first);

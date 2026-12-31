@@ -224,3 +224,61 @@ fn gpu_walls_probe() {
         println!("MODE {case} {used:?} stationary={stable:?} peaks={detected:?}");
     }
 }
+
+#[test]
+#[ignore = "Раздельная стоимость RT и CPU в одинаковых профилях, Adreno 650"]
+fn gpu_walls_rt_cost() {
+    let name = std::env::var("ZR_RT_SCENE").unwrap();
+    let capture = std::env::var_os("ZR_CAPTURE_DIR").map(std::path::PathBuf::from);
+    let mut gpu = stand(2400, 1080);
+    gpu.setup_profile();
+    let route = match name.as_str() {
+        "start" => (0..=wall_replay::TICKS)
+            .map(|i| wall_replay::pose(&gpu.level, 20. / 9., i as f32))
+            .collect(),
+        "route" => crate::benchmark::route(&gpu.level, 20. / 9.),
+        "workshop" => crate::scene::workshop::route(&gpu.level, 20. / 9.),
+        _ => panic!("ZR_RT_SCENE"),
+    };
+    let modes = [[0, 0, 0], [4, 0, 0], [0, 4, 0], [0, 0, 4], [4, 4, 4]];
+    let shade = Shadows::tier(0);
+    let stats = |name, samples: &mut [f64; 40]| {
+        samples.sort_unstable_by(f64::total_cmp);
+        let mean = samples.iter().sum::<f64>() / samples.len() as f64;
+        print!(" {name}={mean:.3}/{:.3}", samples[37]);
+    };
+    for (mode, power) in modes.into_iter().enumerate() {
+        gpu.graphics.rays = crate::pipeline::rt::Options { power, quality: 1 };
+        let mut gpu_ms = [0.; 40];
+        let mut cpu_ms = [0.; 40];
+        let mut rt_ms = [0.; 40];
+        for i in 0..44 {
+            let pose = route[(i.min(39) * (route.len() - 1)) / 39];
+            let matrix = pose.projection(20. / 9.);
+            gpu.submit(pose, pose.camera, matrix, Sun::default(), shade, false);
+            if i >= 4 {
+                gpu_ms[i - 4] = gpu.elapsed_gpu().unwrap().iter().sum::<f64>();
+                cpu_ms[i - 4] = gpu.prepare_movement.as_secs_f64() * 1000.;
+                rt_ms[i - 4] = gpu.elapsed_rt().unwrap();
+            }
+        }
+        print!("COST {name} {mode}");
+        stats("gpu", &mut gpu_ms);
+        stats("rt", &mut rt_ms);
+        stats("cpu", &mut cpu_ms);
+        println!();
+        if mode == 4
+            && let Some(dir) = &capture
+        {
+            let pose = route[route.len() / 4];
+            let data = gpu.render(
+                pose,
+                pose.camera,
+                pose.projection(20. / 9.),
+                Sun::default(),
+                shade,
+            );
+            std::fs::write(dir.join(format!("{name}.raw")), data).unwrap();
+        }
+    }
+}

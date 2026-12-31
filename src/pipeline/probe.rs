@@ -321,7 +321,7 @@ impl Probe {
         if self.timestamp_bits > 0 && self.timestamp_period > 0. {
             let create = vk::QueryPoolCreateInfo::default()
                 .query_type(vk::QueryType::TIMESTAMP)
-                .query_count(4);
+                .query_count(super::GPU_QUERIES);
             self.graphics.timing = unsafe { d.create_query_pool(&create, None) }.ok();
         }
     }
@@ -344,6 +344,18 @@ impl Probe {
         Some(std::array::from_fn(|i| {
             (ticks[i + 1].wrapping_sub(ticks[i]) & mask) as f64 * self.timestamp_period / 1e6
         }))
+    }
+
+    fn elapsed_rt(&self) -> Option<f64> {
+        let pool = self.graphics.timing?;
+        let mut ticks = [0u64; 2];
+        unsafe {
+            self.device
+                .get_query_pool_results(pool, 4, &mut ticks, vk::QueryResultFlags::TYPE_64)
+                .ok()?;
+        }
+        let mask = u64::MAX >> (64 - self.timestamp_bits);
+        Some((ticks[1].wrapping_sub(ticks[0]) & mask) as f64 * self.timestamp_period / 1e6)
     }
 
     fn submit(

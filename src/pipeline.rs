@@ -16,6 +16,7 @@ mod wear;
 
 type Result<T> = std::result::Result<T, vk::Result>;
 pub const CAPACITY: usize = 16384;
+pub(crate) const GPU_QUERIES: u32 = if cfg!(test) { 6 } else { 4 };
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -587,10 +588,14 @@ impl Graphics {
             let mut pipeline = self.pipeline;
             let materials = self.active_materials();
             if let Some(pool) = self.timing {
-                device.cmd_reset_query_pool(cmd, pool, 0, 4);
+                device.cmd_reset_query_pool(cmd, pool, 0, GPU_QUERIES);
                 device.cmd_write_timestamp(cmd, vk::PipelineStageFlags::TOP_OF_PIPE, pool, 0);
             }
             device.cmd_bind_vertex_buffers(cmd, 0, &[self.buffer], &[0]);
+            #[cfg(test)]
+            if let Some(pool) = self.timing {
+                device.cmd_write_timestamp(cmd, vk::PipelineStageFlags::TOP_OF_PIPE, pool, 4);
+            }
             let world = count.min(self.particle_start);
             let opaque = if self.particle_start < self.hud_start {
                 world
@@ -611,6 +616,10 @@ impl Graphics {
                     rt_view.camera[3] = control;
                 }
                 rays.record(device, cmd, &rt_view, world, self.rays, self.feet_y);
+            }
+            #[cfg(test)]
+            if let Some(pool) = self.timing {
+                device.cmd_write_timestamp(cmd, vk::PipelineStageFlags::BOTTOM_OF_PIPE, pool, 5);
             }
             if let Some(map) = &self.shadow {
                 let size = self.requested.size() as f32;

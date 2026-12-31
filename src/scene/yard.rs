@@ -4,6 +4,11 @@ const STEEL: Vec3 = vec3(0.32, 0.40, 0.46);
 const RUST: Vec3 = vec3(0.72, 0.33, 0.15);
 const SEED: u32 = 0x0052_0a11;
 
+fn inward(wall: usize) -> Vec3 {
+    let n = if wall < 2 { Vec3::Z } else { Vec3::X };
+    if wall % 2 == 0 { n } else { -n }
+}
+
 fn box_at(center: Vec3, size: Vec3, color: Vec3) -> Solid {
     Solid {
         min: center - size * 0.5,
@@ -53,8 +58,10 @@ impl Scene {
         }
         self.material = Material::Steel;
         for (i, b) in level.solids[..level.workshop].iter().enumerate() {
-            self.block(*b);
-            if i >= 4 {
+            if i < 4 {
+                self.box_faces_except(*b, glam::Quat::IDENTITY, Vec3::ZERO, Some(inward(i)));
+            } else {
+                self.block(*b);
                 self.material = Material::Trim;
                 self.trim(*b);
                 self.material = Material::Steel;
@@ -186,55 +193,93 @@ impl Scene {
     }
 
     fn perimeter(&mut self, level: &Level) {
-        let panels = self.vertices.len();
+        // Лучевой обход уже содержит четыре замкнутых коллайдера стен.
+        // Видимая облицовка и сопряжения остаются в растровой карте теней.
         for (i, b) in level.solids[..4].iter().enumerate() {
             let along = if i < 2 { Vec3::X } else { Vec3::Z };
-            let inward = if i < 2 { Vec3::Z } else { Vec3::X } * if i % 2 == 0 { 1. } else { -1. };
+            let inward = inward(i);
             let center = (b.min + b.max) * 0.5 + inward * 0.203;
             let length = if i < 2 { 40. } else { 60. };
             let panels = length as usize / 4;
             for k in 0..panels {
                 let start = center + along * (k as f32 * 4. - length * 0.5);
-                let end = start + along * 4.;
-                let up = Vec3::Y * 1.4;
                 let paint = if i == 0 {
                     vec3(0.46, 0.52, 0.57)
                 } else {
                     vec3(0.61, 0.64, 0.64)
                 };
-                self.quad([start - up, end - up, end + up, start + up], inward, paint);
-                self.detail = 1;
-                let post = start + inward * 0.004;
-                self.quad(
-                    [
-                        post - up,
-                        post + along * 0.16 - up,
-                        post + along * 0.16 + up,
-                        post + up,
-                    ],
-                    inward,
-                    STEEL,
-                );
-                if (i == 1 && k == 6) || (i == 0 && k == 2) {
-                    for j in 0..7 {
-                        let p = start + inward * 0.007 + Vec3::Y * (j as f32 * 0.38 - 1.36);
-                        self.detail = u32::from(i == 0);
-                        self.quad(
+                let patch = |scene: &mut Self, x0, x1, y0, y1, depth, color, detail| {
+                    let p = |x, y| start + along * x + Vec3::Y * y + inward * depth;
+                    scene.detail = detail;
+                    scene.quad([p(x0, y0), p(x1, y0), p(x1, y1), p(x0, y1)], inward, color);
+                };
+                let point = |x, y, depth| start + along * x + Vec3::Y * y + inward * depth;
+                let side = |scene: &mut Self, x, y0, y1, depth0, depth1| {
+                    scene.detail = 1;
+                    scene.quad(
+                        [
+                            point(x, y0, depth0),
+                            point(x, y1, depth0),
+                            point(x, y1, depth1),
+                            point(x, y0, depth1),
+                        ],
+                        inward,
+                        STEEL,
+                    );
+                };
+                let base = |scene: &mut Self, y0, y1| {
+                    if y1 > y0 {
+                        patch(scene, 0.16, 4., y0, y1, 0., paint, 0);
+                        patch(scene, 0., 0.16, y0, y1, 0.004, STEEL, 1);
+                        side(scene, 0.16, y0, y1, 0., 0.004);
+                        side(scene, 0., y0, y1, 0., 0.004);
+                    }
+                };
+                let rim = |scene: &mut Self, y, paint| {
+                    scene.detail = 0;
+                    for (x0, x1, d) in [(0., 0.16, 0.004), (0.16, 4., 0.)] {
+                        scene.quad(
                             [
-                                p,
-                                p + along * 4.,
-                                p + along * 4. + Vec3::Y * 0.35,
-                                p + Vec3::Y * 0.35,
+                                point(x0, y, d),
+                                point(x1, y, d),
+                                point(x1, y, 0.007),
+                                point(x0, y, 0.007),
                             ],
                             inward,
-                            if i == 1 { RUST } else { STEEL },
+                            paint,
                         );
                     }
+                };
+                let patterned = (i == 1 && k == 6) || (i == 0 && k == 2);
+                if patterned {
+                    let mut y0 = -1.4;
+                    for row in 0..7 {
+                        let y = row as f32 * 0.38 - 1.36;
+                        base(self, y0, y);
+                        patch(
+                            self,
+                            0.,
+                            4.,
+                            y,
+                            y + 0.35,
+                            0.007,
+                            if i == 1 { RUST } else { STEEL },
+                            u32::from(i == 0),
+                        );
+                        let shade = if i == 1 { RUST } else { STEEL };
+                        rim(self, y, shade);
+                        rim(self, y + 0.35, shade);
+                        side(self, 0., y, y + 0.35, 0., 0.007);
+                        side(self, 4., y, y + 0.35, 0.004, 0.007);
+                        y0 = y + 0.35;
+                    }
+                    base(self, y0, 1.4);
+                } else {
+                    base(self, -1.4, 1.4);
                 }
                 self.detail = 0;
             }
         }
-        self.trace_triangles(panels);
         // За пределами стен остаются только силуэты. Внутренние панели
         // и крепёж — накладки на уже существующие препятствия.
         for x in [-12., 0., 12.] {

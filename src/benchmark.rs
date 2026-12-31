@@ -46,7 +46,7 @@ pub struct Benchmark {
 
 // Один и тот же 15-секундный маршрут на каждом режиме. Игровой персонаж
 // сохраняется отдельно. Перестановка между участками задана точными тактами.
-fn route(level: &Level, aspect: f32) -> Vec<Pose> {
+pub(crate) fn route(level: &Level, aspect: f32) -> Vec<Pose> {
     let mut player = Player::new(level, aspect);
     let mut poses = Vec::with_capacity(TICKS);
     for tick in 0..TICKS {

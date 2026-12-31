@@ -690,7 +690,7 @@ impl Renderer {
                 self.device.create_query_pool(
                     &vk::QueryPoolCreateInfo::default()
                         .query_type(vk::QueryType::TIMESTAMP)
-                        .query_count(4),
+                        .query_count(crate::pipeline::GPU_QUERIES),
                     None,
                 )
             }
