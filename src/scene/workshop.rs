@@ -5,6 +5,7 @@ use glam::Vec3Swizzles;
 use std::f32::consts::PI;
 
 const FRONT: f32 = -28.698;
+pub(crate) const RACK_FACE: f32 = FRONT - 0.1;
 const SAMPLES: [(Material, Vec3, &str); 12] = [
     (Material::Concrete, vec3(0.54, 0.53, 0.5), "БЕТОН R82 M0"),
     (Material::Damp, vec3(0.34, 0.36, 0.37), "ВЛАЖНЫЙ R24 M0"),
@@ -127,7 +128,7 @@ impl Scene {
             self.detail = if i == 8 || i == 9 { 35 } else { 0 };
             if i == 0 {
                 let mut rack = b;
-                rack.max.z = FRONT - 0.1;
+                rack.max.z = RACK_FACE;
                 self.block(rack);
             } else if i == 6 {
                 for k in 0..6 {

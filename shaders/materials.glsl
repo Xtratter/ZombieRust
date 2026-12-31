@@ -139,6 +139,36 @@ vec3 reflectedLight(vec3 ambient, vec3 albedo, float metal, vec3 normal) {
     return ambient + (bounce - ambient * 0.24) * (blocked * strength);
 }
 
+layout(set=2,binding=6,std140) uniform FootContact {
+    vec4 sole[2];
+    vec4 direction;
+} feet;
+
+float contactOcclusion(vec3 normal) {
+    float contact = 0.0;
+    if (world.y < 0.25 && world.x > 0.0 && world.x < 16.0 &&
+        world.z > -32.0 && world.z < -16.0) {
+        vec2 uvGrid = (world.xz - vec2(0.0, -32.0)) * (1.0 / 16.0);
+        contact = textureLod(indirectGrid, vec3(uvGrid, 0.0), 0.0).b;
+        contact *= 1.0 - smoothstep(0.025, 0.25, world.y);
+    }
+    if (normal.y > 0.45 && distance(world.xz, view.focus) < 0.65) {
+        vec2 forward = feet.direction.xy;
+        vec2 right = vec2(forward.y, -forward.x);
+        for (int i = 0; i < 2; ++i) {
+            vec4 shoe = feet.sole[i];
+            vec2 delta = world.xz - shoe.xy;
+            float height = shoe.z + feet.direction[2+i] * delta.y;
+            float support = 1.0 - smoothstep(0.025, 0.065, abs(world.y - height));
+            vec2 local = abs(vec2(dot(delta, right), dot(delta, forward)));
+            vec2 outside = max(local - vec2(0.095, 0.18), vec2(0.0));
+            float sole = 1.0 - smoothstep(0.0, 0.135, length(outside));
+            contact = max(contact, sole * support * shoe.w);
+        }
+    }
+    return contact * (float((effects >> 16u) & 7u) * 0.25);
+}
+
 // Ортонормированный базис сохраняет метрический масштаб на склоне.
 vec3 shadeMaterial(vec3 paint, vec3 normal, vec3 toEye, float visible, float fog, vec3 haze) {
     vec3 n=normal;
@@ -193,6 +223,10 @@ vec3 shadeMaterial(vec3 paint, vec3 normal, vec3 toEye, float visible, float fog
     }
     if ((effects & 57344u) != 0u && daylight()) {
         ambient = reflectedLight(ambient, albedo, metal, normal);
+    }
+    if ((effects & 458752u) != 0u) {
+        // Только рассеянный свет. Износ материала применяется ниже один раз.
+        ambient *= 1.0 - 0.62 * contactOcclusion(normal);
     }
     if((effects&8u)!=0u) {
         // Приближение отражения неба и земли по высоте отражённого луча.

@@ -380,6 +380,7 @@ impl Probe {
         } else {
             data.iter().position(|v| v.normal == [0.; 3]).unwrap()
         };
+        g.set_soles(&self.level, (!self.inspect).then_some(pose));
         g.upload(d, data, nodes, self.ui_mode.unwrap_or(Mode::K3), fixed)
             .unwrap();
         unsafe {

@@ -192,7 +192,8 @@ impl Staging {
 pub(super) struct Materials {
     surfaces: Texture,
     cube: Texture,
-    indirect: Texture,
+    pub indirect: Texture,
+    pub indirect_time: std::time::Duration,
     pub local: Texture,
     pub local_error: Option<vk::Result>,
     pub local_time: std::time::Duration,
@@ -329,6 +330,7 @@ impl Materials {
                 true,
                 &super::environment::bake(),
             )?;
+            let begin = std::time::Instant::now();
             self.indirect.setup(
                 device,
                 types,
@@ -339,6 +341,7 @@ impl Materials {
                 false,
                 &super::lighting::bake(),
             )?;
+            self.indirect_time = begin.elapsed();
             self.bytes += self.surfaces.bytes + self.cube.bytes + self.indirect.bytes;
             let begin = std::time::Instant::now();
             let (side, bytes) = super::environment::workshop();
@@ -365,20 +368,26 @@ impl Materials {
                 &vk::DescriptorSetLayoutCreateInfo::default(),
                 None,
             )?;
-            let binding = [0, 1, 2, 3, 4, 5].map(|index| {
+            let mut binding = [0, 1, 2, 3, 4, 5, 6].map(|index| {
                 vk::DescriptorSetLayoutBinding::default()
                     .binding(index)
                     .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
                     .descriptor_count(1)
                     .stage_flags(vk::ShaderStageFlags::FRAGMENT)
             });
+            binding[6].descriptor_type = vk::DescriptorType::UNIFORM_BUFFER;
             self.set_layout = device.create_descriptor_set_layout(
                 &vk::DescriptorSetLayoutCreateInfo::default().bindings(&binding),
                 None,
             )?;
-            let sizes = [vk::DescriptorPoolSize::default()
-                .ty(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
-                .descriptor_count(6)];
+            let sizes = [
+                vk::DescriptorPoolSize::default()
+                    .ty(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                    .descriptor_count(6),
+                vk::DescriptorPoolSize::default()
+                    .ty(vk::DescriptorType::UNIFORM_BUFFER)
+                    .descriptor_count(1),
+            ];
             self.pool = device.create_descriptor_pool(
                 &vk::DescriptorPoolCreateInfo::default()
                     .max_sets(1)
@@ -418,6 +427,19 @@ impl Materials {
             device.update_descriptor_sets(&writes, &[]);
         }
         Ok(())
+    }
+
+    pub fn bind_soles(&self, device: &Device, buffer: vk::Buffer) {
+        let info = [vk::DescriptorBufferInfo::default()
+            .buffer(buffer)
+            .offset(super::SOLES_OFFSET)
+            .range(super::SOLES_SIZE)];
+        let write = vk::WriteDescriptorSet::default()
+            .dst_set(self.set)
+            .dst_binding(6)
+            .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
+            .buffer_info(&info);
+        unsafe { device.update_descriptor_sets(&[write], &[]) };
     }
 
     pub fn configure(

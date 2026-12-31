@@ -26,7 +26,11 @@ struct View {
     sun: [f32; 4],
     map: [f32; 4],
 }
-const BUFFER_SIZE: u64 = (CAPACITY * size_of::<Vertex>()) as u64;
+// Хвост общего буфера выделен под uniform после всех вершин.
+// 640 КиБ кратны допустимому выравниванию uniform offset Vulkan.
+const SOLES_OFFSET: u64 = (CAPACITY * size_of::<Vertex>()) as u64;
+const SOLES_SIZE: u64 = size_of::<lighting::Soles>() as u64;
+const BUFFER_SIZE: u64 = SOLES_OFFSET + SOLES_SIZE;
 
 #[derive(Default)]
 pub struct Graphics {
@@ -53,6 +57,8 @@ pub struct Graphics {
     pub effects: u32,
     pub reflection: u8,
     pub bounce: u8,
+    pub contact: u8,
+    soles: lighting::Soles,
     pub atmosphere: Option<f32>,
     pub(crate) timing: Option<vk::QueryPool>,
     #[cfg(test)]
@@ -115,6 +121,7 @@ impl Graphics {
             self.material_error = Some(error);
             return Ok(());
         }
+        materials.bind_soles(device, self.buffer);
         self.materials = Some(materials);
         self.effects = 15;
         self.configure_materials(device, pass, size);
@@ -131,7 +138,10 @@ impl Graphics {
         } else {
             0
         };
-        self.effects | (u32::from(local) << 10) | (u32::from(self.bounce) << 13)
+        self.effects
+            | (u32::from(local) << 10)
+            | (u32::from(self.bounce) << 13)
+            | (u32::from(self.contact) << 16)
     }
     fn configure_materials(&mut self, device: &Device, pass: vk::RenderPass, size: vk::Extent2D) {
         let flags = self.shader_flags();
@@ -189,8 +199,15 @@ impl Graphics {
                 m.local_error
             )
         });
+        let indirect = self.materials.as_ref().map_or_else(String::new, |m| {
+            format!(
+                " / grid {} B / prep {:.2} ms",
+                m.indirect.bytes,
+                m.indirect_time.as_secs_f64() * 1000.
+            )
+        });
         format!(
-            "{active} / effects {} / texture {bytes} B / error {:?}{local}",
+            "{active} / effects {} / texture {bytes} B / error {:?}{local}{indirect}",
             self.effects, self.material_error
         )
     }
@@ -241,7 +258,7 @@ impl Graphics {
                 .subresource_range(depth_range);
             self.depth_view = device.create_image_view(&view, None)?;
             let buffer = vk::BufferCreateInfo::default()
-                .usage(vk::BufferUsageFlags::VERTEX_BUFFER)
+                .usage(vk::BufferUsageFlags::VERTEX_BUFFER | vk::BufferUsageFlags::UNIFORM_BUFFER)
                 .size(BUFFER_SIZE);
             self.buffer = device.create_buffer(&buffer, None)?;
             self.memory = allocate(
@@ -340,6 +357,13 @@ impl Graphics {
         &self.status
     }
 
+    pub fn set_soles(&mut self, level: &crate::level::Level, pose: Option<crate::sim::Pose>) {
+        if self.contact != 0 {
+            self.soles =
+                pose.map_or_else(Default::default, |p| lighting::Soles::from_pose(level, p));
+        }
+    }
+
     pub fn upload(
         &mut self,
         device: &Device,
@@ -357,7 +381,9 @@ impl Graphics {
         }
         if let Some(mask) = self.shadow.as_ref().and_then(|map| map.mask.as_ref()) {
             mask.upload(device, nodes)?;
-            self.focus = nodes[0].focus();
+        }
+        if let Some(root) = nodes.first() {
+            self.focus = root.focus();
         }
         // Fence прошлого кадра уже сигнализирован. HOST_COHERENT позволяет
         // передать записанные данные через последующий submit без flush.
@@ -375,6 +401,12 @@ impl Graphics {
                 dst.cast::<Vertex>().add(start),
                 update.len(),
             );
+            if self.contact != 0 {
+                dst.cast::<u8>()
+                    .add(SOLES_OFFSET as usize)
+                    .cast::<lighting::Soles>()
+                    .write(self.soles);
+            }
             device.unmap_memory(self.memory);
             self.uploaded = Some(mode);
         }
