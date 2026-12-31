@@ -247,17 +247,22 @@ fn gpu_walls_rt_cost() {
         let mean = samples.iter().sum::<f64>() / samples.len() as f64;
         print!(" {name}={mean:.3}/{:.3}", samples[37]);
     };
-    for (mode, power) in modes.into_iter().enumerate() {
+    let primary_only = std::env::var_os("ZR_RT_PRIMARY").is_some();
+    let modes = if primary_only { &modes[..1] } else { &modes };
+    for (mode, &power) in modes.iter().enumerate() {
         gpu.graphics.rays = crate::pipeline::rt::Options { power, quality: 1 };
         let mut gpu_ms = [0.; 40];
         let mut cpu_ms = [0.; 40];
         let mut rt_ms = [0.; 40];
+        let mut mask_ms = [0.; 40];
         for i in 0..44 {
             let pose = route[(i.min(39) * (route.len() - 1)) / 39];
             let matrix = pose.projection(20. / 9.);
             gpu.submit(pose, pose.camera, matrix, Sun::default(), shade, false);
             if i >= 4 {
-                gpu_ms[i - 4] = gpu.elapsed_gpu().unwrap().iter().sum::<f64>();
+                let passes = gpu.elapsed_gpu().unwrap();
+                gpu_ms[i - 4] = passes.iter().sum::<f64>();
+                mask_ms[i - 4] = passes[1];
                 cpu_ms[i - 4] = gpu.prepare_movement.as_secs_f64() * 1000.;
                 rt_ms[i - 4] = gpu.elapsed_rt().unwrap();
             }
@@ -265,6 +270,7 @@ fn gpu_walls_rt_cost() {
         print!("COST {name} {mode}");
         stats("gpu", &mut gpu_ms);
         stats("rt", &mut rt_ms);
+        stats("mask", &mut mask_ms);
         stats("cpu", &mut cpu_ms);
         println!();
         if mode == 4

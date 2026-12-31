@@ -754,17 +754,25 @@ fn visual_modes_preserve_colliders_and_route_markers() {
             .iter()
             .any(|v| v[0] == -2.2 && (v[2] + 15.).abs() < 0.061)
     );
-    for b in &level.solids {
+    for (i, b) in level.solids.iter().enumerate() {
         let mut mesh = Scene::new(&level);
         mesh.mode = Mode::K3;
         mesh.vertices.clear();
         mesh.block(*b);
+        let inward = [Vec3::Z, -Vec3::Z, Vec3::X, -Vec3::X].get(i).copied();
         for vertex in mesh.vertices {
-            assert!(
-                yard.vertices
-                    .iter()
-                    .any(|v| v.position == vertex.position && v.normal == vertex.normal)
-            );
+            let present = yard
+                .vertices
+                .iter()
+                .any(|v| v.position == vertex.position && v.normal == vertex.normal);
+            assert_eq!(present, inward != Some(Vec3::from_array(vertex.normal)));
+        }
+        if let Some(inward) = inward {
+            let plane = (b.min + b.max) * 0.5 + inward * 0.203;
+            assert!(yard.vertices.iter().any(|v| {
+                Vec3::from_array(v.normal) == inward
+                    && (Vec3::from_array(v.position) - plane).dot(inward).abs() < 0.00001
+            }));
         }
     }
     let fresh = Level::new();

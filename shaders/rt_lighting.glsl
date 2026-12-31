@@ -14,16 +14,23 @@ vec3 decodeOct(vec2 p) {
 }
 
 void resolveRays(vec3 normal, out vec4 diffuse, out vec4 reflection) {
+    diffuse=vec4(0);
+    reflection=vec4(0);
+    float depth=length(world-eye);
+    float tolerance=0.01+0.05*depth;
+    bool useDiffuse=((effects & 3670016u)!=0u && depth-16.0<=tolerance) ||
+                    ((effects & 234881024u)!=0u && depth-15.0<=tolerance);
+    bool reflective=surface==18u || surface==19u || surface==20u;
+    bool useReflect=reflective && (effects & 29360128u)!=0u && depth-22.0<=tolerance;
+    // Дальняя граница лучевого прохода плюс допуск bilateralWeight.
+    // За ней ни один совместимый отсчёт не даёт ненулевого вклада.
+    if(!useDiffuse && !useReflect) return;
     vec2 uv=clipPosition.xy/clipPosition.w*0.5+0.5;
     ivec2 size=textureSize(rtGuide,0);
     vec2 position=uv*vec2(size)-0.5;
     ivec2 base=ivec2(floor(position));
     vec2 f=fract(position);
-    float depth=length(world-eye);
     float amount=0.0;
-    diffuse=vec4(0);
-    reflection=vec4(0);
-    bool reflective=surface==18u || surface==19u || surface==20u;
     for(int i=0;i<4;i++) {
         ivec2 offset=ivec2(i&1,i>>1);
         ivec2 p=clamp(base+offset,ivec2(0),size-1);
@@ -31,8 +38,8 @@ void resolveRays(vec3 normal, out vec4 diffuse, out vec4 reflection) {
         vec2 tap=vec2(1)-abs(vec2(offset)-f);
         float weight=bilateralWeight(tap.x*tap.y,normal,depth,surface,decodeOct(guide.yz),guide.x,uint(guide.w));
         if(weight<=0.0) continue;
-        diffuse+=texelFetch(rtDiffuse,p,0)*weight;
-        if(reflective && (effects&29360128u)!=0u) {
+        if(useDiffuse) diffuse+=texelFetch(rtDiffuse,p,0)*weight;
+        if(useReflect) {
             vec4 value=texelFetch(rtReflect,p,0);
             reflection+=vec4(value.rgb*value.a,value.a)*weight;
         }

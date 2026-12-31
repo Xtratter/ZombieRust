@@ -1877,3 +1877,26 @@ fn menu_stick_pause_and_back() {
     g.change(Event::Resume);
     assert!(g.benchmark.is_none() && !g.monitor.menu);
 }
+
+#[test]
+fn wall_replay_launches_directly_and_keeps_current_rt_gate() {
+    let mut game = Game::with_ids(1, 1, 1);
+    game.change(Event::Window(true));
+    game.change(Event::Resume);
+    game.enter_menu();
+    let now = Instant::now();
+    game.tap_item(Choice::RayShadow, now);
+    game.tap_item(Choice::RayShadow, now);
+    assert!(!game.monitor.rt_enabled());
+    let saved = game.monitor.options();
+    game.tap_item(Choice::WallReplay, now);
+    let benchmark = game.benchmark.as_ref().unwrap();
+    assert!(benchmark.is_walls());
+    assert_eq!(benchmark.mode(), sun::Shadows::Quality);
+    assert_eq!(benchmark.pose(now), game.player.pose);
+    assert_eq!(game.options(), saved);
+    assert!(!game.monitor.menu);
+    game.touch(Touch::Down, 1, game.layout.center(input::Action::Info), now);
+    assert!(game.bench_result.contains(wall_replay::ID));
+    assert!(game.bench_result.contains("Incomplete"));
+}

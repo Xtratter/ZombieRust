@@ -75,22 +75,28 @@ Hit traceSegment(vec3 origin, vec3 direction, float limit, bool anyHit) {
     Hit hit = Hit(limit, 0u, vec3(0), vec3(0));
     vec3 inverse = reciprocal(direction);
     int end = int(nodes[0].lo.w);
+    int nearest = 0;
     for (int i=1; i<end;) {
-        Node node = nodes[i];
-        vec2 span = intersection(node.lo.xyz, node.hi.xyz, origin, inverse);
+        // Загружаем данные треугольника только для прошедшего AABB листа.
+        vec4 lo = nodes[i].lo;
+        vec4 hi = nodes[i].hi;
+        vec2 span = intersection(lo.xyz, hi.xyz, origin, inverse);
         bool inside = span.y >= max(0.0,span.x) && span.x < hit.distance;
-        if (node.hi.w == 0.0) {
-            i = inside ? i+1 : int(node.lo.w);
+        if (hi.w == 0.0) {
+            i = inside ? i+1 : int(lo.w);
             continue;
         }
-        ++i;
+        int leaf = i++;
         if (!inside) continue;
-        // Лист вторичного дерева соответствует треугольнику отрисовки.
-        float t = triangleDistance(node,origin,direction);
+        float t = triangleDistance(nodes[leaf],origin,direction);
         if (t <= 0.0001 || t >= hit.distance) continue;
         hit.distance = t;
-        hit.material = uint(node.lo.w) & 31u;
+        hit.material = uint(lo.w) & 31u;
+        nearest = leaf;
         if (anyHit) break;
+    }
+    if (!anyHit && nearest != 0) {
+        Node node = nodes[nearest];
         vec3 n = normalize(cross(node.b.xyz,node.c.xyz));
         hit.normal = dot(n,direction) < 0.0 ? n : -n;
         hit.color = vec3(node.a.w,node.b.w,node.c.w);
