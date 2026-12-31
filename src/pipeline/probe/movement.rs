@@ -294,7 +294,7 @@ fn gpu_gait_clip() {
                 0 | 3 => camera(p.pose, vec3(0., 0.15, 2.1)),
                 1 => camera(p.pose, vec3(-2.2, 0.12, 0.)),
                 2 => p.pose,
-                _ => camera(p.pose, vec3(-2.15, 0.2, 0.98)),
+                _ => camera(p.pose, vec3(0.85, 0.53, -2.25)),
             };
             let rig = motion.sample(&gpu.level, p.pose, 1.);
             stream
