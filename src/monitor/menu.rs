@@ -59,6 +59,11 @@ pub enum Choice {
     Local,
     Intensity,
     ResetLocal,
+    Bounce,
+    BouncePower,
+    Contact,
+    ContactPower,
+    ResetLight,
     Scale,
     Last,
     Short,
@@ -82,6 +87,7 @@ pub(crate) enum Page {
     Shadows,
     Materials,
     Sky,
+    Lighting,
     Metrics,
     Pick(Choice),
     Confirm(Choice),
@@ -90,8 +96,8 @@ pub(crate) enum Page {
     Log,
 }
 use Page::{
-    Confirm, Game, Graphics, Interface, Log, Metrics, Pick, Quality, Report, Sections, Sky, Test,
-    Tests,
+    Confirm, Game, Graphics, Interface, Lighting, Log, Metrics, Pick, Quality, Report, Sections,
+    Sky, Test, Tests,
 };
 const ROOTS: [Page; 5] = [Game, Graphics, Interface, Tests, Page::Diagnostics];
 pub(crate) const TESTS: [Choice; 7] = [
@@ -117,6 +123,7 @@ impl Page {
             Page::Shadows => "Тени",
             Page::Materials => "Материалы и отражения",
             Sky => "Атмосфера",
+            Lighting => "Освещение",
             Metrics => "Показатели",
             Pick(c) | Confirm(c) | Test(c) => c.name(),
             Report => "Отчёт",
@@ -178,6 +185,11 @@ impl Choice {
             Local => "Локальные отражения",
             Intensity => "Интенсивность",
             ResetLocal => "Сброс отражений",
+            Bounce => "Отражённый свет",
+            BouncePower => "Сила света",
+            Contact => "Контактное затенение",
+            ContactPower => "Сила контакта",
+            ResetLight => "Сброс освещения",
             Scale => "Масштаб текста",
             Reset => "Сброс настроек",
             ResetUi => "Сброс интерфейса",
@@ -245,6 +257,11 @@ impl Choice {
                 | Local
                 | Intensity
                 | ResetLocal
+                | Bounce
+                | BouncePower
+                | Contact
+                | ContactPower
+                | ResetLight
         ) || TESTS.contains(&self)
     }
 }
@@ -345,6 +362,10 @@ impl State {
             Normals => flag(s.normals).into(),
             Effect(bit) => flag(s.effects & bit != 0).into(),
             Local => flag(s.local).into(),
+            Bounce => flag(s.bounce.enabled).into(),
+            Contact => flag(s.contact.enabled).into(),
+            BouncePower => format!("{}%", s.bounce.power * 25),
+            ContactPower => format!("{}%", s.contact.power * 25),
             Intensity => format!("{}%", s.intensity * 25),
             Atmosphere => if s.atmosphere.enabled {
                 "Атмосфера"
@@ -533,6 +554,7 @@ impl Navigation {
                 ResetLocal,
             ],
             Sky => &[Atmosphere, Clouds, Wind, Haze, Ambient, ResetSky],
+            Lighting => &[Bounce, BouncePower, Contact, ContactPower, ResetLight],
             Interface => &[
                 Scale,
                 Setting(0),
@@ -569,8 +591,21 @@ impl Navigation {
                     (Page::Shadows, Shadows),
                     (Page::Materials, Materials),
                     (Sky, Atmosphere),
+                    (Lighting, Bounce),
                 ] {
                     let mut row = Row::new(page.title(), state.value(c), Open(page));
+                    if page == Lighting {
+                        row.value = match (
+                            state.settings.bounce.enabled,
+                            state.settings.contact.enabled,
+                        ) {
+                            (true, true) => "Оба эффекта",
+                            (true, false) => "Свет",
+                            (false, true) => "Контакт",
+                            (false, false) => "Выкл.",
+                        }
+                        .into();
+                    }
                     row.enabled = state.mode == Mode::K3 || !c.k3();
                     rows.push(row);
                 }
@@ -688,7 +723,7 @@ impl Navigation {
         }
         for &c in keys {
             let action = match c {
-                Reset | ResetSky | ResetUi | ResetLocal | Poco => Open(Confirm(c)),
+                Reset | ResetSky | ResetUi | ResetLocal | ResetLight | Poco => Open(Confirm(c)),
                 Target | Priority | Sensitivity | Shadows | Azimuth | Radius | Setting(10..=13)
                 | Scale => Open(Pick(c)),
                 _ => Apply(c),
@@ -697,6 +732,11 @@ impl Navigation {
             row.enabled = (state.mode == Mode::K3 || !c.k3()) && (c != Brake || state.resting);
             if c == Local && (!state.settings.pbr || state.settings.effects & 8 == 0) {
                 row.value = "Нужны PBR и IBL".into();
+            }
+            if matches!(c, Bounce | Contact) && !state.settings.pbr {
+                row.value = "Нужен PBR".into();
+            } else if c == Bounce && !state.settings.atmosphere.enabled {
+                row.value = "Нужна атмосфера".into();
             }
             if c == Brake && !state.resting {
                 row.value = "В покое".into();
@@ -922,7 +962,7 @@ impl Navigation {
             let mut value = r.value.as_str();
             let numeric = matches!(
                 r.action,
-                Apply(Clouds | Haze | Ambient | Min | Max | Intensity)
+                Apply(Clouds | Haze | Ambient | Min | Max | Intensity | BouncePower | ContactPower)
             );
             if numeric && r.enabled {
                 let Apply(c) = r.action else { unreachable!() };
@@ -1091,6 +1131,7 @@ fn menu_buttons_are_separate_and_reachable() {
                     Page::Shadows,
                     Page::Materials,
                     Sky,
+                    Lighting,
                     Metrics,
                     Pick(Scale),
                     Confirm(Reset),
@@ -1132,14 +1173,15 @@ fn menu_buttons_are_separate_and_reachable() {
                         if row.action == Ignore {
                             continue;
                         }
-                        let key =
-                            if let Apply(c @ (Haze | Clouds | Ambient | Min | Max | Intensity)) =
-                                row.action
-                            {
-                                Step(c, 1)
-                            } else {
-                                row.action
-                            };
+                        let key = if let Apply(
+                            c @ (Haze | Clouds | Ambient | Min | Max | Intensity | BouncePower
+                            | ContactPower),
+                        ) = row.action
+                        {
+                            Step(c, 1)
+                        } else {
+                            row.action
+                        };
                         assert_eq!(found.contains(&key), row.enabled, "{page:?} {key:?}");
                     }
                 }

@@ -382,7 +382,12 @@ impl Game {
                     | Choice::Effect(_)
                     | Choice::Local
                     | Choice::Intensity
-                    | Choice::ResetLocal,
+                    | Choice::ResetLocal
+                    | Choice::Bounce
+                    | Choice::BouncePower
+                    | Choice::Contact
+                    | Choice::ContactPower
+                    | Choice::ResetLight,
                 ) => {
                     self.sample = Sample::default();
                 }
@@ -833,6 +838,12 @@ impl Game {
             None
         });
         renderer.reflection(self.monitor.reflection());
+        let strengths = if mode == scene::Mode::K3 && pbr {
+            self.monitor.indirect()
+        } else {
+            [0; 2]
+        };
+        renderer.indirect(strengths, &self.level, (!inspect).then_some(pose));
         renderer.materials(mode == scene::Mode::K3 && pbr, normals, effects);
         renderer.lighting(shadows, self.monitor.sun);
         renderer.temporal(options.temporal && !reduced && !self.monitor.menu);

@@ -185,3 +185,34 @@ fn gpu_ui_cost() {
         }
     }
 }
+
+#[test]
+#[ignore = "Проверка меню освещения на Vulkan при двух масштабах"]
+fn gpu_lighting_menu() {
+    use crate::input::Touch;
+    use crate::monitor::{Action, Choice, Page};
+    let (mut gpu, layout) = setup();
+    let mut m = Monitor::new(None);
+    m.open();
+    let tap = |m: &mut Monitor, a| {
+        let p = m.center(layout, a);
+        m.touch(layout, Touch::Down, 1, p);
+        m.touch(layout, Touch::Up, 1, p);
+    };
+    for (name, scale) in [("menu100", 0), ("menu130", 2)] {
+        tap(&mut m, Action::Open(Page::Interface));
+        tap(&mut m, Action::Open(Page::Pick(Choice::Scale)));
+        tap(&mut m, Action::Select(Choice::Scale, scale));
+        tap(&mut m, Action::Open(Page::Graphics));
+        tap(&mut m, Action::Open(Page::Lighting));
+        tap(&mut m, Action::Apply(Choice::Bounce));
+        tap(&mut m, Action::Apply(Choice::Contact));
+        assert_eq!(m.indirect(), [4, 4]);
+        gpu.overlay = m.vertices(layout, Mode::K3, Profile::B, true).to_vec();
+        capture(&mut gpu, name);
+        tap(&mut m, Action::Open(Page::Confirm(Choice::ResetLight)));
+        tap(&mut m, Action::Apply(Choice::ResetLight));
+        assert_eq!(m.indirect(), [0, 0]);
+        tap(&mut m, Action::Back);
+    }
+}

@@ -7,9 +7,32 @@ pub const OPACITIES: [f32; 3] = [0.55, 0.78, 1.];
 pub const RATES: [u64; 3] = [250, 500, 1000];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Light {
+    pub enabled: bool,
+    pub power: u8,
+}
+
+impl Default for Light {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            power: 4,
+        }
+    }
+}
+
+impl Light {
+    pub fn strength(self) -> u8 {
+        if self.enabled { self.power } else { 0 }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Settings {
     pub scale: usize,
     pub local: bool,
+    pub bounce: Light,
+    pub contact: Light,
     pub intensity: u8,
     pub enabled: bool,
     pub mask: u16,
@@ -31,6 +54,8 @@ impl Default for Settings {
         Self {
             scale: 0,
             local: false,
+            bounce: Light::default(),
+            contact: Light::default(),
             intensity: 4,
             enabled: true,
             mask: 0x1ff,
@@ -96,7 +121,7 @@ impl Settings {
         let rate = fields.next()?.parse().ok()?;
         let shadows = match version {
             "v1" => Shadows::default(),
-            "v2" | "v3" | "v4" | "v5" | "v6" | "v7" | "v8" | "v9" => match fields.next()? {
+            "v2" | "v3" | "v4" | "v5" | "v6" | "v7" | "v8" | "v9" | "v10" => match fields.next()? {
                 "0" => Shadows::Off,
                 "1" => Shadows::Eco,
                 "2" => Shadows::Quality,
@@ -112,7 +137,10 @@ impl Settings {
             "1" => Some(true),
             _ => None,
         };
-        if matches!(version, "v3" | "v4" | "v5" | "v6" | "v7" | "v8" | "v9") {
+        if matches!(
+            version,
+            "v3" | "v4" | "v5" | "v6" | "v7" | "v8" | "v9" | "v10"
+        ) {
             options = Options {
                 target: fields.next()?.parse().ok()?,
                 priority: fields.next()?.parse().ok()?,
@@ -133,22 +161,22 @@ impl Settings {
                 return None;
             }
         }
-        let (pbr, normals) = if matches!(version, "v4" | "v5" | "v6" | "v7" | "v8" | "v9") {
+        let (pbr, normals) = if matches!(version, "v4" | "v5" | "v6" | "v7" | "v8" | "v9" | "v10") {
             (boolean(fields.next()?)?, boolean(fields.next()?)?)
         } else {
             (true, true)
         };
-        let effects = if matches!(version, "v5" | "v6" | "v7" | "v8" | "v9") {
+        let effects = if matches!(version, "v5" | "v6" | "v7" | "v8" | "v9" | "v10") {
             fields.next()?.parse().ok()?
         } else {
             15
         };
-        let labels = if matches!(version, "v6" | "v7" | "v8" | "v9") {
+        let labels = if matches!(version, "v6" | "v7" | "v8" | "v9" | "v10") {
             boolean(fields.next()?)?
         } else {
             false
         };
-        let atmosphere = if matches!(version, "v7" | "v8" | "v9") {
+        let atmosphere = if matches!(version, "v7" | "v8" | "v9" | "v10") {
             let item = crate::atmosphere::Atmosphere {
                 enabled: boolean(fields.next()?)?,
                 coverage: fields.next()?.parse().ok()?,
@@ -166,16 +194,26 @@ impl Settings {
         } else {
             Default::default()
         };
-        let scale = if matches!(version, "v8" | "v9") {
+        let scale = if matches!(version, "v8" | "v9" | "v10") {
             fields.next()?.parse().ok()?
         } else {
             0
         };
-        let (local, intensity) = if version == "v9" {
+        let (local, intensity) = if matches!(version, "v9" | "v10") {
             (boolean(fields.next()?)?, fields.next()?.parse().ok()?)
         } else {
             (false, 4)
         };
+        let mut light = || {
+            if version != "v10" {
+                return Some(Light::default());
+            }
+            let enabled = boolean(fields.next()?)?;
+            let power = fields.next()?.parse().ok()?;
+            (1..=4).contains(&power).then_some(Light { enabled, power })
+        };
+        let bounce = light()?;
+        let contact = light()?;
         if !(1..=4).contains(&intensity)
             || scale > 2
             || effects > 15
@@ -188,6 +226,8 @@ impl Settings {
         Some(Self {
             scale,
             local,
+            bounce,
+            contact,
             intensity,
             enabled,
             mask,
@@ -210,7 +250,7 @@ impl Settings {
         fs::write(
             &temp,
             format!(
-                "v9 {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+                "v10 {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
                 self.enabled as u8,
                 self.mask,
                 self.size,
@@ -238,7 +278,11 @@ impl Settings {
                 self.atmosphere.moving as u8,
                 self.scale,
                 self.local as u8,
-                self.intensity
+                self.intensity,
+                self.bounce.enabled as u8,
+                self.bounce.power,
+                self.contact.enabled as u8,
+                self.contact.power
             ),
         )?;
         fs::rename(temp, path)
@@ -383,4 +427,28 @@ fn reflection_settings_migrate() {
     assert!(
         Settings::parse("v9 1 511 1 2 0 0 4 2 1 1 1 1 1 2 0 0 1 1 15 1 1 3 2 1 1 2 1 5").is_none()
     );
+}
+
+#[test]
+fn lighting_migration_preserves_local_and_strengths() {
+    let v9 = "v9 1 511 1 2 0 0 4 2 1 1 1 1 1 2 0 0 1 1 15 1 1 3 2 1 1 2 1 3";
+    let mut s = Settings::parse(v9).unwrap();
+    assert!(s.local && s.intensity == 3 && s.scale == 2);
+    assert_eq!([s.bounce.strength(), s.contact.strength()], [0, 0]);
+    s.bounce = Light {
+        enabled: true,
+        power: 3,
+    };
+    s.contact = Light {
+        enabled: false,
+        power: 2,
+    };
+    let path = std::env::temp_dir().join(format!("zr-light-{}.test", std::process::id()));
+    s.save(&path).unwrap();
+    assert_eq!(Settings::load(&path), s);
+    fs::remove_file(path).unwrap();
+    let prefix = v9.replacen("v9", "v10", 1);
+    for invalid in [" 1 0 0 4", " 1 5 1 1", " 2 1 0 2", " 1 1 1", " 0 4 1 4 1"] {
+        assert!(Settings::parse(&(prefix.clone() + invalid)).is_none());
+    }
 }

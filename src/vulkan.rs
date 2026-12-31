@@ -558,6 +558,16 @@ impl Renderer {
         self.graphics.temporal = enabled;
     }
 
+    pub fn indirect(
+        &mut self,
+        strengths: [u8; 2],
+        level: &crate::level::Level,
+        pose: Option<crate::sim::Pose>,
+    ) {
+        [self.graphics.bounce, self.graphics.contact] = strengths;
+        self.graphics.set_soles(level, pose);
+    }
+
     pub fn reflection(&mut self, value: u8) {
         self.graphics.reflection = value;
     }

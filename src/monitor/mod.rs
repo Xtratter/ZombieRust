@@ -23,7 +23,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: &str = "0.3.7-K3 #012";
+const VERSION: &str = "0.3.8-K3 #013";
 
 #[derive(Default)]
 struct Rate {
@@ -364,6 +364,14 @@ impl Monitor {
             Choice::Materials => self.settings.pbr ^= true,
             Choice::Normals => self.settings.normals ^= true,
             Choice::Effect(bit) => self.settings.effects ^= bit,
+            Choice::Bounce => self.settings.bounce.enabled ^= true,
+            Choice::Contact => self.settings.contact.enabled ^= true,
+            Choice::BouncePower => adjust(&mut self.settings.bounce.power, 1, 4),
+            Choice::ContactPower => adjust(&mut self.settings.contact.power, 1, 4),
+            Choice::ResetLight => {
+                self.settings.bounce = Default::default();
+                self.settings.contact = Default::default();
+            }
             Choice::Local => self.settings.local ^= true,
             Choice::Intensity => adjust(&mut self.settings.intensity, 1, 4),
             Choice::ResetLocal => {
@@ -505,6 +513,13 @@ impl Monitor {
 
     pub fn atmosphere(&self) -> crate::atmosphere::Atmosphere {
         self.settings.atmosphere
+    }
+
+    pub fn indirect(&self) -> [u8; 2] {
+        [
+            self.settings.bounce.strength(),
+            self.settings.contact.strength(),
+        ]
     }
 
     pub fn reflection(&self) -> u8 {
@@ -763,6 +778,9 @@ impl Monitor {
             Materials | Normals | Effect(_) | Local | Intensity | ResetLocal => {
                 (Page::Graphics, Some(Page::Materials))
             }
+            Bounce | BouncePower | Contact | ContactPower | ResetLight => {
+                (Page::Graphics, Some(Page::Lighting))
+            }
             Atmosphere | Wind | Clouds | Haze | Ambient | ResetSky => {
                 (Page::Graphics, Some(Page::Sky))
             }
@@ -779,7 +797,7 @@ impl Monitor {
         match key {
             Options => {}
 
-            Reset | ResetSky | ResetUi | ResetLocal | Poco => {
+            Reset | ResetSky | ResetUi | ResetLocal | ResetLight | Poco => {
                 path.push(Open(Page::Confirm(key)));
                 path.push(Apply(key));
             }
@@ -790,7 +808,7 @@ impl Monitor {
                 path.push(Open(Page::Pick(key)));
                 path.push(Select(key, index));
             }
-            Min | Max | Clouds | Haze | Ambient | Intensity => {
+            Min | Max | Clouds | Haze | Ambient | Intensity | BouncePower | ContactPower => {
                 path.push(Step(key, if key == Max { -1 } else { 1 }))
             }
             _ if TESTS.contains(&key) => {
@@ -812,5 +830,43 @@ impl Monitor {
         self.nav
             .center(a)
             .unwrap_or_else(|| panic!("missing {a:?} at {:?}", self.nav.page()))
+    }
+}
+
+#[test]
+fn lighting_menu_steps_and_reset_at_both_scales() {
+    use Action::{Apply, Open, Step};
+    use Choice::*;
+    for scale in [0, 2] {
+        let mut m = Monitor::new(None);
+        m.settings.scale = scale;
+        m.settings.local = true;
+        m.settings.intensity = 2;
+        m.settings.atmosphere.haze = 3;
+        let before = m.settings;
+        let l = Layout::new(vec2(2400., 1080.), vec2(80., 16.), vec2(48., 24.)).density(2.);
+        m.open();
+        let press = |m: &mut Monitor, a| {
+            let p = m.center(l, a);
+            m.touch(l, Touch::Down, 1, p);
+            m.touch(l, Touch::Up, 1, p)
+        };
+        press(&mut m, Open(Page::Graphics));
+        press(&mut m, Open(Page::Lighting));
+        for (a, expected) in [
+            (Apply(Bounce), [4, 0]),
+            (Step(BouncePower, -1), [3, 0]),
+            (Apply(Contact), [3, 4]),
+            (Step(ContactPower, -1), [3, 3]),
+            (Apply(Bounce), [0, 3]),
+            (Apply(Bounce), [3, 3]),
+            (Apply(Contact), [3, 0]),
+            (Open(Page::Confirm(ResetLight)), [3, 0]),
+            (Apply(ResetLight), [0, 0]),
+        ] {
+            press(&mut m, a);
+            assert_eq!(m.indirect(), expected);
+        }
+        assert_eq!(m.settings, before);
     }
 }
