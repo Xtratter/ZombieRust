@@ -34,6 +34,9 @@ pub struct Settings {
     pub bounce: Light,
     pub contact: Light,
     pub movement: crate::movement::Options,
+    pub cursor: bool,
+    pub cursor_size: usize,
+    pub cursor_labels: usize,
     pub intensity: u8,
     pub enabled: bool,
     pub mask: u16,
@@ -58,6 +61,9 @@ impl Default for Settings {
             bounce: Light::default(),
             contact: Light::default(),
             movement: crate::movement::Options::default(),
+            cursor: true,
+            cursor_size: 1,
+            cursor_labels: 1,
             intensity: 4,
             enabled: true,
             mask: 0x1ff,
@@ -123,7 +129,7 @@ impl Settings {
         let rate = fields.next()?.parse().ok()?;
         let shadows = match version {
             "v1" => Shadows::default(),
-            "v2" | "v3" | "v4" | "v5" | "v6" | "v7" | "v8" | "v9" | "v10" | "v11" => {
+            "v2" | "v3" | "v4" | "v5" | "v6" | "v7" | "v8" | "v9" | "v10" | "v11" | "v12" => {
                 match fields.next()? {
                     "0" => Shadows::Off,
                     "1" => Shadows::Eco,
@@ -143,7 +149,7 @@ impl Settings {
         };
         if matches!(
             version,
-            "v3" | "v4" | "v5" | "v6" | "v7" | "v8" | "v9" | "v10" | "v11"
+            "v3" | "v4" | "v5" | "v6" | "v7" | "v8" | "v9" | "v10" | "v11" | "v12"
         ) {
             options = Options {
                 target: fields.next()?.parse().ok()?,
@@ -167,23 +173,26 @@ impl Settings {
         }
         let (pbr, normals) = if matches!(
             version,
-            "v4" | "v5" | "v6" | "v7" | "v8" | "v9" | "v10" | "v11"
+            "v4" | "v5" | "v6" | "v7" | "v8" | "v9" | "v10" | "v11" | "v12"
         ) {
             (boolean(fields.next()?)?, boolean(fields.next()?)?)
         } else {
             (true, true)
         };
-        let effects = if matches!(version, "v5" | "v6" | "v7" | "v8" | "v9" | "v10" | "v11") {
+        let effects = if matches!(
+            version,
+            "v5" | "v6" | "v7" | "v8" | "v9" | "v10" | "v11" | "v12"
+        ) {
             fields.next()?.parse().ok()?
         } else {
             15
         };
-        let labels = if matches!(version, "v6" | "v7" | "v8" | "v9" | "v10" | "v11") {
+        let labels = if matches!(version, "v6" | "v7" | "v8" | "v9" | "v10" | "v11" | "v12") {
             boolean(fields.next()?)?
         } else {
             false
         };
-        let atmosphere = if matches!(version, "v7" | "v8" | "v9" | "v10" | "v11") {
+        let atmosphere = if matches!(version, "v7" | "v8" | "v9" | "v10" | "v11" | "v12") {
             let item = crate::atmosphere::Atmosphere {
                 enabled: boolean(fields.next()?)?,
                 coverage: fields.next()?.parse().ok()?,
@@ -201,18 +210,18 @@ impl Settings {
         } else {
             Default::default()
         };
-        let scale = if matches!(version, "v8" | "v9" | "v10" | "v11") {
+        let scale = if matches!(version, "v8" | "v9" | "v10" | "v11" | "v12") {
             fields.next()?.parse().ok()?
         } else {
             0
         };
-        let (local, intensity) = if matches!(version, "v9" | "v10" | "v11") {
+        let (local, intensity) = if matches!(version, "v9" | "v10" | "v11" | "v12") {
             (boolean(fields.next()?)?, fields.next()?.parse().ok()?)
         } else {
             (false, 4)
         };
         let mut light = || {
-            if !matches!(version, "v10" | "v11") {
+            if !matches!(version, "v10" | "v11" | "v12") {
                 return Some(Light::default());
             }
             let enabled = boolean(fields.next()?)?;
@@ -221,7 +230,7 @@ impl Settings {
         };
         let bounce = light()?;
         let contact = light()?;
-        let movement = if version == "v11" {
+        let movement = if matches!(version, "v11" | "v12") {
             crate::movement::Options {
                 gait: boolean(fields.next()?)?,
                 feet: boolean(fields.next()?)?,
@@ -229,7 +238,18 @@ impl Settings {
         } else {
             Self::default().movement
         };
-        if !(1..=4).contains(&intensity)
+        let (cursor, cursor_size, cursor_labels) = if version == "v12" {
+            (
+                boolean(fields.next()?)?,
+                fields.next()?.parse().ok()?,
+                fields.next()?.parse().ok()?,
+            )
+        } else {
+            (true, 1, usize::from(labels))
+        };
+        if cursor_size > 2
+            || cursor_labels > 2
+            || !(1..=4).contains(&intensity)
             || scale > 2
             || effects > 15
             || mask > 0x1ff
@@ -244,6 +264,9 @@ impl Settings {
             bounce,
             contact,
             movement,
+            cursor,
+            cursor_size,
+            cursor_labels,
             intensity,
             enabled,
             mask,
@@ -266,7 +289,7 @@ impl Settings {
         fs::write(
             &temp,
             format!(
-                "v11 {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+                "v12 {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
                 self.enabled as u8,
                 self.mask,
                 self.size,
@@ -300,7 +323,10 @@ impl Settings {
                 self.contact.enabled as u8,
                 self.contact.power,
                 self.movement.gait as u8,
-                self.movement.feet as u8
+                self.movement.feet as u8,
+                self.cursor as u8,
+                self.cursor_size,
+                self.cursor_labels
             ),
         )?;
         fs::rename(temp, path)

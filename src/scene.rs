@@ -83,6 +83,9 @@ pub struct Scene {
     vertices: Vec<Vertex>,
     static_count: usize,
     tree: crate::trace::Tree,
+    surface_tree: crate::trace::Tree,
+    samples: [std::ops::Range<usize>; 12],
+    world_count: usize,
     pub mode: Mode,
     material: Material,
     detail: u32,
@@ -106,6 +109,9 @@ impl Scene {
             vertices: Vec::new(),
             static_count: 0,
             tree: crate::trace::Tree::default(),
+            surface_tree: Default::default(),
+            samples: std::array::from_fn(|_| 0..0),
+            world_count: 0,
             mode,
             material: Material::Classic,
             detail: 0,
@@ -182,6 +188,10 @@ impl Scene {
         }
         scene.tree.seal();
         scene.static_count = scene.vertices.len();
+        scene.world_count = scene.static_count;
+        if mode == Mode::K3 {
+            scene.surface_tree = crate::trace::Tree::surfaces(&scene.vertices);
+        }
         scene
     }
 
@@ -465,6 +475,7 @@ impl Scene {
             self.mannequin(pose, rig.filter(|_| self.mode == Mode::K3));
         }
         self.tree.update(pose.feet);
+        self.world_count = self.vertices.len();
         self.material = Material::Classic;
         let (anchor, pos) = input.stick.map(|(_, a, p)| (a, p)).unwrap_or_else(|| {
             let p = vec2(layout.safe_min.x, layout.safe_max.y) + vec2(0.19, -0.19) * layout.unit;
@@ -517,6 +528,50 @@ impl Scene {
             }
         }
         &self.vertices
+    }
+
+    pub fn pick_surface(&self, pose: Pose, projection: Mat4, every: bool) -> Option<&'static str> {
+        if self.mode != Mode::K3 {
+            return None;
+        }
+        let direction = (projection.inverse().project_point3(Vec3::Z) - pose.camera).normalize();
+        if !direction.is_finite() {
+            return None;
+        }
+        let index = self.surface_tree.pick(
+            pose.camera,
+            direction,
+            &self.vertices[self.static_count..self.world_count],
+            self.static_count,
+        )?;
+        let id = self.vertices[index].material & 255;
+        if id == Material::Hero as u32 {
+            return None;
+        }
+        if let Some(sample) = self.samples.iter().position(|r| r.contains(&index)) {
+            return Some(workshop::sample_name(sample));
+        }
+        if !every {
+            return None;
+        }
+        Some(match id {
+            1 | 7 => "Окрашенная сталь",
+            2 => "Бетон",
+            3 => "Разметка",
+            4 => "Сухое покрытие",
+            5 => "Скользкое покрытие",
+            12 => "Асфальт",
+            13 => "Рифлёный металл",
+            14 => "Сталь · шлифованная",
+            15 => "Резина",
+            16 => "Дерево",
+            17 => "Кирпич",
+            18 => "Влажный бетон",
+            19 => "Сталь · полированная",
+            20 => "Сталь · сатинированная",
+            21 => "Сталь · матовая",
+            _ => return None,
+        })
     }
 
     pub fn static_count(&self) -> usize {

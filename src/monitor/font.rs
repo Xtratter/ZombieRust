@@ -82,6 +82,45 @@ impl Font {
             p.x += step;
         }
     }
+    pub fn cursor(&mut self, l: Layout, diameter: f32, label: Option<&str>, scale: usize) {
+        let center = l.screen * 0.5;
+        let radius = diameter * l.dp * 0.5;
+        self.rect(
+            l,
+            center - Vec2::splat(radius + l.dp),
+            center + Vec2::splat(radius + l.dp),
+            BG,
+            radius + l.dp,
+            0.96,
+        );
+        self.rect(
+            l,
+            center - Vec2::splat(radius),
+            center + Vec2::splat(radius),
+            INK,
+            radius,
+            1.,
+        );
+        if let Some(label) = label {
+            let sp = 12. * l.dp * [1., 1.15, 1.30][scale];
+            let line = vec2(center.x, center.y + radius + sp * 1.35);
+            let half = vec2(
+                label.chars().count() as f32 * sp * 0.30 + 6. * l.dp,
+                sp * 0.76,
+            );
+            self.rect(l, line - half, line + half, BG, 5. * l.dp, 0.85);
+            self.text(
+                l,
+                line - Vec2::X * (half.x - 6. * l.dp),
+                sp,
+                label,
+                INK,
+                false,
+                1.,
+            );
+        }
+    }
+
     pub fn render(&mut self, l: Layout, s: Settings, text: &str) {
         self.vertices.clear();
         let top = l.center(Action::Reset).y + l.radius(Action::Reset) + 8. * l.dp;

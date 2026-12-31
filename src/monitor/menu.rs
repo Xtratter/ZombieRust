@@ -47,7 +47,9 @@ pub enum Choice {
     Steel,
     Long60,
     Workshop,
-    Labels,
+    Cursor,
+    CursorSize,
+    CursorLabels,
     Poco,
     Effect(u8),
     Atmosphere,
@@ -91,6 +93,7 @@ pub(crate) enum Page {
     Sky,
     Lighting,
     Movement,
+    Aim,
     Metrics,
     Pick(Choice),
     Confirm(Choice),
@@ -99,8 +102,8 @@ pub(crate) enum Page {
     Log,
 }
 use Page::{
-    Confirm, Game, Graphics, Interface, Lighting, Log, Metrics, Movement, Pick, Quality, Report,
-    Sections, Sky, Test, Tests,
+    Aim, Confirm, Game, Graphics, Interface, Lighting, Log, Metrics, Movement, Pick, Quality,
+    Report, Sections, Sky, Test, Tests,
 };
 const ROOTS: [Page; 5] = [Game, Graphics, Interface, Tests, Page::Diagnostics];
 pub(crate) const TESTS: [Choice; 7] = [
@@ -128,6 +131,7 @@ impl Page {
             Sky => "Атмосфера",
             Lighting => "Освещение",
             Movement => "Движение",
+            Aim => "Указатель",
             Metrics => "Показатели",
             Pick(c) | Confirm(c) | Test(c) => c.name(),
             Report => "Отчёт",
@@ -137,6 +141,15 @@ impl Page {
 }
 
 impl Choice {
+    pub fn stable_id(self) -> Option<&'static str> {
+        match self {
+            Cursor => Some("interface.cursor.enabled"),
+            CursorSize => Some("interface.cursor.size"),
+            CursorLabels => Some("interface.cursor.labels"),
+            _ => None,
+        }
+    }
+
     fn name(self) -> &'static str {
         match self {
             Setting(n) => [
@@ -160,7 +173,9 @@ impl Choice {
             Workshop => "Мастерская",
             Inspect => "Осмотр стенда",
             Steel => "Три вида стали",
-            Labels => "Подписи образцов",
+            Cursor => "Точка в центре",
+            CursorSize => "Диаметр точки",
+            CursorLabels => "Подписи",
             Target => "Цель",
             Priority => "Приоритет",
             Load => "Адаптация по кадру",
@@ -250,7 +265,9 @@ impl Choice {
             Workshop
                 | Inspect
                 | Steel
-                | Labels
+                | Cursor
+                | CursorSize
+                | CursorLabels
                 | Materials
                 | Normals
                 | Effect(_)
@@ -299,6 +316,8 @@ impl State {
 
             Target => &["Без лимита", "30 FPS", "60 FPS", "90 FPS", "120 FPS"],
             Scale => &["100%", "115%", "130%"],
+            CursorSize => &["3 dp", "4 dp", "6 dp"],
+            CursorLabels => &["Выкл.", "Только образцы", "Все поверхности"],
             Setting(10) => &["12 sp", "13 sp", "14 sp"],
             Setting(11) => &["55%", "78%", "100%"],
             Setting(12) => &["Вверху", "Центр", "Внизу"],
@@ -344,6 +363,8 @@ impl State {
             Setting(12) => s.position,
             Setting(13) => s.rate,
             Scale => s.scale,
+            CursorSize => s.cursor_size,
+            CursorLabels => s.cursor_labels,
             _ => 0,
         }
     }
@@ -360,7 +381,7 @@ impl State {
                 "Б"
             }
             .into(),
-            Labels => flag(s.labels).into(),
+            Cursor => flag(s.cursor).into(),
             Load => flag(s.options.load).into(),
             Thermal => flag(s.options.thermal).into(),
             Temporal => flag(s.options.temporal).into(),
@@ -549,7 +570,8 @@ impl Navigation {
     fn rows(&self, state: State, columns: usize) -> Vec<Row> {
         let mut rows = Vec::new();
         let keys: &[Choice] = match self.page() {
-            Game => &[View, Brake, Workshop, Inspect, Steel, Labels],
+            Game => &[View, Brake, Workshop, Inspect, Steel],
+            Aim => &[Cursor, CursorSize, CursorLabels],
             Quality => &[Target, Priority, Load, Thermal, Sensitivity, Min, Max, Poco],
             Page::Shadows => &[Shadows, Azimuth, Elevation, Radius, Pcss, Temporal],
             Page::Materials => &[
@@ -591,6 +613,9 @@ impl Navigation {
             _ => &[],
         };
         match self.page() {
+            Interface if state.mode == Mode::K3 => {
+                rows.push(Row::new(Aim.title(), state.value(Cursor), Open(Aim)))
+            }
             Game if state.mode == Mode::K3 => {
                 rows.push(Row::new("Движение", String::new(), Open(Movement)))
             }
@@ -739,7 +764,7 @@ impl Navigation {
             let action = match c {
                 Reset | ResetSky | ResetUi | ResetLocal | ResetLight | Poco => Open(Confirm(c)),
                 Target | Priority | Sensitivity | Shadows | Azimuth | Radius | Setting(10..=13)
-                | Scale => Open(Pick(c)),
+                | Scale | CursorSize | CursorLabels => Open(Pick(c)),
                 _ => Apply(c),
             };
             let mut row = Row::new(c.name(), state.value(c), action);
@@ -1147,6 +1172,7 @@ fn menu_buttons_are_separate_and_reachable() {
                     Sky,
                     Lighting,
                     Movement,
+                    Aim,
                     Metrics,
                     Pick(Scale),
                     Confirm(Reset),

@@ -7,19 +7,35 @@ use std::f32::consts::PI;
 const FRONT: f32 = -28.698;
 pub(crate) const RACK_FACE: f32 = FRONT - 0.1;
 const SAMPLES: [(Material, Vec3, &str); 12] = [
-    (Material::Concrete, vec3(0.54, 0.53, 0.5), "БЕТОН R82 M0"),
-    (Material::Damp, vec3(0.34, 0.36, 0.37), "ВЛАЖНЫЙ R24 M0"),
-    (Material::Asphalt, vec3(0.26, 0.27, 0.28), "АСФАЛЬТ R89 M0"),
-    (Material::Ribbed, vec3(0.58, 0.64, 0.68), "РИФЛЕНОЕ R44 M1"),
-    (Material::Brushed, vec3(0.66, 0.71, 0.75), "СТАЛЬ R27 M1"),
-    (Material::Steel, vec3(0.92, 0.33, 0.11), "КРАСКА R46 M0"),
-    (Material::Rubber, vec3(0.12, 0.14, 0.16), "РЕЗИНА R80 M0"),
-    (Material::Wood, vec3(0.65, 0.40, 0.20), "ДЕРЕВО R68 M0"),
-    (Material::Brick, vec3(0.61, 0.28, 0.16), "КИРПИЧ R84 M0"),
-    (Material::Polish, vec3(0.65, 0.70, 0.74), "СТАЛЬ R16 M1"),
-    (Material::Satin, vec3(0.65, 0.70, 0.74), "СТАЛЬ R40 M1"),
-    (Material::Matte, vec3(0.65, 0.70, 0.74), "СТАЛЬ R78 M1"),
+    (Material::Concrete, vec3(0.54, 0.53, 0.5), "Бетон"),
+    (Material::Damp, vec3(0.34, 0.36, 0.37), "Влажный бетон"),
+    (Material::Asphalt, vec3(0.26, 0.27, 0.28), "Асфальт"),
+    (Material::Ribbed, vec3(0.58, 0.64, 0.68), "Рифлёный металл"),
+    (
+        Material::Brushed,
+        vec3(0.66, 0.71, 0.75),
+        "Сталь · шлифованная",
+    ),
+    (Material::Steel, vec3(0.92, 0.33, 0.11), "Окрашенная сталь"),
+    (Material::Rubber, vec3(0.12, 0.14, 0.16), "Резина"),
+    (Material::Wood, vec3(0.65, 0.40, 0.20), "Дерево"),
+    (Material::Brick, vec3(0.61, 0.28, 0.16), "Кирпич"),
+    (
+        Material::Polish,
+        vec3(0.65, 0.70, 0.74),
+        "Сталь · полированная",
+    ),
+    (
+        Material::Satin,
+        vec3(0.65, 0.70, 0.74),
+        "Сталь · сатинированная",
+    ),
+    (Material::Matte, vec3(0.65, 0.70, 0.74), "Сталь · матовая"),
 ];
+
+pub(super) fn sample_name(i: usize) -> &'static str {
+    SAMPLES[i].2
+}
 
 fn sample(i: usize) -> Vec3 {
     vec3(
@@ -29,7 +45,8 @@ fn sample(i: usize) -> Vec3 {
     )
 }
 
-pub fn selected(pose: Pose) -> Option<&'static str> {
+#[cfg(test)]
+fn selected(pose: Pose) -> Option<&'static str> {
     let dir =
         glam::Quat::from_rotation_y(pose.yaw) * glam::Quat::from_rotation_x(-pose.pitch) * Vec3::Z;
     if dir.z >= -0.001 {
@@ -151,6 +168,7 @@ impl Scene {
         }
         self.detail = 0;
         for (i, (kind, color, _)) in SAMPLES.into_iter().enumerate() {
+            let first = self.vertices.len();
             self.material = kind;
             let center = sample(i);
             let up = Vec3::Y * 0.155;
@@ -170,6 +188,7 @@ impl Scene {
                 let normal = (a + b - center * 2. - Vec3::X * 0.36).normalize();
                 self.quad([a - up, b - up, b + up, a + up], normal, color);
             }
+            self.samples[i] = first..self.vertices.len();
         }
         self.material = Material::Rubber;
         self.patch(
@@ -253,4 +272,81 @@ fn inspection_all_samples_visible() {
         let p = close.projection(20. / 9.).project_point3(sample(i));
         assert!(p.x.abs() < 1. && p.y.abs() < 1.);
     }
+}
+
+#[test]
+fn cursor_selects_sample_faces_and_nearest_occluder() {
+    use crate::{
+        input::{Input, Layout},
+        sim::Player,
+    };
+    use glam::{Vec2, vec2};
+    let level = Level::with_workshop();
+    let mut scene = Scene::yard(&level);
+    let p = Player::new(&level, 20. / 9.).pose;
+    let layout = Layout::new(vec2(2400., 1080.), vec2(88., 0.), Vec2::ZERO);
+    let ray = |eye: Vec3, target: Vec3| {
+        let v = (target - eye).normalize();
+        Pose {
+            camera: eye,
+            yaw: v.x.atan2(v.z),
+            pitch: v.y.asin(),
+            ..p
+        }
+    };
+    let origin = |sample: Vec3| sample + Vec3::Z * 1.1;
+    for (i, (material, _, _)) in SAMPLES.into_iter().enumerate() {
+        let center = sample(i);
+        for x in [-0.338, -0.175, -0.023, 0.18] {
+            let at = center + Vec3::X * x;
+            let p = ray(origin(at), at);
+            assert_eq!(
+                scene.pick_surface(p, p.projection(20. / 9.), false),
+                Some(sample_name(i)),
+                "{i} {x}"
+            );
+            let direction = (at - p.camera).normalize();
+            let index = scene
+                .surface_tree
+                .pick(p.camera, direction, &[], scene.static_count())
+                .unwrap();
+            assert_eq!(scene.vertices[index].material & 255, material as u32);
+            assert!(scene.samples[i].contains(&index));
+        }
+        let gap = center + Vec3::X * 0.39;
+        let p = ray(origin(gap), gap);
+        assert!(
+            scene
+                .pick_surface(p, p.projection(20. / 9.), false)
+                .is_none()
+        );
+    }
+    let at = sample(3) - Vec3::X * 0.18;
+    let aim = ray(origin(at), at);
+    let mut hero = aim;
+    hero.feet = at.with_y(0.) + Vec3::Z * 0.55;
+    scene.update_view(hero, &Input::default(), layout, false);
+    assert!(
+        scene
+            .pick_surface(aim, aim.projection(20. / 9.), true)
+            .is_none()
+    );
+    scene.update_view(hero, &Input::default(), layout, true);
+    assert!(
+        scene
+            .pick_surface(aim, aim.projection(20. / 9.), false)
+            .is_some()
+    );
+    let sky = ray(vec3(0., 1., -21.), vec3(0., 4., -20.95));
+    assert!(
+        scene
+            .pick_surface(sky, sky.projection(20. / 9.), true)
+            .is_none()
+    );
+    let behind = ray(at - Vec3::Z * 1.25, at);
+    assert!(
+        scene
+            .pick_surface(behind, behind.projection(20. / 9.), false)
+            .is_none()
+    );
 }

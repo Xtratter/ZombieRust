@@ -216,3 +216,30 @@ fn gpu_lighting_menu() {
         tap(&mut m, Action::Back);
     }
 }
+
+#[test]
+#[ignore = "Отображение указателя в оптическом центре Vulkan"]
+fn gpu_cursor_export() {
+    let (mut gpu, layout) = setup();
+    let mut m = Monitor::new(None);
+    let mut p = Player::new(&gpu.level, 20. / 9.).pose;
+    p.camera = super::vec3(8.5, 1.14, -26.8);
+    let d = (super::vec3(7.54, 0.74, -28.698) - p.camera).normalize();
+    p.yaw = d.x.atan2(d.z);
+    p.pitch = d.y.asin();
+    gpu.inspect = true;
+    gpu.scene.update_view(p, &Default::default(), layout, true);
+    let mat = p.projection(20. / 9.);
+    assert_eq!(
+        gpu.scene.pick_surface(p, mat, false),
+        Some("Сталь · сатинированная")
+    );
+    m.aim(&gpu.scene, p, mat, true);
+    gpu.overlay = m.vertices(layout, Mode::K3, Profile::B, true).to_vec();
+    let a = gpu.render(p, p.camera, mat, Sun::default(), Shadows::Adaptive);
+    let center = (540 * 2400 + 1200) * 4;
+    assert!(a[center..center + 3].iter().all(|v| *v > 224));
+    if let Some(path) = std::env::var_os("ZR_CAPTURE_DIR") {
+        std::fs::write(std::path::Path::new(&path).join("cursor.raw"), a).unwrap();
+    }
+}

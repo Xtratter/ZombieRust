@@ -23,7 +23,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: &str = "0.3.9-K3 #014";
+const VERSION: &str = "0.3.10-K3 #015";
 
 #[derive(Default)]
 struct Rate {
@@ -115,7 +115,7 @@ pub struct Monitor {
 
     hud: (Shadows, Shadows, u32, bool),
     mask: u16,
-    label: Option<&'static str>,
+    aim: Option<Option<&'static str>>,
     remaining: Option<u64>,
 }
 
@@ -159,7 +159,7 @@ impl Monitor {
                 false,
             ),
             mask: 0,
-            label: None,
+            aim: None,
             remaining: None,
         }
     }
@@ -326,6 +326,8 @@ impl Monitor {
                     Choice::Priority => options.priority = value,
                     Choice::Sensitivity => options.sensitivity = value,
                     Choice::Scale => self.settings.scale = value,
+                    Choice::CursorSize => self.settings.cursor_size = value,
+                    Choice::CursorLabels => self.settings.cursor_labels = value,
                     Choice::Setting(10) => self.settings.size = value,
                     Choice::Setting(11) => self.settings.opacity = value,
                     Choice::Setting(12) => self.settings.position = value,
@@ -358,8 +360,11 @@ impl Monitor {
                 self.settings.position = orig.position;
                 self.settings.rate = orig.rate;
                 self.settings.scale = orig.scale;
+                self.settings.cursor = orig.cursor;
+                self.settings.cursor_size = orig.cursor_size;
+                self.settings.cursor_labels = orig.cursor_labels;
             }
-            Choice::Labels => self.settings.labels ^= true,
+            Choice::Cursor => self.settings.cursor ^= true,
             Choice::Poco => self.settings = Settings::poco(),
             Choice::Materials => self.settings.pbr ^= true,
             Choice::Normals => self.settings.normals ^= true,
@@ -409,14 +414,21 @@ impl Monitor {
             self.dirty = true;
         }
     }
-    pub fn selected(&mut self, pose: crate::sim::Pose, mode: Mode) {
-        let label = if self.settings.labels && mode == Mode::K3 && self.settings.pbr {
-            crate::scene::workshop::selected(pose)
-        } else {
-            None
-        };
-        if self.label != label {
-            self.label = label;
+    pub fn aim(
+        &mut self,
+        scene: &crate::scene::Scene,
+        pose: crate::sim::Pose,
+        matrix: glam::Mat4,
+        active: bool,
+    ) {
+        let aim =
+            (active && !self.menu && self.settings.cursor && scene.mode == Mode::K3).then(|| {
+                (self.settings.cursor_labels != 0)
+                    .then(|| scene.pick_surface(pose, matrix, self.settings.cursor_labels == 2))
+                    .flatten()
+            });
+        if self.aim != aim {
+            self.aim = aim;
             self.dirty = true;
         }
     }
@@ -440,7 +452,7 @@ impl Monitor {
                 self.dirty = true;
             }
         }
-        if !self.active && !self.menu && self.label.is_none() && self.remaining.is_none() {
+        if !self.active && !self.menu && self.aim.is_none() && self.remaining.is_none() {
             return &[];
         }
         if self.dirty {
@@ -478,7 +490,7 @@ impl Monitor {
                 let countdown = self
                     .remaining
                     .map(|s| format!("Тест {:02}:{:02} · Отмена справа", s / 60, s % 60));
-                if let Some(label) = countdown.as_deref().or(self.label) {
+                if let Some(label) = countdown.as_deref() {
                     let center = vec2(
                         layout.screen.x * 0.5,
                         layout.safe_min.y + layout.unit * 0.07,
@@ -487,10 +499,28 @@ impl Monitor {
                     self.font
                         .button(layout, center - half, center + half, label, font::PANEL);
                 }
+                if let Some(label) = self.aim {
+                    self.font.cursor(
+                        layout,
+                        [3., 4., 6.][self.settings.cursor_size],
+                        label,
+                        self.settings.scale,
+                    );
+                }
             }
             self.dirty = false;
         }
         &self.font.vertices
+    }
+
+    pub fn cursor_status(&self) -> String {
+        [
+            (Choice::Cursor, usize::from(self.settings.cursor)),
+            (Choice::CursorSize, self.settings.cursor_size),
+            (Choice::CursorLabels, self.settings.cursor_labels),
+        ]
+        .map(|(choice, value)| format!("{}={value}", choice.stable_id().unwrap()))
+        .join(" ")
     }
 
     pub fn status(&self) -> &'static str {
@@ -776,7 +806,8 @@ impl Monitor {
         let (page, section) = match key {
             Close => return vec![Action::Close],
             Gait | FootPlacement => (Page::Game, Some(Page::Movement)),
-            View | Brake | Inspect | Steel | Workshop | Labels => (Page::Game, None),
+            Cursor | CursorSize | CursorLabels => (Page::Interface, Some(Page::Aim)),
+            View | Brake | Inspect | Steel | Workshop => (Page::Game, None),
             Setting(_) | Scale | Reset | ResetUi => (Page::Interface, None),
             Diagnostics | Last | Short | Long | Journal => (Page::Diagnostics, None),
             Shadows | Azimuth | Radius | Elevation | Pcss | Temporal => {
@@ -809,7 +840,7 @@ impl Monitor {
                 path.push(Apply(key));
             }
             Target | Priority | Sensitivity | Shadows | Azimuth | Radius | Scale
-            | Setting(10..=13) => {
+            | Setting(10..=13) | CursorSize | CursorLabels => {
                 let state = self.state();
                 let index = (state.selected(key) + 1) % state.options(key).len();
                 path.push(Open(Page::Pick(key)));
@@ -902,5 +933,35 @@ fn movement_menu_keeps_independent_settings() {
         assert_eq!(current.gait, current.feet);
         assert_ne!(current, Settings::default().movement);
         assert_eq!(m.settings.scale, scale);
+    }
+}
+
+#[test]
+fn cursor_uses_view_center_and_hides_in_menu() {
+    let level = crate::level::Level::with_workshop();
+    let scene = crate::scene::Scene::yard(&level);
+    let l = Layout::new(vec2(2400., 1080.), vec2(148., 72.), vec2(2340., 1050.)).density(2.);
+    let p = crate::sim::Player::new(&level, 20. / 9.).pose;
+    let mvp = p.projection(20. / 9.);
+    for scale in [0, 2] {
+        let mut m = Monitor::new(None);
+        m.settings.scale = scale;
+        m.settings.cursor_labels = 0;
+        m.aim(&scene, p, mvp, true);
+        let v = m.vertices(l, Mode::K3, Profile::B, true);
+        assert_eq!(v.len(), 12);
+        let a = Vec2::from_slice(&v[0].position);
+        let b = Vec2::from_slice(&v[2].position);
+        assert!((a + b).length() < 1e-6);
+        assert_ne!(l.screen * 0.5, (l.safe_min + l.safe_max) * 0.5);
+        assert!((b - a).cmpgt(Vec2::ZERO).all());
+        m.aim(&scene, p, mvp, false);
+        assert!(m.vertices(l, Mode::K3, Profile::B, true).is_empty());
+        m.open();
+        m.aim(&scene, p, mvp, true);
+        assert!(m.aim.is_none());
+        for c in [Choice::Cursor, Choice::CursorSize, Choice::CursorLabels] {
+            assert!(c.stable_id().unwrap().starts_with("interface.cursor."));
+        }
     }
 }

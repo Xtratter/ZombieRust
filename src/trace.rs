@@ -171,3 +171,106 @@ fn hierarchy_covers_rotated_box_and_triangle() {
     tree.update(center);
     assert_eq!(tree.nodes.len(), 4);
 }
+
+impl Node {
+    fn interval(&self, origin: Vec3, inverse: Vec3) -> (f32, f32) {
+        let a = (Vec3::from_slice(&self.lo) - origin) * inverse;
+        let b = (Vec3::from_slice(&self.hi) - origin) * inverse;
+        (a.min(b).max_element(), a.max(b).min_element())
+    }
+
+    fn distance(&self, origin: Vec3, direction: Vec3) -> Option<f32> {
+        let a = Vec3::from_slice(&self.a);
+        let b = Vec3::from_slice(&self.b);
+        let c = Vec3::from_slice(&self.c);
+        let p = direction.cross(c);
+        let det = b.dot(p);
+        if det.abs() < 1e-7 {
+            return None;
+        }
+        let delta = origin - a;
+        let u = delta.dot(p) / det;
+        let q = delta.cross(b);
+        let v = direction.dot(q) / det;
+        (u >= 0. && v >= 0. && u + v <= 1.).then(|| c.dot(q) / det)
+    }
+
+    // В листе статического BVH lo.w содержит номер треугольника + 1
+    // и тип материала. Во внутреннем узле lo.w по-прежнему индекс выхода.
+    pub fn from_face(face: &[crate::scene::Vertex], first: usize) -> Option<Self> {
+        let vertex = face[0];
+        let id = vertex.material & 255;
+        if vertex.normal == [0.; 3] || matches!(id, 0 | 6 | 8 | 10 | 11) {
+            return None;
+        }
+        let [a, b, c] = [0, 1, 2].map(|i| Vec3::from(face[i].position));
+        let mut node = Self::triangle(a, b, c);
+        node.lo[3] = (((first / 3 + 1) << 5) | id as usize) as f32;
+        let srgb = vertex.color.map(|x| {
+            if x <= 0.04045 {
+                x / 12.92
+            } else {
+                ((x + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        [node.a[3], node.b[3], node.c[3]] = srgb;
+        Some(node)
+    }
+}
+
+impl Tree {
+    pub fn surfaces(vertices: &[crate::scene::Vertex]) -> Self {
+        let mut tree = Self::default();
+        for (i, face) in vertices.chunks_exact(3).enumerate() {
+            if let Some(node) = Node::from_face(face, i * 3) {
+                tree.leaves.push(node);
+            }
+        }
+        tree.seal();
+        tree.update(Vec3::ZERO);
+        tree
+    }
+
+    // На CPU курсор выбирает ближайший видимый треугольник. GPU использует
+    // то же дерево для вторичных лучей, без синхронного чтения кадра.
+    pub fn pick(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        dynamic: &[crate::scene::Vertex],
+        first: usize,
+    ) -> Option<usize> {
+        let inverse = direction.signum() / direction.abs().max(Vec3::splat(1e-6));
+        let mut best = 100.;
+        let mut chosen = None;
+        let mut hit = |node: &Node, best: &mut f32| {
+            if let Some(t) = node
+                .distance(origin, direction)
+                .filter(|&t| t >= crate::sim::NEAR && t < *best)
+            {
+                *best = t;
+                chosen = Some(((node.lo[3] as usize >> 5) - 1) * 3);
+            }
+        };
+        let mut i = 1;
+        while i < self.fixed {
+            let node = &self.nodes[i];
+            let (entry, exit) = node.interval(origin, inverse);
+            let visible = exit >= entry.max(crate::sim::NEAR) && entry <= best;
+            if !visible && node.hi[3] == 0. {
+                i = node.lo[3] as usize;
+                continue;
+            }
+            if visible && node.hi[3] != 0. {
+                hit(node, &mut best);
+            }
+            i += 1;
+        }
+        for (i, face) in dynamic.chunks_exact(3).enumerate() {
+            if let Some(node) = Node::from_face(face, first + i * 3) {
+                hit(&node, &mut best);
+            }
+        }
+        chosen
+    }
+}

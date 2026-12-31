@@ -720,7 +720,11 @@ impl Game {
             .as_ref()
             .map(Renderer::material_status)
             .unwrap_or_default();
-        let text = format!("{text}\nAtmosphere {:?}", self.monitor.atmosphere());
+        let text = format!(
+            "{text}\nAtmosphere {:?}\n{}",
+            self.monitor.atmosphere(),
+            self.monitor.cursor_status()
+        );
         let text = format!(
             "{text}\nMaterials {materials}\n{}\nSurface {:?} / HUD {:?}..{:?}",
             self.window.info.summary(),
@@ -843,7 +847,9 @@ impl Game {
             options.load && self.adaptive.aux_reduced && selected == sun::Shadows::Adaptive;
         self.monitor
             .actual(shadows, selected, options.hz(), reduced);
-        self.monitor.selected(pose, mode);
+        let projection = pose.projection(self.player.aspect);
+        self.monitor
+            .aim(&self.scene, pose, projection, self.benchmark.is_none());
         self.monitor.countdown(self.benchmark.as_ref().map(|b| {
             b.remaining(Instant::now())
                 .as_nanos()
@@ -897,7 +903,7 @@ impl Game {
             nodes,
             mode,
             static_count,
-            pose.projection(self.player.aspect),
+            projection,
             pose.camera.extend(pose.pitch).to_array(),
             &mut self.counts,
         )
