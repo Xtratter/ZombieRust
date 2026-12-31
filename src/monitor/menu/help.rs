@@ -1,0 +1,673 @@
+use super::*;
+
+struct Entry {
+    id: &'static str,
+    description: &'static str,
+    cost: &'static str,
+}
+
+const RT_AO_COST: &str = "GPU. К3.015, POCO F3, «Баланс» 600×270: среднее +27,85…27,98 мс на смешанном маршруте, +48,34…48,48 мс в мастерской.";
+const RT_REF_COST: &str = "GPU. К3.015, POCO F3, «Баланс» 600×270: среднее +9,90…11,22 мс на смешанном маршруте, +15,09…15,30 мс в мастерской.";
+const RT_GI_COST: &str = "GPU. К3.015, POCO F3, «Баланс» 600×270: среднее +37,77…37,95 мс на смешанном маршруте, +71,38…72,26 мс в мастерской.";
+const RT_ALL_COST: &str = "GPU. К3.015, POCO F3, «Баланс» 600×270: среднее +58,83…59,05 мс на смешанном маршруте, +110,73…113,07 мс в мастерской. Память RT +5,24 МБ; первый запуск около 93 мс.";
+
+fn entry(choice: Choice) -> Option<Entry> {
+    Some(match choice {
+        View => Entry {
+            id: "game.view",
+            description: "Переключает исходный полигон К2 и графический режим К3.",
+            cost: "К3 включает 3D-графику и её настройки. Стоимость зависит от профиля.",
+        },
+        Brake => Entry {
+            id: "game.movement.brake",
+            description: "Выбирает профиль остановки. Профиль Б принят для игры. Чтобы переключить, остановитесь.",
+            cost: "CPU. Стоимость профилей отдельно не измерена.",
+        },
+        Workshop => Entry {
+            id: "game.workshop",
+            description: "Переносит в мастерскую для осмотра поверхностей. Повторное нажатие возвращает на полигон.",
+            cost: "GPU. Нагрузка зависит от содержимого сцены.",
+        },
+        Inspect => Entry {
+            id: "game.inspect",
+            description: "Переносит к стенду и направляет камеру на образцы материалов.",
+            cost: "GPU. Нагрузка зависит от содержимого кадра.",
+        },
+        Steel => Entry {
+            id: "game.steel",
+            description: "Переносит к трём образцам стали для сравнения их вида.",
+            cost: "GPU. Нагрузка зависит от содержимого кадра.",
+        },
+        Cursor => Entry {
+            id: "interface.cursor.enabled",
+            description: "Показывает точку в центре игрового экрана.",
+            cost: "Оценка. GPU рисует небольшой элемент HUD.",
+        },
+        CursorSize => Entry {
+            id: "interface.cursor.size",
+            description: "Меняет диаметр центральной точки. Включите точку в разделе «Указатель».",
+            cost: "Оценка. GPU обрабатывает площадь точки.",
+        },
+        CursorLabels => Entry {
+            id: "interface.cursor.labels",
+            description: "Показывает тип поверхности под точкой. Режим образцов выводит подписи на стенде. Сначала включите точку.",
+            cost: "CPU. Поиск видимой поверхности. GPU рисует короткую подпись. Не измерено.",
+        },
+        Inertia => Entry {
+            id: "interface.scroll.inertia",
+            description: "Продолжает прокрутку после отпускания пальца. Отключите для мгновенной остановки списка.",
+            cost: "На игровой кадр не влияет.",
+        },
+        Target => Entry {
+            id: "graphics.fps.target",
+            description: "Задаёт целевую частоту. Высокая цель сокращает доступное время кадра. Фактическая частота зависит от устройства и нагрузки.",
+            cost: "CPU и GPU. На высокой цели система может быстрее снизить качество.",
+        },
+        Priority => Entry {
+            id: "graphics.fps.priority",
+            description: "Выбирает, как адаптация RT-теней распределяет запас времени между скоростью и качеством.",
+            cost: "GPU. Результат зависит от сцены и уровня RT-теней. Не измерено отдельно.",
+        },
+        Load => Entry {
+            id: "graphics.fps.load",
+            description: "Разрешает адаптации RT-теней учитывать длительность кадра. Включите RT 009 в разделе «Тени».",
+            cost: "Оценка. Небольшой расчёт CPU и возможное снижение нагрузки GPU.",
+        },
+        Thermal => Entry {
+            id: "graphics.fps.thermal",
+            description: "Разрешает адаптации RT-теней реагировать на температурное ограничение, если Android сообщает его.",
+            cost: "CPU. Используются системные показания. Нагрузка GPU зависит от реакции адаптации.",
+        },
+        Sensitivity => Entry {
+            id: "graphics.fps.sensitivity",
+            description: "Управляет скоростью реакции адаптации RT-теней на изменение нагрузки.",
+            cost: "GPU. Влияет на частоту смены качества. Не измерено отдельно.",
+        },
+        Min => Entry {
+            id: "graphics.fps.minimum",
+            description: "Нижний предел качества RT-теней. Повышайте, если нужно сохранить детализацию под нагрузкой.",
+            cost: "GPU. Высокий минимум ограничивает снижение стоимости теней.",
+        },
+        Max => Entry {
+            id: "graphics.fps.maximum",
+            description: "Верхний предел качества RT-теней. Снижайте, чтобы ограничить нагрузку в лёгких кадрах.",
+            cost: "GPU. Более высокий потолок может увеличить время кадра.",
+        },
+        Pcss => Entry {
+            id: "graphics.shadows.pcss",
+            description: "Разрешает адаптивным теням перейти на PCSS при недостатке времени кадра.",
+            cost: "GPU. Цена зависит от выбранного режима и сцены.",
+        },
+        Temporal => Entry {
+            id: "graphics.shadows.temporal",
+            description: "Использует историю кадров для стабилизации RT-теней в адаптивном режиме.",
+            cost: "GPU и память. Используется буфер предыдущего кадра. Не измерено отдельно.",
+        },
+        Shadows => Entry {
+            id: "graphics.shadows.mode",
+            description: "Выбирает отсутствие теней, карты теней или лучевые тени. RT 009 адаптирует качество; RT 008 работает с фиксированным качеством.",
+            cost: "GPU и память. Лучевые тени могут заметно увеличить время кадра. Зависит от режима и сцены.",
+        },
+        Azimuth => Entry {
+            id: "graphics.shadows.azimuth",
+            description: "Поворачивает солнце по горизонту. Меняется направление теней и света.",
+            cost: "GPU. Стоимость зависит от того, какие поверхности попадают в тень.",
+        },
+        Elevation => Entry {
+            id: "graphics.shadows.elevation",
+            description: "Переключает высоту солнца. Низкое солнце даёт длинные тени.",
+            cost: "GPU. Стоимость зависит от сцены и режима теней.",
+        },
+        Radius => Entry {
+            id: "graphics.shadows.radius",
+            description: "Меняет угловой размер солнца. Более крупный диск даёт более мягкую полутень.",
+            cost: "GPU. Цена зависит от режима теней и ширины полутени.",
+        },
+        Materials => Entry {
+            id: "graphics.material.mode",
+            description: "Выбирает классическое освещение К3.009 или PBR. PBR нужен для нормалей, микрорельефа и дополнительных световых эффектов.",
+            cost: "GPU. Цена PBR зависит от включённых эффектов.",
+        },
+        Normals => Entry {
+            id: "graphics.material.normals",
+            description: "Добавляет мелкий рельеф бетону и металлу. Для эффекта включите PBR.",
+            cost: "GPU. Расчёт дополнительных нормалей. Не измерено в К3.016.",
+        },
+        Effect(1) => Entry {
+            id: "graphics.material.wear",
+            description: "Добавляет сколы, загрязнение и потёртости PBR-материалов.",
+            cost: "GPU. Процедурный расчёт. Не измерено в К3.016.",
+        },
+        Effect(2) => Entry {
+            id: "graphics.material.roughness",
+            description: "Меняет ширину и яркость бликов внутри одной PBR-поверхности.",
+            cost: "GPU. Процедурный расчёт шероховатости. Не измерено в К3.016.",
+        },
+        Effect(4) => Entry {
+            id: "graphics.material.ao",
+            description: "Приглушает рассеянный свет в порах и углублениях PBR-материалов.",
+            cost: "GPU. Локальный расчёт материала. Не измерено в К3.016.",
+        },
+        Effect(8) => Entry {
+            id: "graphics.material.ibl",
+            description: "Добавляет PBR-материалам реакцию на цвет света окружения. Включите IBL для локальных отражений.",
+            cost: "GPU. Дополнительное освещение. Не измерено в К3.016.",
+        },
+        Atmosphere => Entry {
+            id: "graphics.sky.model",
+            description: "Переключает атмосферное небо и режим RC4. Атмосфера даёт дымку и рассеянный свет.",
+            cost: "GPU. Дополнительное затенение неба и сцены. Не измерено в К3.016.",
+        },
+        Clouds => Entry {
+            id: "graphics.sky.clouds",
+            description: "Меняет покрытие облаками. Видно при включённой атмосфере.",
+            cost: "GPU. Дополнительные вычисления неба. Не измерено в К3.016.",
+        },
+        Wind => Entry {
+            id: "graphics.sky.wind",
+            description: "Двигает облака в атмосферном режиме. Включите атмосферу.",
+            cost: "Оценка. Меняет фазу облаков в шейдере GPU.",
+        },
+        Haze => Entry {
+            id: "graphics.sky.haze",
+            description: "Усиливает воздушную перспективу и дымку вдали. Включите атмосферу.",
+            cost: "GPU. Не измерено отдельно.",
+        },
+        Ambient => Entry {
+            id: "graphics.sky.ambient",
+            description: "Меняет яркость рассеянного света в тени. Включите атмосферу.",
+            cost: "GPU. Параметр освещения. Не измерено отдельно.",
+        },
+        ResetSky => Entry {
+            id: "graphics.sky.reset",
+            description: "Восстанавливает исходное небо, облачность, дымку и рассеянный свет.",
+            cost: "Сам сброс на игровой кадр не влияет. Затем действует стоимость выбранных эффектов.",
+        },
+        Local => Entry {
+            id: "graphics.reflection.enabled",
+            description: "Включает локальные отражения на блестящих поверхностях. Включите PBR и IBL.",
+            cost: "GPU. В режиме К3.012 стоимость здесь не измерена. Для RT см. «Метод отражений».",
+        },
+        Intensity => Entry {
+            id: "graphics.reflection.power",
+            description: "Меняет силу локальных отражений. Сначала включите эффект, PBR и IBL.",
+            cost: "GPU. Изменяет вес вклада. Не измерено отдельно.",
+        },
+        ResetLocal => Entry {
+            id: "graphics.reflection.reset",
+            description: "Отключает локальные отражения и возвращает исходные метод и интенсивность.",
+            cost: "Сам сброс на игровой кадр не влияет.",
+        },
+        Bounce => Entry {
+            id: "graphics.bounce.enabled",
+            description: "Освещает поверхности светом от окружения и соседней геометрии. Включите PBR и атмосферу.",
+            cost: "GPU. В режиме К3.013 не измерено в этой итерации. Для RT см. «Метод подсветки».",
+        },
+        Gait => Entry {
+            id: "game.movement.gait",
+            description: "Переключает анимированную ходьбу, бег и спринт. Для сравнения вернитесь к стандартной позе.",
+            cost: "CPU. Расчёт позы. В К3.014 замерялся вместе с подстройкой стоп.",
+        },
+        FootPlacement => Entry {
+            id: "game.movement.feet",
+            description: "Стопы повторяют наклон поверхности. На рампе и ступенях ноги лучше опираются на землю.",
+            cost: "CPU. Дополнительный расчёт позы. В К3.014 замерялся вместе с походкой.",
+        },
+        BouncePower => Entry {
+            id: "graphics.bounce.power",
+            description: "Меняет интенсивность отражённого света. Сначала включите эффект в PBR с атмосферой.",
+            cost: "GPU. Изменяет вес вклада. Не измерено отдельно.",
+        },
+        Contact => Entry {
+            id: "graphics.contact.enabled",
+            description: "Затемняет углы около опор и стыков. Включите PBR.",
+            cost: "GPU. В режиме К3.013 не измерено в этой итерации. Для RT см. «Метод контакта».",
+        },
+        ContactPower => Entry {
+            id: "graphics.contact.power",
+            description: "Меняет силу потемнения около опор. Сначала включите контактное затенение и PBR.",
+            cost: "GPU. Изменяет вес вклада. Не измерено отдельно.",
+        },
+        ResetLight => Entry {
+            id: "graphics.light.reset",
+            description: "Отключает контактное затенение и отражённый свет, возвращает исходные методы и силу.",
+            cost: "Сам сброс на игровой кадр не влияет.",
+        },
+        RayAo => Entry {
+            id: "graphics.contact.method",
+            description: "Выбирает приближение К3.013 или лучевое контактное затенение. Включите контактное затенение и PBR.",
+            cost: RT_AO_COST,
+        },
+        RayGi => Entry {
+            id: "graphics.bounce.method",
+            description: "Выбирает приближение К3.013 или лучевую подсветку. Включите отражённый свет, PBR и атмосферу.",
+            cost: RT_GI_COST,
+        },
+        RayReflection => Entry {
+            id: "graphics.reflection.method",
+            description: "Выбирает локальное приближение К3.012 или лучевые отражения. Включите локальные отражения, PBR и IBL.",
+            cost: RT_REF_COST,
+        },
+        RayQuality => Entry {
+            id: "graphics.rt.quality",
+            description: "Задаёт разрешение лучевых эффектов материала и освещения: 1/5, 1/4 или 1/3 от размера кадра по каждой оси.",
+            cost: "Оценка. GPU и память. Чем больше разрешение, тем дороже проход. См. замер профиля «Баланс».",
+        },
+        RayPreview => Entry {
+            id: "graphics.rt.preview",
+            description: "Временно включает три лучевых эффекта сразу в PBR. При отключении восстанавливает выбранные методы.",
+            cost: RT_ALL_COST,
+        },
+        Scale => Entry {
+            id: "interface.text.scale",
+            description: "Меняет размер текста и строк меню. Подходит для мелкого экрана.",
+            cost: "На игровой кадр не влияет.",
+        },
+        Reset => Entry {
+            id: "interface.reset.all",
+            description: "Возвращает исходные настройки игры, графики и интерфейса. Запрашивает подтверждение.",
+            cost: "Сам сброс на игровой кадр не влияет. Затем действует стоимость исходных настроек.",
+        },
+        ResetUi => Entry {
+            id: "interface.reset",
+            description: "Возвращает исходные опции указателя, меню и монитора.",
+            cost: "На игровой кадр влияет только восстановленная видимость элементов HUD.",
+        },
+        Poco => Entry {
+            id: "graphics.preset.poco60",
+            description: "Применяет игровой профиль POCO F3 60, включая настройки теней и частоты. Запрашивает подтверждение.",
+            cost: "CPU, GPU и память. Нагрузка зависит от уровня адаптивных теней и сцены.",
+        },
+        Benchmark => Entry {
+            id: "tests.shadows",
+            description: "Запускает замер вариантов теней на фиксированных сценах. Результат сохраняется в отчёт.",
+            cost: "Временная нагрузка CPU/GPU во время теста. Настройки игрового кадра восстанавливаются.",
+        },
+        MaterialTest => Entry {
+            id: "tests.materials",
+            description: "Сравнивает классические и PBR-материалы на одинаковых сценах.",
+            cost: "Временная нагрузка CPU/GPU во время теста.",
+        },
+        Verify => Entry {
+            id: "tests.verify60",
+            description: "Проверяет профиль на цель 60 FPS и формирует отчёт по времени кадра.",
+            cost: "Временная нагрузка CPU/GPU во время теста.",
+        },
+        Quick => Entry {
+            id: "tests.quick",
+            description: "Запускает короткую автоматическую проверку на фиксированных сценах.",
+            cost: "Временная нагрузка CPU/GPU во время теста.",
+        },
+        Sequence => Entry {
+            id: "tests.sequence",
+            description: "Проверяет 60 FPS и затем выполняет длительный прогон.",
+            cost: "Длительная нагрузка CPU/GPU. Возможен нагрев.",
+        },
+        Endurance => Entry {
+            id: "tests.adaptive",
+            description: "Проверяет работу адаптивных теней во время длительной нагрузки.",
+            cost: "Длительная нагрузка CPU/GPU. Возможен нагрев.",
+        },
+        Long60 => Entry {
+            id: "tests.long60",
+            description: "Измеряет стабильность профиля 60 FPS под длительной нагрузкой.",
+            cost: "Длительная нагрузка CPU/GPU. Возможен нагрев.",
+        },
+        Last => Entry {
+            id: "diagnostics.last",
+            description: "Открывает сохранённый результат последнего теста.",
+            cost: "На игровой кадр не влияет.",
+        },
+        Short => Entry {
+            id: "diagnostics.short",
+            description: "Открывает отчёт проверки 60 FPS, если тест был выполнен.",
+            cost: "На игровой кадр не влияет.",
+        },
+        Long => Entry {
+            id: "diagnostics.long",
+            description: "Открывает сохранённый длительный отчёт.",
+            cost: "На игровой кадр не влияет.",
+        },
+        Journal => Entry {
+            id: "diagnostics.journal",
+            description: "Открывает историю диагностики и доступные записи проверок.",
+            cost: "На игровой кадр не влияет.",
+        },
+        Diagnostics => Entry {
+            id: "diagnostics.vulkan",
+            description: "Открывает сведения о Vulkan, GPU, дисплее и выбранном режиме представления кадров.",
+            cost: "На игровой кадр не влияет.",
+        },
+        CopyReport => Entry {
+            id: "diagnostics.copy",
+            description: "Копирует текст отчёта целиком в буфер Android.",
+            cost: "Разовое копирование на CPU. На игровой кадр не влияет.",
+        },
+        Close => Entry {
+            id: "menu.resume",
+            description: "Закрывает меню и возобновляет игру.",
+            cost: "На игровой кадр не влияет.",
+        },
+        TestReport(_) => Entry {
+            id: "diagnostics.test_result",
+            description: "Открывает результат выбранного теста. Для обновления заново запустите тест.",
+            cost: "На игровой кадр не влияет.",
+        },
+        #[cfg(test)]
+        Options => Entry {
+            id: "graphics.fps",
+            description: "Открывает настройки цели кадров.",
+            cost: "На игровой кадр не влияет.",
+        },
+        #[cfg(test)]
+        Back => Entry {
+            id: "menu.back",
+            description: "Возвращает к предыдущей странице.",
+            cost: "На игровой кадр не влияет.",
+        },
+        Setting(0) => Entry {
+            id: "interface.hud.enabled",
+            description: "Показывает встроенный монитор. При отключении прекращает сбор показателей.",
+            cost: "CPU и GPU. Сбор вне игрового потока плюс отрисовка HUD.",
+        },
+        Setting(1) => Entry {
+            id: "interface.hud.version",
+            description: "Показывает версию и номер сборки.",
+            cost: "Оценка. Стоимость зависит от мониторинга и объёма текста HUD.",
+        },
+        Setting(2) => Entry {
+            id: "interface.hud.fps",
+            description: "Показывает FPS и 1% Low; FPS SUBMIT означает отправку кадров.",
+            cost: "Оценка. Стоимость зависит от мониторинга и объёма текста HUD.",
+        },
+        Setting(3) => Entry {
+            id: "interface.hud.frame",
+            description: "Показывает время кадра, p95, p99 и длинные кадры.",
+            cost: "Оценка. Стоимость зависит от мониторинга и объёма текста HUD.",
+        },
+        Setting(4) => Entry {
+            id: "interface.hud.cpu",
+            description: "Показывает загрузку процесса CPU APP.",
+            cost: "Оценка. Стоимость зависит от мониторинга и объёма текста HUD.",
+        },
+        Setting(5) => Entry {
+            id: "interface.hud.cpu_temp",
+            description: "Показывает температуру CPU из доступного профиля Android либо N/A.",
+            cost: "Оценка. Стоимость зависит от мониторинга и объёма текста HUD.",
+        },
+        Setting(6) => Entry {
+            id: "interface.hud.gpu",
+            description: "Показывает загрузку GPU из доступного системного счётчика либо N/A.",
+            cost: "Оценка. Стоимость зависит от мониторинга и объёма текста HUD.",
+        },
+        Setting(7) => Entry {
+            id: "interface.hud.gpu_temp",
+            description: "Показывает температуру GPU из доступного системного источника либо N/A.",
+            cost: "Оценка. Стоимость зависит от мониторинга и объёма текста HUD.",
+        },
+        Setting(8) => Entry {
+            id: "interface.hud.memory",
+            description: "Показывает резидентную память процесса, если доступна.",
+            cost: "Оценка. Стоимость зависит от мониторинга и объёма текста HUD.",
+        },
+        Setting(9) => Entry {
+            id: "interface.hud.thermal",
+            description: "Показывает системное состояние температурного ограничения либо N/A.",
+            cost: "Оценка. Стоимость зависит от мониторинга и объёма текста HUD.",
+        },
+        Setting(10) => Entry {
+            id: "interface.hud.size",
+            description: "Меняет шрифт монитора.",
+            cost: "Оценка. Стоимость зависит от мониторинга и объёма текста HUD.",
+        },
+        Setting(11) => Entry {
+            id: "interface.hud.opacity",
+            description: "Меняет прозрачность текста и подложки монитора.",
+            cost: "Оценка. Стоимость зависит от мониторинга и объёма текста HUD.",
+        },
+        Setting(12) => Entry {
+            id: "interface.hud.position",
+            description: "Смещает монитор в доступной зоне между управлением.",
+            cost: "Оценка. Стоимость зависит от мониторинга и объёма текста HUD.",
+        },
+        Setting(13) => Entry {
+            id: "interface.hud.rate",
+            description: "Меняет интервал обновления показателей. Системные опросы могут происходить реже.",
+            cost: "Оценка. Влияет на частоту обновления геометрии HUD на CPU.",
+        },
+        Effect(_) | Setting(_) => return None,
+    })
+}
+
+pub(super) fn id(choice: Choice) -> Option<&'static str> {
+    entry(choice).map(|item| item.id)
+}
+
+fn page_description(page: Page) -> &'static str {
+    match page {
+        Sections => "Выбор раздела игрового меню.",
+        Game => "Вид, движение и способы осмотра полигона.",
+        Graphics => "Цель кадров, тени, свет, материалы и атмосфера.",
+        Interface => "Указатель, текст, прокрутка и встроенный монитор.",
+        Tests => "Каталог автоматических проверок с длительностью и последним результатом.",
+        Page::Diagnostics => "Сведения об устройстве и сохранённые отчёты.",
+        Quality => "Цель кадров, игровой профиль и общее качество лучевых эффектов.",
+        Page::Advanced => "Условия реакции адаптивных теней и допустимые уровни качества.",
+        Page::Shadows => "Вид теней, положение солнца и мягкость полутени.",
+        Page::ShadowDetail => "Резервный режим PCSS и использование истории кадров.",
+        Page::Materials => "Модель освещения поверхностей, детали и локальные отражения.",
+        Sky => "Небо, облака, дымка и рассеянный свет.",
+        Lighting => "Контактное затенение и отражённый свет.",
+        Movement => "Походка и подстройка ног к поверхности.",
+        Aim => "Точка в центре и подписи под указателем.",
+        Page::Hud => "Видимость, вид и обновление монитора.",
+        Metrics => "Отдельные строки монитора. Включите монитор, чтобы их видеть.",
+        Page::TestGroup(false) => "Короткие проверки отдельных эффектов и цели кадров.",
+        Page::TestGroup(true) => "Длительные проверки под нагрузкой и при нагреве.",
+        Report => "Сводка сохранённого результата.",
+        Log => "Полный сохранённый результат. Прокрутите или используйте копирование.",
+        Pick(_) | Confirm(_) | Test(_) => unreachable!(),
+    }
+}
+
+impl Navigation {
+    pub fn hold_on_release(&mut self, layout: Layout, id: i32, pos: Vec2, now: Instant) -> bool {
+        self.press.is_some_and(|p| {
+            p.id == id
+                && pos.distance(p.start) <= 8. * layout.dp
+                && now.saturating_duration_since(p.started) >= HOLD
+        }) && self.advance(now)
+    }
+
+    pub(super) fn help_info(
+        &self,
+        target: HelpTarget,
+        state: State,
+    ) -> (String, String, String, String) {
+        let action = target.action;
+        let choice = match action {
+            Apply(c) | Select(c, _) | Step(c, _) | Open(Pick(c) | Confirm(c) | Test(c)) => Some(c),
+            _ => None,
+        };
+        let Some(c) = choice else {
+            let (title, des) = match action {
+                Open(page) => (page.title(), page_description(page)),
+                Action::Back => (
+                    "Назад / отмена",
+                    "Возвращает к предыдущему экрану без применения команды.",
+                ),
+                Action::Close => (
+                    "Продолжить",
+                    "Закрывает меню и возвращает управление игрой.",
+                ),
+                Action::Copy => (
+                    "Копировать",
+                    "Копирует полный текст отчёта в буфер Android.",
+                ),
+                _ => unreachable!(),
+            };
+            let condition = if target.enabled {
+                des.into()
+            } else {
+                format!("Доступно в К3. {des}")
+            };
+            return (
+                title.into(),
+                condition,
+                String::new(),
+                "На игровой кадр не влияет.".into(),
+            );
+        };
+        let item = entry(c).expect("видимый пункт имеет справку");
+        let availability = if !target.enabled {
+            if c == Brake {
+                "Остановите персонажа. "
+            } else {
+                "Переключитесь в К3 через «Игра → Вид». "
+            }
+        } else {
+            ""
+        };
+        let mut desc = format!("{availability}{}", item.description);
+        if matches!(action, Select(_, _)) {
+            desc.push_str(" Короткое нажатие выбирает этот вариант.");
+        } else if let Step(_, step) = action {
+            desc.push_str(if step > 0 {
+                " Короткое нажатие увеличивает значение."
+            } else {
+                " Короткое нажатие уменьшает значение."
+            });
+        }
+        let current = if c == RayPreview && self.ray_preview {
+            "Вкл.".into()
+        } else if c == RayPreview {
+            "Выкл.".into()
+        } else {
+            state.value(c)
+        };
+        let mut values = if current.is_empty() {
+            String::new()
+        } else {
+            let defaults = State {
+                settings: Settings::default(),
+                sun: Sun::default(),
+                mode: Mode::K3,
+                profile: Profile::B,
+                ..state
+            };
+            let original = if c == RayPreview {
+                "Выкл.".into()
+            } else {
+                defaults.value(c)
+            };
+            format!("Сейчас: {current}. Исходное: {original}.")
+        };
+        if let Select(_, index) = action {
+            let options = state.options(c);
+            if let Some(value) = options.get(index) {
+                values.push_str(&format!(" Вариант: {value}."));
+            }
+            if c == Shadows && index >= 3 {
+                desc.push_str(" Лучевой режим может увеличить нагрузку и нагрев.");
+            }
+        }
+        if TESTS.contains(&c) {
+            values = format!("Длительность: {}.", c.duration());
+        }
+        let cost = if self.warning == Some(c) {
+            match c {
+                Contact => RT_AO_COST,
+                Local => RT_REF_COST,
+                Bounce => RT_GI_COST,
+                _ => item.cost,
+            }
+        } else {
+            item.cost
+        };
+        (c.name().into(), desc, values, cost.into())
+    }
+
+    pub(super) fn render_help(&mut self, font: &mut Font, l: Layout, state: State) {
+        let (title, desc, values, mut cost) = self.help_info(self.help.unwrap(), state);
+        if [RT_AO_COST, RT_REF_COST, RT_GI_COST].contains(&cost.as_str()) {
+            cost.push_str(" Память общего прохода RT: +5,24 МБ. Первый запуск около 93 мс.");
+        }
+        let dp = l.dp;
+        let gap = 8. * dp;
+        let pad = 16. * dp;
+        let sp = 15. * dp * [1., 1.15, 1.30][state.settings.scale];
+        let size = l.safe_max - l.safe_min;
+        let width = (size.x - 4. * pad).min(760. * dp).max(size.x * 0.72);
+        let a = vec2(
+            (l.safe_min.x + l.safe_max.x - width) * 0.5,
+            l.safe_min.y + pad,
+        );
+        let b = vec2(a.x + width, l.safe_max.y - pad);
+        self.dialog = (a, b);
+        font.rect(l, Vec2::ZERO, l.screen, BG, 0., 0.80);
+        font.rect(l, a, b, PANEL, 12. * dp, 1.);
+        let close = vec2(b.x - pad - 48. * dp, a.y + gap);
+        self.button(
+            font,
+            l,
+            close,
+            close + Vec2::splat(48. * dp),
+            "×",
+            Action::Dismiss,
+            false,
+            sp,
+        );
+        let title_size =
+            (sp * 1.15).min((close.x - a.x - pad - gap) / (title.chars().count() as f32 * 0.6));
+        font.text(
+            l,
+            a + vec2(pad, gap + 24. * dp),
+            title_size,
+            &title,
+            TEAL,
+            true,
+            1.,
+        );
+        let top = a.y + 48. * dp + 2. * gap;
+        let bottom = b.y - pad;
+        self.region = (vec2(a.x + pad, top), vec2(b.x - pad, bottom));
+        let columns = ((width - 2. * pad - gap) / (sp * 0.6)).floor().max(1.) as usize;
+        self.row = sp * 1.42;
+        let mut lines = wrap(&desc, columns)
+            .into_iter()
+            .map(|line| (line, INK))
+            .collect::<Vec<_>>();
+        if !values.is_empty() {
+            lines.extend(wrap(&values, columns).into_iter().map(|line| (line, MUTED)));
+        }
+        lines.extend(
+            wrap("Влияние на производительность", columns)
+                .into_iter()
+                .map(|line| (line, TEAL)),
+        );
+        lines.extend(wrap(&cost, columns).into_iter().map(|line| (line, INK)));
+        let total = lines.len() as f32 * self.row;
+        let area = (bottom - top).max(0.);
+        self.max = ((total - area) / self.row).max(0.);
+        self.scroll(self.offset());
+        let offset = self.offset();
+        font.clip_y = Some((top, bottom));
+        for (i, (line, color)) in lines.iter().enumerate() {
+            let y = top + (i as f32 + 0.5 - offset) * self.row;
+            font.text(l, vec2(a.x + pad, y), sp, line, *color, *color == TEAL, 1.);
+        }
+        if self.max > 0. {
+            let bar = area * area / total;
+            let y = top + (area - bar) * offset / self.max;
+            font.rect(
+                l,
+                vec2(b.x - pad, y),
+                vec2(b.x - pad + 3. * dp, y + bar),
+                TEAL,
+                dp,
+                1.,
+            );
+        }
+        font.clip_y = None;
+    }
+}

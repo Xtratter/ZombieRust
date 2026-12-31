@@ -251,6 +251,7 @@ impl Monitor {
     }
     pub fn close(&mut self) {
         self.menu = false;
+        self.cancel_gesture();
         self.dirty = true;
     }
     pub fn back(&mut self) -> bool {
@@ -281,11 +282,33 @@ impl Monitor {
         self.nav.remember(key, text);
         self.dirty = true;
     }
+    pub fn cancel_gesture(&mut self) {
+        self.nav.cancel();
+        self.dirty = true;
+    }
+    #[cfg(test)]
     pub fn touch(&mut self, layout: Layout, action: Touch, id: i32, pos: Vec2) -> Option<Choice> {
+        self.touch_at(layout, action, id, pos, Instant::now())
+    }
+    pub fn touch_at(
+        &mut self,
+        layout: Layout,
+        action: Touch,
+        id: i32,
+        pos: Vec2,
+        now: Instant,
+    ) -> Option<Choice> {
         if self.dirty {
-            self.vertices(layout, self.mode, self.profile, self.resting);
+            let state = self.state();
+            self.nav.render(&mut self.font, layout, state);
         }
-        let result = self.nav.touch(layout, action, id, pos);
+        if matches!(action, Touch::Up) && self.nav.hold_on_release(layout, id, pos, now) {
+            self.dirty = true;
+            return None;
+        }
+        let result = self
+            .nav
+            .touch_at(layout, action, id, pos, now, self.settings.inertia);
         self.dirty = true;
         let (key, step) = match result? {
             Action::Open(page) => {
@@ -302,8 +325,12 @@ impl Monitor {
             }
             Action::Copy => return Some(Choice::CopyReport),
             Action::Apply(key) => {
-                if matches!(self.nav.page(), Page::Confirm(_)) {
+                if self.nav.page() == Page::Confirm(key) {
                     self.nav.back();
+                } else if self.ray_warning(key) {
+                    self.nav.warning = Some(key);
+                    self.nav.go(Page::Confirm(key));
+                    return None;
                 }
                 (key, 0)
             }
@@ -339,7 +366,7 @@ impl Monitor {
                 self.save();
                 return Some(key);
             }
-            Action::Ignore => return None,
+            Action::Dismiss | Action::Ignore => return None,
         };
         let options = &mut self.settings.options;
         let adjust = |value: &mut u8, min: u8, max: u8| {
@@ -361,11 +388,13 @@ impl Monitor {
                 self.settings.position = orig.position;
                 self.settings.rate = orig.rate;
                 self.settings.scale = orig.scale;
+                self.settings.inertia = orig.inertia;
                 self.settings.cursor = orig.cursor;
                 self.settings.cursor_size = orig.cursor_size;
                 self.settings.cursor_labels = orig.cursor_labels;
             }
             Choice::Cursor => self.settings.cursor ^= true,
+            Choice::Inertia => self.settings.inertia ^= true,
             Choice::RayAo => self.settings.ray_methods[0] ^= true,
             Choice::RayReflection => self.settings.ray_methods[1] ^= true,
             Choice::RayGi => self.settings.ray_methods[2] ^= true,
@@ -411,6 +440,21 @@ impl Monitor {
         }
         self.save();
         Some(key)
+    }
+    fn ray_warning(&self, key: Choice) -> bool {
+        use Choice::*;
+        let s = self.settings;
+        let [ao, reflection, gi] = s.ray_methods;
+        match key {
+            RayAo => !ao && s.contact.enabled,
+            RayReflection => !reflection && s.local,
+            RayGi => !gi && s.bounce.enabled,
+            Contact => ao && !s.contact.enabled,
+            Local => reflection && !s.local,
+            Bounce => gi && !s.bounce.enabled,
+            RayPreview => !self.nav.ray_preview,
+            _ => false,
+        }
     }
     fn save(&mut self) {
         self.save_error = self
@@ -464,6 +508,9 @@ impl Monitor {
         }
         if !self.active && !self.menu && self.aim.is_none() && self.remaining.is_none() {
             return &[];
+        }
+        if self.menu && self.nav.advance(Instant::now()) {
+            self.dirty = true;
         }
         if self.dirty {
             if self.menu {
@@ -850,7 +897,7 @@ impl Monitor {
             Gait | FootPlacement => (Page::Game, Some(Page::Movement)),
             Cursor | CursorSize | CursorLabels => (Page::Interface, Some(Page::Aim)),
             View | Brake | Inspect | Steel | Workshop => (Page::Game, None),
-            Setting(_) | Scale | Reset | ResetUi => (Page::Interface, None),
+            Setting(_) | Scale | Inertia | Reset | ResetUi => (Page::Interface, None),
             Diagnostics | Last | Short | Long | Journal => (Page::Diagnostics, None),
             Shadows | Azimuth | Radius | Elevation | Pcss | Temporal => {
                 (Page::Graphics, Some(Page::Shadows))
@@ -874,6 +921,15 @@ impl Monitor {
             path.push(Open(sub));
         }
         match key {
+            Setting(1..=9) => path.push(Open(Page::Metrics)),
+            Min | Max | Load | Thermal | Sensitivity => path.push(Open(Page::Advanced)),
+            Pcss | Temporal => path.push(Open(Page::ShadowDetail)),
+            _ => {}
+        }
+        if matches!(key, Setting(_)) {
+            path.insert(1, Open(Page::Hud));
+        }
+        match key {
             Options => {}
 
             Reset | ResetSky | ResetUi | ResetLocal | ResetLight | Poco => {
@@ -891,6 +947,7 @@ impl Monitor {
                 path.push(Step(key, if key == Max { -1 } else { 1 }))
             }
             _ if TESTS.contains(&key) => {
+                path.push(Open(Page::TestGroup(Navigation::long_test(key))));
                 path.push(Open(Page::Test(key)));
                 path.push(Apply(key));
             }
@@ -1039,10 +1096,13 @@ fn ray_controls_keep_previous_choice_when_preview_ends() {
     press(&mut m, Action::Apply(Choice::Contact));
     assert_eq!(m.indirect()[1], 4);
     press(&mut m, Action::Apply(Choice::RayAo));
+    assert_eq!(m.ray_effects().power, [0; 3]);
+    press(&mut m, Action::Apply(Choice::RayAo));
     assert_eq!(m.ray_effects().power, [4, 0, 0]);
     assert_eq!(m.indirect()[1], 0);
     press(&mut m, Action::Back);
     press(&mut m, Action::Open(Page::Quality));
+    press(&mut m, Action::Apply(Choice::RayPreview));
     press(&mut m, Action::Apply(Choice::RayPreview));
     assert_eq!(m.ray_effects().power, [4; 3]);
     press(&mut m, Action::Apply(Choice::RayPreview));

@@ -9,6 +9,9 @@ use crate::{
     sun::Sun,
 };
 use glam::{Vec2, vec2};
+use std::time::{Duration, Instant};
+
+mod help;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Choice {
@@ -50,6 +53,7 @@ pub enum Choice {
     Cursor,
     CursorSize,
     CursorLabels,
+    Inertia,
     Poco,
     Effect(u8),
     Atmosphere,
@@ -93,6 +97,10 @@ pub(crate) enum Page {
     Tests,
     Diagnostics,
     Quality,
+    Advanced,
+    ShadowDetail,
+    Hud,
+    TestGroup(bool),
     Shadows,
     Materials,
     Sky,
@@ -131,6 +139,11 @@ impl Page {
             Tests => "Тесты",
             Page::Diagnostics => "Диагностика",
             Quality => "Качество и FPS",
+            Page::Advanced => "Дополнительно",
+            Page::ShadowDetail => "Дополнительно",
+            Page::Hud => "Монитор",
+            Page::TestGroup(false) => "Короткие проверки",
+            Page::TestGroup(true) => "Длительные прогоны",
             Page::Shadows => "Тени",
             Page::Materials => "Материалы и отражения",
             Sky => "Атмосфера",
@@ -147,23 +160,7 @@ impl Page {
 
 impl Choice {
     pub fn stable_id(self) -> Option<&'static str> {
-        match self {
-            Cursor => Some("interface.cursor.enabled"),
-            CursorSize => Some("interface.cursor.size"),
-            CursorLabels => Some("interface.cursor.labels"),
-            Contact => Some("graphics.contact.enabled"),
-            ContactPower => Some("graphics.contact.power"),
-            Bounce => Some("graphics.bounce.enabled"),
-            BouncePower => Some("graphics.bounce.power"),
-            Local => Some("graphics.reflection.enabled"),
-            Intensity => Some("graphics.reflection.power"),
-            RayAo => Some("graphics.contact.method"),
-            RayReflection => Some("graphics.reflection.method"),
-            RayGi => Some("graphics.bounce.method"),
-            RayQuality => Some("graphics.rt.quality"),
-            RayPreview => Some("graphics.rt.preview"),
-            _ => None,
-        }
+        help::id(self)
     }
 
     fn name(self) -> &'static str {
@@ -192,6 +189,7 @@ impl Choice {
             Cursor => "Точка в центре",
             CursorSize => "Диаметр точки",
             CursorLabels => "Подписи",
+            Inertia => "Инерция прокрутки",
             Target => "Цель",
             Priority => "Приоритет",
             Load => "Адаптация по кадру",
@@ -410,6 +408,7 @@ impl State {
             }
             .into(),
             Cursor => flag(s.cursor).into(),
+            Inertia => flag(s.inertia).into(),
             RayAo | RayReflection | RayGi => {
                 let i = match c {
                     RayAo => 0,
@@ -469,6 +468,7 @@ pub(crate) enum Action {
     Back,
     Close,
     Copy,
+    Dismiss,
     Ignore,
 }
 use Action::{Apply, Ignore, Open, Select, Step};
@@ -496,16 +496,47 @@ impl Row {
         }
     }
 }
+#[derive(Clone, Copy)]
+struct Press {
+    id: i32,
+    start: Vec2,
+    last: Vec2,
+    started: Instant,
+    moved: Instant,
+    action: Action,
+    help: Option<HelpTarget>,
+    drag: bool,
+    blocked: bool,
+    velocity: f32,
+}
+
+#[derive(Clone, Copy)]
+struct HelpTarget {
+    action: Action,
+    enabled: bool,
+}
+
+const HOLD: Duration = Duration::from_millis(450);
+const FLING_STALE: Duration = Duration::from_millis(75);
+const FRICTION: f32 = 8.;
+
 #[derive(Default)]
 pub(super) struct Navigation {
     pub ray_preview: bool,
+    pub warning: Option<Choice>,
     stack: Vec<Page>,
-    offsets: Vec<(Page, usize)>,
+    offsets: Vec<(Page, f32)>,
+    help_hits: Vec<(Hit, bool)>,
     hits: Vec<Hit>,
-    press: Option<(i32, Vec2, Action, usize, bool)>,
-    visible: usize,
-    max: usize,
+    press: Option<Press>,
+    help: Option<HelpTarget>,
+    help_offset: f32,
+    hint: bool,
+    help_seen: bool,
+    max: f32,
+    momentum: Option<(Instant, f32)>,
     region: (Vec2, Vec2),
+    dialog: (Vec2, Vec2),
     row: f32,
     small: bool,
     pub report: String,
@@ -520,8 +551,11 @@ impl Navigation {
     pub fn open(&mut self, l: Layout) {
         self.stack.clear();
         self.hits.clear();
-        self.press = None;
-        self.small = (l.safe_max.y - l.safe_min.y) / l.dp < 344.;
+        self.cancel();
+        self.help = None;
+        self.hint = !self.help_seen;
+        let safe = (l.safe_max - l.safe_min) / l.dp;
+        self.small = safe.y < 344. || safe.x < 575.;
         self.stack.push(if self.small { Sections } else { Game });
     }
     pub fn go(&mut self, page: Page) {
@@ -531,67 +565,179 @@ impl Navigation {
         if self.stack.is_empty() || self.page() != page {
             self.stack.push(page);
         }
+        self.cancel();
+    }
+    pub fn cancel(&mut self) {
         self.press = None;
+        self.momentum = None;
     }
     pub fn back(&mut self) -> bool {
-        self.press = None;
+        self.cancel();
+        if self.help.take().is_some() {
+            return true;
+        }
         if self.stack.len() > 1 {
+            self.warning = None;
             self.stack.pop();
             true
         } else {
             false
         }
     }
-    fn offset(&self) -> usize {
+    fn offset(&self) -> f32 {
+        if self.help.is_some() {
+            return self.help_offset;
+        }
         self.offsets
             .iter()
             .find(|(p, _)| *p == self.page())
-            .map_or(0, |(_, n)| *n)
+            .map_or(0., |(_, n)| *n)
     }
-    fn scroll(&mut self, n: usize) {
+    fn scroll(&mut self, n: f32) {
+        let n = n.clamp(0., self.max);
+        if self.help.is_some() {
+            self.help_offset = n;
+            return;
+        }
         let page = self.page();
-        let n = n.min(self.max);
         if let Some((_, old)) = self.offsets.iter_mut().find(|(p, _)| *p == page) {
             *old = n;
         } else {
             self.offsets.push((page, n));
         }
     }
+    fn contains(a: Vec2, b: Vec2, p: Vec2) -> bool {
+        p.cmpge(a).all() && p.cmplt(b).all()
+    }
     fn hit(&self, p: Vec2) -> Action {
         self.hits
             .iter()
-            .find(|h| p.cmpge(h.a).all() && p.cmplt(h.b).all())
+            .find(|h| Self::contains(h.a, h.b, p))
             .map_or(Ignore, |h| h.action)
     }
+    fn help_at(&self, p: Vec2) -> Option<HelpTarget> {
+        self.help_hits.iter().rev().find_map(|(h, enabled)| {
+            Self::contains(h.a, h.b, p).then_some(HelpTarget {
+                action: h.action,
+                enabled: *enabled,
+            })
+        })
+    }
+    pub fn advance(&mut self, now: Instant) -> bool {
+        if let Some(press) = self.press
+            && !press.blocked
+            && !press.drag
+            && now.saturating_duration_since(press.started) >= HOLD
+            && let Some(target) = press.help
+        {
+            self.help = Some(target);
+            self.help_offset = 0.;
+            self.press = None;
+            self.momentum = None;
+            self.hint = false;
+            self.help_seen = true;
+            return true;
+        }
+        let Some((last, velocity)) = self.momentum else {
+            return false;
+        };
+        let elapsed = now.saturating_duration_since(last).as_secs_f32();
+        let stop = ((velocity.abs() * self.row / 8.).ln() / FRICTION).max(0.);
+        let decay = (-FRICTION * elapsed.min(stop)).exp();
+        let old = self.offset();
+        self.scroll(old + velocity * (1. - decay) / FRICTION);
+        let offset = self.offset();
+        self.momentum =
+            (offset > 0. && offset < self.max && elapsed < stop).then_some((now, velocity * decay));
+        offset != old
+    }
+    #[cfg(test)]
     pub fn touch(&mut self, layout: Layout, touch: Touch, id: i32, p: Vec2) -> Option<Action> {
+        let now = Instant::now();
+        self.advance(now);
+        self.touch_at(layout, touch, id, p, now, true)
+    }
+    pub fn touch_at(
+        &mut self,
+        layout: Layout,
+        touch: Touch,
+        id: i32,
+        p: Vec2,
+        now: Instant,
+        inertia: bool,
+    ) -> Option<Action> {
         match touch {
-            Touch::Cancel => self.press = None,
+            Touch::Cancel => self.cancel(),
             Touch::Down if self.press.is_none() => {
-                self.press = Some((id, p, self.hit(p), self.offset(), false))
+                let stopped = self.momentum.take().is_some();
+                let action = self.hit(p);
+                self.press = Some(Press {
+                    id,
+                    start: p,
+                    last: p,
+                    started: now,
+                    moved: now,
+                    action,
+                    help: (!stopped && self.help.is_none())
+                        .then(|| self.help_at(p))
+                        .flatten(),
+                    drag: false,
+                    blocked: stopped,
+                    velocity: 0.,
+                });
             }
-            Touch::Move if self.press.is_some_and(|v| v.0 == id) => {
-                let (_, start, action, first, drag) = self.press.unwrap();
-                if drag || p.distance(start) > 8. * layout.dp {
-                    self.press = Some((id, start, action, first, true));
-                    if start.cmpge(self.region.0).all() && start.cmple(self.region.1).all() {
-                        let shift = ((start.y - p.y) / self.row).round() as isize;
-                        self.scroll(first.saturating_add_signed(shift));
-                    }
+            Touch::Down => {
+                if let Some(press) = &mut self.press {
+                    press.blocked = true;
+                    press.help = None;
                 }
             }
-            Touch::Up if self.press.is_some_and(|v| v.0 == id) => {
-                let (_, start, action, _, drag) = self.press.take()?;
-                if !drag
-                    && p.distance(start) <= 8. * layout.dp
-                    && self.hit(p) == action
-                    && action != Ignore
-                {
-                    return Some(action);
+            Touch::Move | Touch::Up if self.press.is_some_and(|press| press.id == id) => {
+                let mut press = self.press.take()?;
+                if press.drag || p.distance(press.start) > 8. * layout.dp {
+                    press.drag = true;
+                    if Self::contains(self.region.0, self.region.1, press.start) {
+                        let shift = (press.last.y - p.y) / self.row.max(1.);
+                        self.scroll(self.offset() + shift);
+                        let dt = now.saturating_duration_since(press.moved).as_secs_f32();
+                        if shift != 0. && dt > 0. {
+                            let blend = if press.velocity == 0. {
+                                1.
+                            } else {
+                                1. - (-20. * dt).exp()
+                            };
+                            press.velocity +=
+                                blend * ((shift / dt).clamp(-35., 35.) - press.velocity);
+                            press.moved = now;
+                        }
+                    }
+                    press.last = p;
+                }
+                if matches!(touch, Touch::Move) {
+                    self.press = Some(press);
+                } else if press.drag {
+                    if inertia
+                        && !press.blocked
+                        && press.velocity.abs() > 0.5
+                        && now.saturating_duration_since(press.moved) <= FLING_STALE
+                    {
+                        self.momentum = Some((now, press.velocity));
+                    }
+                } else if !press.blocked && self.hit(p) == press.action {
+                    if press.action == Action::Dismiss || (self.help.is_some() && self.outside(p)) {
+                        self.help = None;
+                        self.momentum = None;
+                    } else if press.action != Ignore {
+                        return Some(press.action);
+                    }
                 }
             }
             _ => {}
         }
         None
+    }
+    fn outside(&self, p: Vec2) -> bool {
+        !Self::contains(self.dialog.0, self.dialog.1, p)
     }
     pub fn remember(&mut self, key: Choice, text: &str) {
         if let Some(i) = TESTS.iter().position(|&x| x == key) {
@@ -611,24 +757,18 @@ impl Navigation {
         self.go(Report);
         self.offsets.retain(|(p, _)| !matches!(p, Report | Log));
     }
+    pub(super) fn long_test(c: Choice) -> bool {
+        matches!(c, Sequence | Endurance | Long60)
+    }
     fn rows(&self, state: State, columns: usize) -> Vec<Row> {
         let mut rows = Vec::new();
         let keys: &[Choice] = match self.page() {
             Game => &[View, Brake, Workshop, Inspect, Steel],
             Aim => &[Cursor, CursorSize, CursorLabels],
-            Quality => &[
-                Target,
-                Priority,
-                Load,
-                Thermal,
-                Sensitivity,
-                Min,
-                Max,
-                RayQuality,
-                RayPreview,
-                Poco,
-            ],
-            Page::Shadows => &[Shadows, Azimuth, Elevation, Radius, Pcss, Temporal],
+            Quality => &[Target, Priority, Poco, RayQuality, RayPreview],
+            Page::Advanced => &[Load, Thermal, Sensitivity, Min, Max],
+            Page::Shadows => &[Shadows, Azimuth, Elevation, Radius],
+            Page::ShadowDetail => &[Pcss, Temporal],
             Page::Materials => &[
                 Materials,
                 Normals,
@@ -652,15 +792,13 @@ impl Navigation {
                 ResetLight,
             ],
             Movement => &[Gait, FootPlacement],
-            Interface => &[
-                Scale,
+            Interface => &[Scale, Inertia, ResetUi, Reset],
+            Page::Hud => &[
                 Setting(0),
                 Setting(10),
                 Setting(11),
                 Setting(12),
                 Setting(13),
-                ResetUi,
-                Reset,
             ],
             Metrics => &[
                 Setting(1),
@@ -677,8 +815,15 @@ impl Navigation {
             _ => &[],
         };
         match self.page() {
-            Interface if state.mode == Mode::K3 => {
-                rows.push(Row::new(Aim.title(), state.value(Cursor), Open(Aim)))
+            Interface => {
+                if state.mode == Mode::K3 {
+                    rows.push(Row::new(Aim.title(), state.value(Cursor), Open(Aim)));
+                }
+                rows.push(Row::new(
+                    Page::Hud.title(),
+                    state.value(Setting(0)),
+                    Open(Page::Hud),
+                ));
             }
             Game if state.mode == Mode::K3 => {
                 rows.push(Row::new("Движение", String::new(), Open(Movement)))
@@ -714,7 +859,16 @@ impl Navigation {
                 }
             }
             Tests => {
+                for long in [false, true] {
+                    let page = Page::TestGroup(long);
+                    rows.push(Row::new(page.title(), String::new(), Open(page)));
+                }
+            }
+            Page::TestGroup(long) => {
                 for (i, &c) in TESTS.iter().enumerate() {
+                    if long != Self::long_test(c) {
+                        continue;
+                    }
                     let status = if self.summaries[i].is_empty() {
                         "Нет данных"
                     } else {
@@ -742,7 +896,23 @@ impl Navigation {
                 rows.push(Row::new("Отмена", String::new(), Action::Back));
             }
             Confirm(c) => {
-                rows.push(Row::new("Подтвердить", String::new(), Apply(c)));
+                if self.warning == Some(c) {
+                    for line in wrap(
+                        "Высокая нагрузка на GPU. Возможны рывки и нагрев даже на профиле «Баланс». Замеры К3.015 доступны по удержанию.",
+                        columns,
+                    ) {
+                        rows.push(Row::new(&line, String::new(), Ignore));
+                    }
+                }
+                rows.push(Row::new(
+                    if self.warning == Some(c) {
+                        "Включить RT"
+                    } else {
+                        "Подтвердить"
+                    },
+                    String::new(),
+                    Apply(c),
+                ));
                 rows.push(Row::new("Отмена", String::new(), Action::Back));
             }
             Pick(c) => {
@@ -860,6 +1030,13 @@ impl Navigation {
                 rows.push(Row::new("Показатели", String::new(), Open(Metrics)));
             }
         }
+        if let Some(page) = match self.page() {
+            Quality => Some(Page::Advanced),
+            Page::Shadows => Some(Page::ShadowDetail),
+            _ => None,
+        } {
+            rows.push(Row::new(page.title(), String::new(), Open(page)));
+        }
         if self.page() == Page::Diagnostics {
             for line in self.device.lines() {
                 for chunk in wrap(line, columns) {
@@ -880,7 +1057,11 @@ impl Navigation {
         active: bool,
         sp: f32,
     ) {
-        let color = if active || self.press.is_some_and(|p| p.2 == action && !p.4) {
+        let color = if active
+            || self
+                .press
+                .is_some_and(|p| p.action == action && !p.drag && !p.blocked)
+        {
             TEAL
         } else {
             PANEL
@@ -896,11 +1077,32 @@ impl Navigation {
             true,
             1.,
         );
-        self.hits.push(Hit { a, b, action });
+        self.add_hit(f, Hit { a, b, action }, true);
+    }
+    fn add_hit(&mut self, font: &Font, mut hit: Hit, enabled: bool) {
+        let complete = font
+            .clip_y
+            .is_none_or(|(lo, hi)| hit.a.y >= lo - 0.01 && hit.b.y <= hi + 0.01);
+        if let Some((lo, hi)) = font.clip_y {
+            hit.a.y = hit.a.y.max(lo);
+            hit.b.y = hit.b.y.min(hi);
+        }
+        if hit.b.y > hit.a.y {
+            self.help_hits.push((hit, enabled));
+            if enabled && complete {
+                self.hits.push(hit);
+            }
+        }
     }
     pub fn render(&mut self, font: &mut Font, l: Layout, state: State) {
         self.hits.clear();
+        self.help_hits.clear();
         font.vertices.clear();
+        font.clip_y = None;
+        if self.help.is_some() {
+            self.render_help(font, l, state);
+            return;
+        }
         let dp = l.dp;
         let scale = [1., 1.15, 1.30][state.settings.scale];
         let normal = 16. * dp * scale;
@@ -937,16 +1139,7 @@ impl Navigation {
         let w = normal * 0.6 * close.chars().count() as f32 + padding * 2.;
         let end = vec2(b.x, a.y + header);
         let start = vec2(b.x - w, a.y);
-        self.button(
-            font,
-            l,
-            start,
-            end,
-            close,
-            if report { Action::Back } else { Action::Close },
-            true,
-            normal,
-        );
+        self.button(font, l, start, end, close, Action::Close, true, normal);
         let mut right = start.x - gap;
         if report {
             let copy = if self.copied {
@@ -967,6 +1160,12 @@ impl Navigation {
             );
             right -= w + gap;
         }
+        let breadcrumb = self
+            .stack
+            .iter()
+            .rev()
+            .nth(1)
+            .map(|parent| format!("{} → {}", parent.title(), page.title()));
         let heading = if state.error {
             "Ошибка записи"
         } else {
@@ -978,6 +1177,10 @@ impl Navigation {
         } else {
             heading
         };
+        let heading = breadcrumb
+            .as_deref()
+            .filter(|text| !state.error && text.chars().count() <= max_chars)
+            .unwrap_or(heading);
         if max_chars >= heading.chars().count() {
             font.text(
                 l,
@@ -1010,6 +1213,21 @@ impl Navigation {
             }
             left += tab_width + padding;
         }
+        let hint = if self.hint { small * 1.4 } else { 0. };
+        if self.hint {
+            let label = "Удерживайте пункт, чтобы узнать подробности";
+            let sp = small.min((b.x - left) / (label.chars().count() as f32 * 0.6));
+            font.text(
+                l,
+                vec2(left, a.y + header + gap * 0.5 + hint * 0.5),
+                sp,
+                label,
+                MUTED,
+                false,
+                1.,
+            );
+        }
+        let top = top + hint;
         let area = vec2(b.x - left, b.y - top);
         self.region = (vec2(left, top), b);
         let step = if page == Log { small * 1.35 } else { self.row };
@@ -1018,19 +1236,14 @@ impl Navigation {
             .floor()
             .max(1.) as usize;
         let rows = self.rows(state, columns);
-        self.visible = if page == Log {
-            (area.y / step).floor() as usize
-        } else {
-            ((area.y + gap) / step).floor() as usize
-        }
-        .max(1);
-        self.max = rows.len().saturating_sub(self.visible);
-        let offset = self.offset().min(self.max);
-        self.scroll(offset);
-        let right = b.x - if self.max > 0 { gap * 1.5 } else { 0. };
-        if self.max > 0 {
-            let bar = area.y * (self.visible as f32 / rows.len() as f32);
-            let y = top + (area.y - bar) * offset as f32 / self.max as f32;
+        let content = (rows.len() as f32 * step - if page == Log { 0. } else { gap }).max(0.);
+        self.max = ((content - area.y) / step).max(0.);
+        self.scroll(self.offset());
+        let offset = self.offset();
+        let right = b.x - if self.max > 0. { gap * 1.5 } else { 0. };
+        if self.max > 0. {
+            let bar = area.y * (area.y / content);
+            let y = top + (area.y - bar) * offset / self.max;
             font.rect(l, vec2(b.x - 4. * dp, top), b, PANEL, 2. * dp, 1.);
             font.rect(
                 l,
@@ -1041,8 +1254,11 @@ impl Navigation {
                 1.,
             );
         }
-        for (i, r) in rows.iter().skip(offset).take(self.visible).enumerate() {
-            let y = top + i as f32 * step;
+        font.clip_y = Some((top, b.y));
+        let first = offset.floor() as usize;
+        let shown = (area.y / step).ceil() as usize + 1;
+        for (i, r) in rows.iter().enumerate().skip(first).take(shown) {
+            let y = top + (i as f32 - offset) * step;
             let a = vec2(left, y);
             let b = vec2(right, y + if page == Log { step } else { h });
             let center = (a.y + b.y) * 0.5;
@@ -1058,7 +1274,9 @@ impl Navigation {
                 );
                 continue;
             }
-            let pressed = self.press.is_some_and(|p| p.2 == r.action && !p.4);
+            let pressed = self
+                .press
+                .is_some_and(|p| p.action == r.action && !p.drag && !p.blocked);
             let active = r.selected || pressed;
             let color = if active { TEAL } else { PANEL };
             font.rect(l, a, b, color, 10. * dp, if r.enabled { 1. } else { 0.55 });
@@ -1076,6 +1294,14 @@ impl Navigation {
                 Apply(Clouds | Haze | Ambient | Min | Max | Intensity | BouncePower | ContactPower)
             );
             if numeric && r.enabled {
+                self.help_hits.push((
+                    Hit {
+                        a,
+                        b,
+                        action: r.action,
+                    },
+                    true,
+                ));
                 let Apply(c) = r.action else { unreachable!() };
                 let size = 48. * dp;
                 let top = center - size * 0.5;
@@ -1096,12 +1322,16 @@ impl Navigation {
                         end -= small * 0.6 * 4. + gap;
                     }
                 }
-            } else if r.enabled && r.action != Ignore {
-                self.hits.push(Hit {
-                    a,
-                    b,
-                    action: r.action,
-                });
+            } else if r.action != Ignore {
+                self.add_hit(
+                    font,
+                    Hit {
+                        a,
+                        b,
+                        action: r.action,
+                    },
+                    r.enabled,
+                );
             }
             if r.selected {
                 value = "Выбрано";
@@ -1164,6 +1394,7 @@ impl Navigation {
                 );
             }
         }
+        font.clip_y = None;
     }
 }
 
@@ -1193,7 +1424,7 @@ impl Navigation {
             (v.action == action || matches!((v.action,action),(Apply(c),Step(d,_)) if c==d))
                 && v.enabled
         }) {
-            self.scroll(i);
+            self.scroll(i as f32);
             true
         } else {
             false
@@ -1259,8 +1490,8 @@ fn menu_buttons_are_separate_and_reachable() {
                     nav.render(&mut font, l, state);
                     let rows = nav.rows(state, 80);
                     let mut found = Vec::new();
-                    for offset in 0..=nav.max {
-                        nav.scroll(offset);
+                    for offset in 0..=nav.max.ceil() as usize {
+                        nav.scroll(offset as f32);
                         nav.render(&mut font, l, state);
                         assert!(font.vertices.len() < crate::pipeline::CAPACITY - 8000);
                         for (i, h) in nav.hits.iter().enumerate() {
@@ -1318,24 +1549,256 @@ fn scroll_cancel_and_back_preserve_selection() {
     let mut font = Font::default();
     nav.open(l);
     nav.go(Tests);
+    nav.go(Page::TestGroup(false));
     nav.render(&mut font, l, state);
     let p = nav.center(Open(Test(Verify))).unwrap();
     nav.touch(l, Touch::Down, 1, p);
     nav.touch(l, Touch::Down, 2, p);
     assert_eq!(nav.touch(l, Touch::Up, 2, p), None);
     nav.touch(l, Touch::Move, 1, p - Vec2::Y * 240.);
-    assert_eq!(nav.touch(l, Touch::Up, 1, p), None);
+    assert_eq!(nav.touch(l, Touch::Up, 1, p - Vec2::Y * 240.), None);
     let offset = nav.offset();
-    assert!(offset > 0);
+    assert!(offset > 0.);
     nav.render(&mut font, l, state);
-    let p = nav.center(Open(Test(Long60))).unwrap();
+    let p = nav.center(Open(Test(Quick))).unwrap();
     nav.touch(l, Touch::Down, 1, p);
     nav.touch(l, Touch::Cancel, 1, p);
     assert_eq!(nav.touch(l, Touch::Up, 1, p), None);
-    nav.go(Test(Long60));
+    nav.go(Test(Quick));
     assert!(nav.back());
     assert_eq!(nav.offset(), offset);
     assert!(nav.back());
+    assert_eq!(nav.page(), Tests);
+    assert!(nav.back());
     assert_eq!(nav.page(), Sections);
     assert!(!nav.back());
+}
+
+#[cfg(test)]
+fn test_state() -> State {
+    State {
+        settings: Settings::default(),
+        mode: Mode::K3,
+        sun: Sun::default(),
+        profile: Profile::B,
+        resting: true,
+        error: false,
+    }
+}
+
+#[test]
+fn help_covers_settings_variants_commands_and_unavailable_rows() {
+    let mut nav = Navigation::default();
+    let mut actions = Vec::new();
+    let ordinary = [
+        Sections,
+        Game,
+        Graphics,
+        Interface,
+        Tests,
+        Page::Diagnostics,
+        Quality,
+        Page::Advanced,
+        Page::Shadows,
+        Page::ShadowDetail,
+        Page::Materials,
+        Sky,
+        Lighting,
+        Movement,
+        Aim,
+        Page::Hud,
+        Metrics,
+        Page::TestGroup(false),
+        Page::TestGroup(true),
+        Report,
+        Log,
+    ];
+    let mut pages = ordinary.to_vec();
+    pages.extend(TESTS.map(Test));
+    nav.summaries.fill("Завершён".into());
+    let state = test_state();
+    for page in ordinary {
+        nav.go(page);
+        for row in nav.rows(state, 80) {
+            if let Open(page @ (Pick(_) | Confirm(_))) = row.action {
+                pages.push(page);
+            }
+        }
+    }
+    for mode in [Mode::K2, Mode::K3] {
+        let state = State {
+            mode,
+            resting: mode == Mode::K3,
+            ..state
+        };
+        for page in pages.iter().copied() {
+            nav.go(page);
+            for row in nav.rows(state, 80) {
+                if row.action != Ignore {
+                    actions.push((row.action, row.enabled));
+                }
+            }
+        }
+    }
+    actions.extend([Action::Close, Action::Copy, Action::Back].map(|a| (a, true)));
+    let mut ids = std::collections::BTreeMap::new();
+    for (action, enabled) in actions {
+        let (title, desc, _, cost) = nav.help_info(HelpTarget { action, enabled }, state);
+        assert!(
+            !title.is_empty() && !desc.is_empty() && !cost.is_empty(),
+            "{action:?}"
+        );
+        if let Apply(c) | Open(Pick(c) | Confirm(c) | Test(c)) | Select(c, _) = action {
+            let id = c.stable_id().unwrap();
+            if let Some(old) = ids.insert(id, c) {
+                assert!(old == c || matches!((old, c), (TestReport(_), TestReport(_))));
+            }
+        }
+    }
+    assert!(ids.len() > 70, "{}", ids.len());
+}
+
+#[test]
+fn holding_a_test_or_unavailable_setting_cannot_execute_it() {
+    let layout = Layout::new(vec2(640., 320.), Vec2::ZERO, Vec2::ZERO).density(1.);
+    let mut nav = Navigation::default();
+    let mut font = Font::default();
+    let t = Instant::now();
+    for (page, action, enabled) in [
+        (Test(Quick), Apply(Quick), true),
+        (Game, Apply(Brake), false),
+        (Interface, Open(Confirm(Reset)), true),
+    ] {
+        nav.open(layout);
+        nav.go(page);
+        let state = State {
+            resting: false,
+            ..test_state()
+        };
+        nav.render(&mut font, layout, state);
+        let index = nav
+            .rows(state, 80)
+            .iter()
+            .position(|row| row.action == action)
+            .unwrap();
+        nav.scroll(index as f32);
+        nav.render(&mut font, layout, state);
+        let hit = nav
+            .help_hits
+            .iter()
+            .find(|(hit, _)| hit.action == action)
+            .unwrap()
+            .0;
+        let p = (hit.a + hit.b) * 0.5;
+        let evt = |nav: &mut Navigation, touch, id, pos, ms| {
+            nav.touch_at(layout, touch, id, pos, t + Duration::from_millis(ms), true)
+        };
+        evt(&mut nav, Touch::Down, 1, p, 0);
+        assert_eq!(
+            evt(&mut nav, Touch::Up, 1, p, 90),
+            enabled.then_some(action)
+        );
+        evt(&mut nav, Touch::Down, 1, p, 0);
+        assert!(!nav.advance(t + Duration::from_millis(449)));
+        assert!(nav.advance(t + HOLD));
+        assert_eq!(nav.help.unwrap().action, action);
+        assert_eq!(evt(&mut nav, Touch::Up, 1, p, 460), None);
+        // Модальное окно потребляет события. Нажатие снаружи только закрывает карточку.
+        nav.render(&mut font, layout, state);
+        evt(&mut nav, Touch::Down, 1, Vec2::ZERO, 550);
+        assert_eq!(evt(&mut nav, Touch::Up, 1, Vec2::ZERO, 610), None);
+        assert!(nav.help.is_none());
+        nav.render(&mut font, layout, state);
+        evt(&mut nav, Touch::Down, 1, p, 0);
+        evt(&mut nav, Touch::Down, 2, p, 80);
+        assert!(!nav.advance(t + HOLD));
+        assert_eq!(evt(&mut nav, Touch::Up, 1, p, 490), None);
+        evt(&mut nav, Touch::Down, 1, p, 0);
+        evt(&mut nav, Touch::Cancel, 1, p, 50);
+        assert!(!nav.advance(t + HOLD));
+    }
+}
+
+#[test]
+fn visual_scroll_and_fling_use_ui_time_and_consume_first_tap() {
+    let layout = Layout::new(vec2(640., 300.), Vec2::ZERO, Vec2::ZERO).density(1.);
+    let t = Instant::now();
+    let mut endpoints = Vec::new();
+    for scale in [0, 2] {
+        for hz in [30, 60, 120] {
+            let state = State {
+                settings: Settings {
+                    scale,
+                    ..Default::default()
+                },
+                ..test_state()
+            };
+            let mut font = Font::default();
+            let mut nav = Navigation::default();
+            nav.open(layout);
+            nav.go(Page::Diagnostics);
+            nav.device = "Строка.\n".repeat(80);
+            nav.render(&mut font, layout, state);
+            let start = nav.region.0 + vec2(20., 120.);
+            let end = start - Vec2::Y * 55.;
+            nav.touch_at(layout, Touch::Down, 1, start, t, true);
+            nav.touch_at(
+                layout,
+                Touch::Move,
+                1,
+                end,
+                t + Duration::from_millis(100),
+                true,
+            );
+            let drag = nav.offset();
+            assert!((drag * nav.row - 55.).abs() < 0.001);
+            nav.touch_at(
+                layout,
+                Touch::Up,
+                1,
+                end,
+                t + Duration::from_millis(110),
+                true,
+            );
+            let base = t + Duration::from_millis(110);
+            for frame in 1..=hz / 2 {
+                nav.advance(base + Duration::from_secs_f64(frame as f64 / hz as f64));
+            }
+            endpoints.push(nav.offset() * nav.row);
+            assert!(nav.offset() > drag);
+            nav.momentum = Some((base, 5.));
+            nav.go(Interface);
+            nav.render(&mut font, layout, state);
+            nav.scroll(nav.max);
+            nav.render(&mut font, layout, state);
+            let reset = Open(Confirm(Reset));
+            let p = nav.center(reset).unwrap();
+            nav.momentum = Some((base, 5.));
+            nav.touch_at(layout, Touch::Down, 4, p, base, true);
+            assert!(nav.momentum.is_none());
+            assert_eq!(nav.touch_at(layout, Touch::Up, 4, p, base, true), None);
+            nav.touch_at(layout, Touch::Down, 4, p, base, false);
+            nav.touch_at(
+                layout,
+                Touch::Move,
+                4,
+                p + Vec2::Y * 90.,
+                base + Duration::from_millis(80),
+                false,
+            );
+            nav.touch_at(
+                layout,
+                Touch::Up,
+                4,
+                p + Vec2::Y * 90.,
+                base + Duration::from_millis(90),
+                false,
+            );
+            assert!(nav.momentum.is_none());
+        }
+    }
+    assert!(
+        endpoints.iter().all(|v| (v - endpoints[0]).abs() < 0.02),
+        "{endpoints:?}"
+    );
 }

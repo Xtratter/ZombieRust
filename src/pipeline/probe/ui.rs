@@ -98,6 +98,7 @@ fn gpu_ui_export() {
     scene(&mut monitor, &mut gpu, "large");
     choose(&mut monitor, Action::Open(Page::Tests));
     scene(&mut monitor, &mut gpu, "tests");
+    choose(&mut monitor, Action::Open(Page::TestGroup(true)));
     let start = vec2(1500., 820.);
     monitor.touch(layout, crate::input::Touch::Down, 1, start);
     monitor.touch(layout, crate::input::Touch::Move, 1, start - Vec2::Y * 590.);

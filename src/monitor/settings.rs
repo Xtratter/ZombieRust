@@ -30,6 +30,7 @@ impl Light {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Settings {
     pub scale: usize,
+    pub inertia: bool,
     pub local: bool,
     pub bounce: Light,
     pub contact: Light,
@@ -59,6 +60,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             scale: 0,
+            inertia: true,
             local: false,
             bounce: Light::default(),
             contact: Light::default(),
@@ -121,6 +123,8 @@ impl Settings {
     pub(super) fn parse(raw: &str) -> Option<Self> {
         let mut fields = raw.split_whitespace();
         let version = fields.next()?;
+        let current = version == "v14";
+        let version = if current { "v13" } else { version };
         let enabled = match fields.next()? {
             "1" => true,
             "0" => false,
@@ -265,6 +269,11 @@ impl Settings {
         } else {
             ([false; 3], 1)
         };
+        let inertia = if current {
+            boolean(fields.next()?)?
+        } else {
+            true
+        };
         if ray_quality > 2
             || cursor_size > 2
             || cursor_labels > 2
@@ -279,6 +288,7 @@ impl Settings {
         }
         Some(Self {
             scale,
+            inertia,
             local,
             bounce,
             contact,
@@ -310,7 +320,7 @@ impl Settings {
         fs::write(
             &temp,
             format!(
-                "v13 {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+                "v14 {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
                 self.enabled as u8,
                 self.mask,
                 self.size,
@@ -351,7 +361,8 @@ impl Settings {
                 self.ray_methods[0] as u8,
                 self.ray_methods[1] as u8,
                 self.ray_methods[2] as u8,
-                self.ray_quality
+                self.ray_quality,
+                self.inertia as u8
             ),
         )?;
         fs::rename(temp, path)

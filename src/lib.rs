@@ -235,6 +235,7 @@ impl Game {
     }
 
     fn clear_input(&mut self) {
+        self.monitor.cancel_gesture();
         self.input.clear();
         self.info_press = None;
         self.player.interrupt();
@@ -261,7 +262,7 @@ impl Game {
             return;
         }
         if self.monitor.menu {
-            match self.monitor.touch(self.layout, action, id, pos) {
+            match self.monitor.touch_at(self.layout, action, id, pos, now) {
                 Some(Choice::View) => self.toggle_view(),
                 Some(key @ (Choice::Inspect | Choice::Steel))
                     if self.scene.mode == scene::Mode::K3 =>
