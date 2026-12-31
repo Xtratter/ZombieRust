@@ -120,6 +120,25 @@ vec3 localReflection(vec3 old,vec3 ray,float rough,float nv, vec3 sky) {
     return mix(old,local,weight);
 }
 
+// Сетка мастерской. R и G задают долю закрытого неба на высотах 0 и 1,6 м.
+layout(set=2,binding=5) uniform sampler2DArray indirectGrid;
+
+vec3 reflectedLight(vec3 ambient, vec3 albedo, float metal, vec3 normal) {
+    if (world.x < 0.0 || world.x >= 16.0 || world.z < -32.0 ||
+        world.z >= -16.0 || world.y >= 2.55) return ambient;
+    vec2 uvGrid = (world.xz - vec2(0.0, -32.0)) * (1.0 / 16.0);
+    vec2 cover = textureLod(indirectGrid, vec3(uvGrid, 0.0), 0.0).rg;
+    float blocked = mix(cover.x, cover.y, clamp(world.y / 1.6, 0.0, 1.0));
+    blocked *= 1.0 - smoothstep(2.35, 2.55, world.y);
+    float strength = float((effects >> 13u) & 7u) * 0.25;
+    // Часть неба заменяем мягким светом от бетона и стены. Сохраняем
+    // нулевую диффузную составляющую у металла и не прибавляем второе GGX.
+    float floorLight = 0.5 - 0.5 * normal.y;
+    vec3 fill = mix(vec3(0.095, 0.091, 0.084), vec3(0.55, 0.48, 0.39), floorLight);
+    vec3 bounce = albedo * (1.0 - metal) * fill * ambientStrength();
+    return ambient + (bounce - ambient * 0.24) * (blocked * strength);
+}
+
 // Ортонормированный базис сохраняет метрический масштаб на склоне.
 vec3 shadeMaterial(vec3 paint, vec3 normal, vec3 toEye, float visible, float fog, vec3 haze) {
     vec3 n=normal;
@@ -171,6 +190,9 @@ vec3 shadeMaterial(vec3 paint, vec3 normal, vec3 toEye, float visible, float fog
         vec3 sky=mix(vec3(0.13,0.12,0.11),vec3(0.19,0.245,0.31),upward);
         sky+=vec3(0.08,0.01,-0.05)*max(0.0,0.79-light.y);
         ambient=albedo*sky*(1.0-metal)*ambientStrength();
+    }
+    if ((effects & 57344u) != 0u && daylight()) {
+        ambient = reflectedLight(ambient, albedo, metal, normal);
     }
     if((effects&8u)!=0u) {
         // Приближение отражения неба и земли по высоте отражённого луча.

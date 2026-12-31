@@ -192,6 +192,7 @@ impl Staging {
 pub(super) struct Materials {
     surfaces: Texture,
     cube: Texture,
+    indirect: Texture,
     pub local: Texture,
     pub local_error: Option<vk::Result>,
     pub local_time: std::time::Duration,
@@ -328,7 +329,17 @@ impl Materials {
                 true,
                 &super::environment::bake(),
             )?;
-            self.bytes += self.surfaces.bytes + self.cube.bytes;
+            self.indirect.setup(
+                device,
+                types,
+                queue,
+                family,
+                super::lighting::SIDE,
+                1,
+                false,
+                &super::lighting::bake(),
+            )?;
+            self.bytes += self.surfaces.bytes + self.cube.bytes + self.indirect.bytes;
             let begin = std::time::Instant::now();
             let (side, bytes) = super::environment::workshop();
             self.local_side = side;
@@ -354,7 +365,7 @@ impl Materials {
                 &vk::DescriptorSetLayoutCreateInfo::default(),
                 None,
             )?;
-            let binding = [0, 1, 2, 3, 4].map(|index| {
+            let binding = [0, 1, 2, 3, 4, 5].map(|index| {
                 vk::DescriptorSetLayoutBinding::default()
                     .binding(index)
                     .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
@@ -367,7 +378,7 @@ impl Materials {
             )?;
             let sizes = [vk::DescriptorPoolSize::default()
                 .ty(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
-                .descriptor_count(5)];
+                .descriptor_count(6)];
             self.pool = device.create_descriptor_pool(
                 &vk::DescriptorPoolCreateInfo::default()
                     .max_sets(1)
@@ -389,6 +400,7 @@ impl Materials {
                 } else {
                     self.local.view
                 },
+                self.indirect.view,
             ]
             .map(|view| {
                 vk::DescriptorImageInfo::default()
@@ -396,7 +408,7 @@ impl Materials {
                     .image_view(view)
                     .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
             });
-            let writes = [0, 1, 2, 3, 4].map(|index| {
+            let writes = [0, 1, 2, 3, 4, 5].map(|index| {
                 vk::WriteDescriptorSet::default()
                     .dst_set(self.set)
                     .dst_binding(index)
@@ -474,6 +486,7 @@ impl Materials {
             device.destroy_sampler(self.sampler, None);
             self.surfaces.destroy(device);
             self.cube.destroy(device);
+            self.indirect.destroy(device);
             self.local.destroy(device);
             device.destroy_image_view(self.wear_view, None);
             device.destroy_image(self.wear_image, None);

@@ -11,6 +11,7 @@ use ash::{Device, Entry, Instance};
 use glam::{Mat4, Vec2, Vec3, vec2, vec3};
 pub(super) mod cluster;
 mod daylight;
+mod lighting;
 mod reflections;
 mod ui;
 const SIDE: u32 = 768;

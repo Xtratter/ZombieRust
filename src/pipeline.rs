@@ -5,6 +5,7 @@ use glam::Mat4;
 use std::{io::Cursor, mem::size_of};
 mod environment;
 mod hud;
+mod lighting;
 mod mask;
 mod material;
 #[cfg(test)]
@@ -51,6 +52,7 @@ pub struct Graphics {
     pub normals: bool,
     pub effects: u32,
     pub reflection: u8,
+    pub bounce: u8,
     pub atmosphere: Option<f32>,
     pub(crate) timing: Option<vk::QueryPool>,
     #[cfg(test)]
@@ -129,7 +131,7 @@ impl Graphics {
         } else {
             0
         };
-        self.effects | (u32::from(local) << 10)
+        self.effects | (u32::from(local) << 10) | (u32::from(self.bounce) << 13)
     }
     fn configure_materials(&mut self, device: &Device, pass: vk::RenderPass, size: vk::Extent2D) {
         let flags = self.shader_flags();
