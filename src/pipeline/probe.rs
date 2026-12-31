@@ -17,6 +17,7 @@ mod particles;
 mod reflections;
 mod rt;
 mod ui;
+mod walls;
 const SIDE: u32 = 768;
 const COLOR: vk::Format = vk::Format::R8G8B8A8_UNORM;
 

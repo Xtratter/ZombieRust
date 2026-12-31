@@ -61,6 +61,10 @@ pub struct Graphics {
     pub pbr: bool,
     pub normals: bool,
     pub effects: u32,
+    #[cfg(test)]
+    audit_walls: bool,
+    #[cfg(test)]
+    freeze_ray_seed: bool,
     pub reflection: u8,
     pub bounce: u8,
     pub contact: u8,
@@ -148,7 +152,12 @@ impl Graphics {
         } else {
             0
         };
-        self.effects
+        #[cfg(test)]
+        let audit = if self.audit_walls { 1 << 31 } else { 0 };
+        #[cfg(not(test))]
+        let audit = 0;
+        audit
+            | self.effects
             | (u32::from(local) << 10)
             | (u32::from(self.bounce) << 13)
             | (u32::from(self.contact) << 16)
@@ -594,6 +603,10 @@ impl Graphics {
                 && let Some(rays) = &self.rt
             {
                 let mut rt_view = data;
+                #[cfg(test)]
+                if self.freeze_ray_seed {
+                    rt_view.map[2] = -1.;
+                }
                 if let Some(control) = self.atmosphere {
                     rt_view.camera[3] = control;
                 }
@@ -875,31 +888,60 @@ fn create_variant(
             },
         },
     )?;
+    let audit = effects & (1 << 31) != 0;
     let fragment = if normals.is_some() {
-        let code = match kind {
-            Kind::Plain => {
-                include_bytes!(concat!(env!("OUT_DIR"), "/pbr-course.frag.spv")).as_slice()
+        let code = if audit {
+            match kind {
+                Kind::Plain => {
+                    include_bytes!(concat!(env!("OUT_DIR"), "/pbr-wall-course.frag.spv")).as_slice()
+                }
+                Kind::Shadowed => {
+                    include_bytes!(concat!(env!("OUT_DIR"), "/pbr-wall-shadowed.frag.spv"))
+                        .as_slice()
+                }
+                Kind::Pcss => {
+                    include_bytes!(concat!(env!("OUT_DIR"), "/pbr-wall-pcss.frag.spv")).as_slice()
+                }
+                Kind::Hybrid => {
+                    include_bytes!(concat!(env!("OUT_DIR"), "/pbr-wall-hybrid.frag.spv")).as_slice()
+                }
+                Kind::Adaptive => {
+                    include_bytes!(concat!(env!("OUT_DIR"), "/pbr-wall-adaptive.frag.spv"))
+                        .as_slice()
+                }
+                _ => unreachable!(),
             }
-            Kind::Shadowed => {
-                include_bytes!(concat!(env!("OUT_DIR"), "/pbr-shadowed.frag.spv")).as_slice()
+        } else {
+            match kind {
+                Kind::Plain => {
+                    include_bytes!(concat!(env!("OUT_DIR"), "/pbr-course.frag.spv")).as_slice()
+                }
+                Kind::Shadowed => {
+                    include_bytes!(concat!(env!("OUT_DIR"), "/pbr-shadowed.frag.spv")).as_slice()
+                }
+                Kind::Pcss => {
+                    include_bytes!(concat!(env!("OUT_DIR"), "/pbr-pcss.frag.spv")).as_slice()
+                }
+                Kind::Hybrid => {
+                    include_bytes!(concat!(env!("OUT_DIR"), "/pbr-hybrid.frag.spv")).as_slice()
+                }
+                Kind::Adaptive if rc1.is_some() => {
+                    include_bytes!(concat!(env!("OUT_DIR"), "/pbr-rc1-adaptive.frag.spv"))
+                        .as_slice()
+                }
+                Kind::Adaptive if effects & 128 != 0 => {
+                    include_bytes!(concat!(env!("OUT_DIR"), "/pbr-rc2-adaptive.frag.spv"))
+                        .as_slice()
+                }
+                Kind::Adaptive if effects & 64 != 0 => {
+                    include_bytes!(concat!(env!("OUT_DIR"), "/pbr-early-adaptive.frag.spv"))
+                        .as_slice()
+                }
+                Kind::Adaptive => {
+                    include_bytes!(concat!(env!("OUT_DIR"), "/pbr-adaptive.frag.spv")).as_slice()
+                }
+                _ => unreachable!(),
             }
-            Kind::Pcss => include_bytes!(concat!(env!("OUT_DIR"), "/pbr-pcss.frag.spv")).as_slice(),
-            Kind::Hybrid => {
-                include_bytes!(concat!(env!("OUT_DIR"), "/pbr-hybrid.frag.spv")).as_slice()
-            }
-            Kind::Adaptive if rc1.is_some() => {
-                include_bytes!(concat!(env!("OUT_DIR"), "/pbr-rc1-adaptive.frag.spv")).as_slice()
-            }
-            Kind::Adaptive if effects & 128 != 0 => {
-                include_bytes!(concat!(env!("OUT_DIR"), "/pbr-rc2-adaptive.frag.spv")).as_slice()
-            }
-            Kind::Adaptive if effects & 64 != 0 => {
-                include_bytes!(concat!(env!("OUT_DIR"), "/pbr-early-adaptive.frag.spv")).as_slice()
-            }
-            Kind::Adaptive => {
-                include_bytes!(concat!(env!("OUT_DIR"), "/pbr-adaptive.frag.spv")).as_slice()
-            }
-            _ => unreachable!(),
         };
         shader(device, code)
     } else {
@@ -1041,7 +1083,7 @@ fn create_variant(
             .depth_write_enable(!matches!(kind, Kind::Hud | Kind::Particle))
             .depth_compare_op(vk::CompareOp::LESS_OR_EQUAL);
         let color = vk::PipelineColorBlendAttachmentState::default()
-            .blend_enable(!matches!(kind, Kind::Rays | Kind::AdaptiveRays | Kind::Rt))
+            .blend_enable(!audit && !matches!(kind, Kind::Rays | Kind::AdaptiveRays | Kind::Rt))
             .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
             .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
             .color_blend_op(vk::BlendOp::ADD)

@@ -530,6 +530,24 @@ impl Scene {
         &self.vertices
     }
 
+    #[cfg(test)]
+    pub(crate) fn wall_sample_visible(&self, eye: Vec3, target: Vec3) -> bool {
+        let ray = (target - eye).normalize();
+        self.surface_tree
+            .pick(
+                eye,
+                ray,
+                &self.vertices[self.static_count..self.world_count],
+                self.static_count,
+            )
+            .and_then(|i| self.vertices.get(i..i + 3))
+            .is_some_and(|face| {
+                let normal = Vec3::from_array(face[0].normal);
+                let plane = Vec3::from_array(face[0].position);
+                normal.dot(target - plane).abs() < 0.0015 && normal.dot(ray).abs() > 0.1
+            })
+    }
+
     pub fn pick_surface(&self, pose: Pose, projection: Mat4, every: bool) -> Option<&'static str> {
         if self.mode != Mode::K3 {
             return None;

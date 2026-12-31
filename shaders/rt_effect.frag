@@ -24,7 +24,7 @@ void main() {
     vec3 origin=world+n*0.008;
     // Фиксированный seed по миру. История отключена и при смене ракурса
     // не сохраняется старая видимость отражённого персонажа.
-    ivec3 cell=ivec3(floor(world*32.0));
+    ivec3 cell=view.map.z<0.0 ? ivec3(0) : ivec3(floor(world*32.0));
     uint seed=pcg(uint(cell.x)*73856093u ^ uint(cell.y)*83492791u ^ uint(cell.z)*19349663u);
     bool near=(distance(world.xz,view.focus)<1.9 && abs(world.y-view.map.y)<1.5);
     bool workshop=world.x>3.0 && world.x<16.0 && world.z>-30.0 && world.z< -24.8 && world.y<2.7;

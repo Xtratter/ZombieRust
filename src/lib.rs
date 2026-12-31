@@ -19,6 +19,7 @@ mod timing;
 mod trace;
 mod verify;
 mod vulkan;
+mod wall_replay;
 mod window;
 
 use android_activity::{
@@ -327,7 +328,8 @@ impl Game {
                     | Choice::Verify
                     | Choice::Quick
                     | Choice::Sequence
-                    | Choice::Long60),
+                    | Choice::Long60
+                    | Choice::WallReplay),
                 ) if self.scene.mode == scene::Mode::K3 => {
                     let mut bench = benchmark::Benchmark::new(&self.level, self.player.aspect);
                     bench.rt_gate(self.monitor.rt_enabled(), self.monitor.raster_shadows());
@@ -336,7 +338,10 @@ impl Game {
                             .options()
                             .budget(self.renderer.as_ref().and_then(Renderer::refresh)),
                     );
-                    if key == Choice::Endurance {
+                    if key == Choice::WallReplay {
+                        bench.walls(&self.level, self.player.aspect, self.monitor.shadows());
+                        self.inspection = None;
+                    } else if key == Choice::Endurance {
                         bench.endurance();
                     } else if key == Choice::Long60 {
                         bench.verify(&self.level, self.player.aspect, true);
@@ -494,6 +499,9 @@ impl Game {
     fn options(&self) -> adaptive::Options {
         let mut options = self.monitor.options();
         if let Some(test) = &self.benchmark {
+            if test.is_walls() {
+                return options;
+            }
             if let Some(check) = &test.check {
                 options = adaptive::Options::poco();
                 if !check.long() {
@@ -885,7 +893,8 @@ impl Game {
             .map_or(self.monitor.shadows(), |test| {
                 self.monitor.effective_shadows(test.mode())
             });
-        let shadows = if self.benchmark.is_none() {
+        let live_settings = self.benchmark.as_ref().is_none_or(|b| b.is_walls());
+        let shadows = if live_settings {
             self.adaptive.mode(self.options(), selected)
         } else {
             selected
@@ -916,7 +925,7 @@ impl Game {
         }
         self.scene.add_overlay(overlay);
         let (pbr, normals, effects) = self.material_selection();
-        let rays = if mode == scene::Mode::K3 && pbr && self.benchmark.is_none() {
+        let rays = if mode == scene::Mode::K3 && pbr && live_settings {
             self.monitor.ray_effects()
         } else {
             Default::default()
@@ -1142,7 +1151,7 @@ impl Game {
                     let refresh = self.renderer.as_ref().and_then(Renderer::refresh);
                     let long = self.benchmark.as_ref().is_some_and(|b| b.long());
                     if long
-                        || (self.benchmark.is_none()
+                        || (self.benchmark.as_ref().is_none_or(|b| b.is_walls())
                             && self.monitor.shadows() == sun::Shadows::Adaptive)
                     {
                         self.adaptive.record(

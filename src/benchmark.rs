@@ -41,6 +41,7 @@ pub struct Benchmark {
     stages: [Duration; 5],
     last_frame: Option<Instant>,
     raster_only: Option<Shadows>,
+    walls: bool,
 }
 
 // Один и тот же 15-секундный маршрут на каждом режиме. Игровой персонаж
@@ -103,7 +104,26 @@ impl Benchmark {
             stages: [Duration::ZERO; 5],
             last_frame: None,
             raster_only: None,
+            walls: false,
         }
+    }
+
+    pub fn walls(&mut self, level: &Level, aspect: f32, mode: Shadows) {
+        self.poses = (0..=crate::wall_replay::TICKS)
+            .map(|t| crate::wall_replay::pose(level, aspect, t as f32))
+            .collect();
+        self.walls = true;
+        self.current = mode;
+        self.duration = Duration::from_secs_f32(crate::wall_replay::TICKS as f32 / 60.);
+        self.report = format!(
+            "{} / PBR and live settings / requested {}\n",
+            crate::wall_replay::ID,
+            mode.short()
+        );
+    }
+
+    pub fn is_walls(&self) -> bool {
+        self.walls
     }
 
     pub fn rt_gate(&mut self, enabled: bool, raster: Shadows) {
@@ -132,7 +152,7 @@ impl Benchmark {
         let elapsed = self
             .start
             .map_or(Duration::ZERO, |start| now.saturating_duration_since(start));
-        let duration = if self.endurance {
+        let duration = if self.endurance || self.walls {
             self.duration
         } else {
             Duration::from_secs(35 * (if self.materials { 4 } else { 6 } - self.phase) as u64)
@@ -140,7 +160,7 @@ impl Benchmark {
         duration.saturating_sub(elapsed)
     }
     pub fn mode(&self) -> Shadows {
-        let selected = if self.endurance || self.materials || self.check.is_some() {
+        let selected = if self.walls || self.endurance || self.materials || self.check.is_some() {
             self.current
         } else {
             ORDER[self.phase]
@@ -231,6 +251,14 @@ impl Benchmark {
             now.saturating_duration_since(start).as_secs_f64()
         });
         let tick = seconds * 60.;
+        if self.walls {
+            let frame = tick.min(crate::wall_replay::TICKS as f64);
+            let i = frame as usize;
+            return self.poses[i].interpolate(
+                self.poses[(i + 1).min(crate::wall_replay::TICKS)],
+                frame.fract() as f32,
+            );
+        }
         let index = tick as usize % TICKS;
         if matches!(index, 119 | 359 | 479 | 659 | 779 | 899) {
             return self.poses[index];
@@ -266,6 +294,20 @@ impl Benchmark {
             .replace(now)
             .map_or(Duration::ZERO, |t| now.duration_since(t));
         self.sample.record(now, counts);
+        if self.walls {
+            let elapsed = now.saturating_duration_since(self.start.unwrap());
+            if elapsed >= self.duration {
+                return Some(format!(
+                    "{}Complete / {} / {:.2}s\n{}\n{}",
+                    self.report,
+                    mode.short(),
+                    elapsed.as_secs_f32(),
+                    self.sample.summary(),
+                    status
+                ));
+            }
+            return None;
+        }
         if self.endurance {
             let slot = if mode == Shadows::Eco {
                 4

@@ -1037,6 +1037,7 @@ impl Monitor {
             }
             Min | Max | Clouds | Haze | Ambient | Intensity | BouncePower | ContactPower
             | SmokePower | DustPower => path.push(Step(key, if key == Max { -1 } else { 1 })),
+            WallReplay => path.push(Apply(key)),
             _ if TESTS.contains(&key) => {
                 path.push(Open(Page::TestGroup(Navigation::long_test(key))));
                 path.push(Open(Page::Test(key)));

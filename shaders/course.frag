@@ -194,6 +194,11 @@ void main() {
 #endif
     }
 #endif
+#ifdef WALL_AUDIT
+    float auditAlpha = visible;
+#else
+    float auditAlpha = 1.0;
+#endif
     vec3 ambient = surface == 9u ? vec3(0.54,0.58,0.64) : vec3(0.36,0.41,0.48);
     vec3 direct = surface == 9u ? vec3(0.55) : vec3(0.69, 0.62, 0.51);
     float fog = smoothstep(24.0, 85.0, distanceToEye) * 0.46;
@@ -204,10 +209,10 @@ void main() {
     }
 #ifdef PBR
     if(surface==1u || (surface>=2u && surface<=5u) || surface==7u || surface>=12u) {
-        pixel=vec4(shadeMaterial(material,axis,viewDir,visible,fog,haze),1.0);
+        pixel=vec4(shadeMaterial(material,axis,viewDir,visible,fog,haze),auditAlpha);
         return;
     }
 #endif
     vec3 rgb = material * ambient + visible * (material * direct * facing + reflection);
-    pixel = vec4(mix(rgb, haze, fog),1.0);
+    pixel = vec4(mix(rgb, haze, fog),auditAlpha);
 }

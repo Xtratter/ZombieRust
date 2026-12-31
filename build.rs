@@ -33,6 +33,11 @@ fn main() {
         ("course.frag", "hybrid.frag"),
         ("course.frag", "pcss.frag"),
         ("course.frag", "pbr-course.frag"),
+        ("course.frag", "pbr-wall-course.frag"),
+        ("course.frag", "pbr-wall-shadowed.frag"),
+        ("course.frag", "pbr-wall-pcss.frag"),
+        ("course.frag", "pbr-wall-adaptive.frag"),
+        ("course.frag", "pbr-wall-hybrid.frag"),
         ("course.frag", "pbr-shadowed.frag"),
         ("course.frag", "pbr-pcss.frag"),
         ("course.frag", "pbr-hybrid.frag"),
@@ -57,7 +62,13 @@ fn main() {
             compiler.arg("-DPBR=1");
         }
         let output_name = binary;
-        let binary = binary_name.strip_prefix("rc1-").unwrap_or(binary_name);
+        let binary = if let Some(binary) = binary_name.strip_prefix("wall-") {
+            compiler.arg("-DWALL_AUDIT=1");
+            binary
+        } else {
+            binary_name
+        };
+        let binary = binary.strip_prefix("rc1-").unwrap_or(binary);
         let binary = binary.strip_prefix("rc2-").unwrap_or(binary);
         if name == "rc2-course.frag" || binary.starts_with("early-") {
             compiler.arg("-DEARLY=1");
