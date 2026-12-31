@@ -360,28 +360,10 @@ impl Scene {
             );
         };
         for i in 0..2 {
-            let shoe = rig.feet[i];
-            let leg = rig.leg(pose, pelvis, i);
-            for (j, pair) in leg.windows(2).enumerate() {
-                let delta = pair[0] - pair[1];
-                let axis = delta.normalize_or_zero();
-                let forward = heading * Vec3::Z;
-                let right = axis.cross(forward).normalize_or_zero();
-                let rot = Quat::from_mat3(&glam::Mat3::from_cols(right, axis, right.cross(axis)));
-                let width = if j == 0 { 0.18 } else { 0.165 };
-                part(
-                    (pair[0] + pair[1]) * 0.5,
-                    rot,
-                    vec3(width, delta.length() + 0.055 * h, 0.19),
-                    DARK,
-                );
+            for (j, limb) in rig.leg_parts(pose, pelvis, i).into_iter().enumerate() {
+                let color = if j == 2 { vec3(0.12, 0.15, 0.17) } else { DARK };
+                part(limb.center, limb.rotation, limb.half * 2., color);
             }
-            part(
-                shoe.sole + shoe.rotation * Vec3::Y * (0.09 * h),
-                shoe.rotation,
-                vec3(0.19, 0.18 * h, 0.36),
-                vec3(0.12, 0.15, 0.17),
-            );
             let sign = i as f32 * 2. - 1.;
             let swing = heading * Quat::from_rotation_x(rig.arm_swing * sign);
             let shoulder = pelvis + heading * (vec3(sign * 0.32, 1.39, 0.) * scale);

@@ -2,6 +2,7 @@ mod adaptive;
 mod atmosphere;
 mod benchmark;
 mod dialog;
+mod gait_replay;
 mod input;
 mod level;
 mod metrics;

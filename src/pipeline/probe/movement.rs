@@ -214,3 +214,94 @@ fn gpu_movement_cost() {
         }
     }
 }
+
+#[test]
+#[ignore = "Синхронный ролик К3.018 для сравнения исходной и новой походки"]
+fn gpu_gait_clip() {
+    use crate::{gait_replay, sim::Command};
+    let dir = std::path::PathBuf::from(std::env::var_os("ZR_CAPTURE_DIR").unwrap());
+    let mut gpu = setup(640, 288);
+    let mut ffmpeg = std::process::Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "rawvideo",
+            "-pixel_format",
+            "rgba",
+            "-video_size",
+            "640x288",
+            "-framerate",
+            "24",
+            "-i",
+            "-",
+            "-an",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "23",
+        ])
+        .arg(dir.join("gait.mp4"))
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stream = ffmpeg.stdin.take().unwrap();
+    let peak = std::env::var("ZR_GAIT_PEAK")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(57)
+        .clamp(12, 144);
+    for clip in 0..5 {
+        let mut p = if clip == 4 {
+            scenarios::spawn(&gpu.level, 2)
+        } else {
+            gait_replay::origin(&gpu.level, 20. / 9.)
+        };
+        let mut motion = Animator::default();
+        let range = match clip {
+            0 => 26..156, // Лицом к камере, включая реверс.
+            1 => 58..145,
+            2 => 34..117,
+            3 => peak.saturating_sub(10)..peak + 11,
+            _ => 6..46,
+        };
+        for tick in 0..range.end {
+            let cmd = match clip {
+                1 => Command {
+                    stick: Vec2::Y * 0.6666,
+                    ..Default::default()
+                },
+                2 => Command {
+                    stick: vec2(0.466, 0.466),
+                    ..Default::default()
+                },
+                4 => scenarios::command(2, tick as u64),
+                _ => gait_replay::command(tick),
+            };
+            let old = p.pose;
+            let y = p.velocity.y;
+            p.step(&gpu.level, cmd);
+            motion.step(&gpu.level, old, y, &p, Options::ON, false);
+            if !range.contains(&tick) || (clip < 3 && tick * 24 / 60 == (tick + 1) * 24 / 60) {
+                continue;
+            }
+            let view = match clip {
+                0 | 3 => camera(p.pose, vec3(0., 0.15, 2.1)),
+                1 => camera(p.pose, vec3(-2.2, 0.12, 0.)),
+                2 => p.pose,
+                _ => camera(p.pose, vec3(-2.15, 0.2, 0.98)),
+            };
+            let rig = motion.sample(&gpu.level, p.pose, 1.);
+            stream
+                .write_all(&image(&mut gpu, p.pose, view, rig, Shadows::Fast))
+                .unwrap();
+        }
+    }
+    drop(stream);
+    assert!(ffmpeg.wait().unwrap().success());
+}

@@ -3,6 +3,11 @@ use crate::{
     level::{Level, MAX_SLOPE},
     sim::{DT, Player, Pose, STAND},
 };
+mod parts;
+pub(crate) use parts::Part;
+#[cfg(test)]
+mod check;
+
 use glam::{Quat, Vec2, Vec3, Vec3Swizzles, vec3};
 
 const WIDTH: f32 = 0.095;
