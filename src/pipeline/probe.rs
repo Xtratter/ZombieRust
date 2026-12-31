@@ -12,6 +12,7 @@ use glam::{Mat4, Vec2, Vec3, vec2, vec3};
 pub(super) mod cluster;
 mod daylight;
 mod lighting;
+mod movement;
 mod reflections;
 mod ui;
 const SIDE: u32 = 768;
@@ -41,6 +42,8 @@ struct Probe {
     scene: Scene,
     fixture: Option<crate::trace::Tree>,
     inspect: bool,
+    movement: Option<crate::movement::Rig>,
+    prepare_movement: std::time::Duration,
     use_pose_pitch: bool,
     ui_mode: Option<Mode>,
     overlay: Vec<crate::scene::Vertex>,
@@ -229,6 +232,8 @@ impl Probe {
                 scene,
                 fixture: None,
                 inspect: false,
+                movement: None,
+                prepare_movement: std::time::Duration::ZERO,
                 use_pose_pitch: false,
                 ui_mode: None,
                 overlay: Vec::new(),
@@ -358,8 +363,9 @@ impl Probe {
             sun,
         );
         assert_eq!(g.shadow.is_some(), mode != Shadows::Off, "{}", g.status());
+        let prepare = std::time::Instant::now();
         let fixed = self.scene.static_count();
-        self.scene.update_view(
+        self.scene.update_visual(
             pose,
             &Input::default(),
             Layout::new(
@@ -368,6 +374,7 @@ impl Probe {
                 Vec2::ZERO,
             ),
             self.inspect,
+            self.movement,
         );
         self.scene.add_overlay(&self.overlay);
         let (data, nodes) = self.scene.data();
@@ -380,9 +387,10 @@ impl Probe {
         } else {
             data.iter().position(|v| v.normal == [0.; 3]).unwrap()
         };
-        g.set_soles(&self.level, (!self.inspect).then_some(pose));
+        g.set_soles(&self.level, (!self.inspect).then_some(pose), self.movement);
         g.upload(d, data, nodes, self.ui_mode.unwrap_or(Mode::K3), fixed)
             .unwrap();
+        self.prepare_movement = prepare.elapsed();
         unsafe {
             d.reset_fences(&[self.fence]).unwrap();
             d.begin_command_buffer(
@@ -1523,6 +1531,22 @@ fn gpu_geometry_intersections() {
         );
         assert!(pixel(&frame, vec2(0.3, -0.3))[0] < 70);
         assert!(pixel(&frame, vec2(0.3, 0.3))[0] > 90);
+        let tilted = Solid {
+            min: vec3(-0.15, 0., -0.8),
+            max: vec3(0.15, 0.3, 0.8),
+            rise: 0.,
+            color: Vec3::ONE,
+        };
+        let frame = capture(
+            &mut gpu,
+            Node::oriented_cuboid(
+                tilted,
+                glam::Quat::from_rotation_x(0.25),
+                center + Vec3::Y * 1.1,
+            ),
+        );
+        assert!(pixel(&frame, vec2(0., 0.4))[0] < 70);
+        assert!(pixel(&frame, vec2(0.5, 0.4))[0] > 90);
         let ground = Solid {
             min: vec3(-1., -0.3, -1.),
             max: vec3(1., 0., 1.),

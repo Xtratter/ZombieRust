@@ -33,6 +33,7 @@ pub struct Settings {
     pub local: bool,
     pub bounce: Light,
     pub contact: Light,
+    pub movement: crate::movement::Options,
     pub intensity: u8,
     pub enabled: bool,
     pub mask: u16,
@@ -56,6 +57,7 @@ impl Default for Settings {
             local: false,
             bounce: Light::default(),
             contact: Light::default(),
+            movement: crate::movement::Options::default(),
             intensity: 4,
             enabled: true,
             mask: 0x1ff,
@@ -121,14 +123,16 @@ impl Settings {
         let rate = fields.next()?.parse().ok()?;
         let shadows = match version {
             "v1" => Shadows::default(),
-            "v2" | "v3" | "v4" | "v5" | "v6" | "v7" | "v8" | "v9" | "v10" => match fields.next()? {
-                "0" => Shadows::Off,
-                "1" => Shadows::Eco,
-                "2" => Shadows::Quality,
-                "3" => Shadows::Ray,
-                "4" if version != "v2" => Shadows::Adaptive,
-                _ => return None,
-            },
+            "v2" | "v3" | "v4" | "v5" | "v6" | "v7" | "v8" | "v9" | "v10" | "v11" => {
+                match fields.next()? {
+                    "0" => Shadows::Off,
+                    "1" => Shadows::Eco,
+                    "2" => Shadows::Quality,
+                    "3" => Shadows::Ray,
+                    "4" if version != "v2" => Shadows::Adaptive,
+                    _ => return None,
+                }
+            }
             _ => return None,
         };
         let mut options = Options::default();
@@ -139,7 +143,7 @@ impl Settings {
         };
         if matches!(
             version,
-            "v3" | "v4" | "v5" | "v6" | "v7" | "v8" | "v9" | "v10"
+            "v3" | "v4" | "v5" | "v6" | "v7" | "v8" | "v9" | "v10" | "v11"
         ) {
             options = Options {
                 target: fields.next()?.parse().ok()?,
@@ -161,22 +165,25 @@ impl Settings {
                 return None;
             }
         }
-        let (pbr, normals) = if matches!(version, "v4" | "v5" | "v6" | "v7" | "v8" | "v9" | "v10") {
+        let (pbr, normals) = if matches!(
+            version,
+            "v4" | "v5" | "v6" | "v7" | "v8" | "v9" | "v10" | "v11"
+        ) {
             (boolean(fields.next()?)?, boolean(fields.next()?)?)
         } else {
             (true, true)
         };
-        let effects = if matches!(version, "v5" | "v6" | "v7" | "v8" | "v9" | "v10") {
+        let effects = if matches!(version, "v5" | "v6" | "v7" | "v8" | "v9" | "v10" | "v11") {
             fields.next()?.parse().ok()?
         } else {
             15
         };
-        let labels = if matches!(version, "v6" | "v7" | "v8" | "v9" | "v10") {
+        let labels = if matches!(version, "v6" | "v7" | "v8" | "v9" | "v10" | "v11") {
             boolean(fields.next()?)?
         } else {
             false
         };
-        let atmosphere = if matches!(version, "v7" | "v8" | "v9" | "v10") {
+        let atmosphere = if matches!(version, "v7" | "v8" | "v9" | "v10" | "v11") {
             let item = crate::atmosphere::Atmosphere {
                 enabled: boolean(fields.next()?)?,
                 coverage: fields.next()?.parse().ok()?,
@@ -194,18 +201,18 @@ impl Settings {
         } else {
             Default::default()
         };
-        let scale = if matches!(version, "v8" | "v9" | "v10") {
+        let scale = if matches!(version, "v8" | "v9" | "v10" | "v11") {
             fields.next()?.parse().ok()?
         } else {
             0
         };
-        let (local, intensity) = if matches!(version, "v9" | "v10") {
+        let (local, intensity) = if matches!(version, "v9" | "v10" | "v11") {
             (boolean(fields.next()?)?, fields.next()?.parse().ok()?)
         } else {
             (false, 4)
         };
         let mut light = || {
-            if version != "v10" {
+            if !matches!(version, "v10" | "v11") {
                 return Some(Light::default());
             }
             let enabled = boolean(fields.next()?)?;
@@ -214,6 +221,14 @@ impl Settings {
         };
         let bounce = light()?;
         let contact = light()?;
+        let movement = if version == "v11" {
+            crate::movement::Options {
+                gait: boolean(fields.next()?)?,
+                feet: boolean(fields.next()?)?,
+            }
+        } else {
+            Self::default().movement
+        };
         if !(1..=4).contains(&intensity)
             || scale > 2
             || effects > 15
@@ -228,6 +243,7 @@ impl Settings {
             local,
             bounce,
             contact,
+            movement,
             intensity,
             enabled,
             mask,
@@ -250,7 +266,7 @@ impl Settings {
         fs::write(
             &temp,
             format!(
-                "v10 {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+                "v11 {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
                 self.enabled as u8,
                 self.mask,
                 self.size,
@@ -282,7 +298,9 @@ impl Settings {
                 self.bounce.enabled as u8,
                 self.bounce.power,
                 self.contact.enabled as u8,
-                self.contact.power
+                self.contact.power,
+                self.movement.gait as u8,
+                self.movement.feet as u8
             ),
         )?;
         fs::rename(temp, path)
@@ -451,4 +469,24 @@ fn lighting_migration_preserves_local_and_strengths() {
     for invalid in [" 1 0 0 4", " 1 5 1 1", " 2 1 0 2", " 1 1 1", " 0 4 1 4 1"] {
         assert!(Settings::parse(&(prefix.clone() + invalid)).is_none());
     }
+}
+
+#[test]
+fn movement_settings_keep_v10_light_and_profile() {
+    let v10 = "v10 1 511 1 2 0 0 4 2 1 1 1 1 1 2 0 0 1 1 15 1 1 3 2 1 1 2 1 3 1 2 0 3";
+    let mut m = Settings::parse(v10).unwrap();
+    assert!(m.local && m.bounce.enabled && !m.contact.enabled);
+    assert_eq!(
+        (m.intensity, m.bounce.power, m.contact.power, m.scale),
+        (3, 2, 3, 2)
+    );
+    assert_eq!(m.movement, Settings::default().movement);
+    m.movement.gait = !m.movement.gait;
+    let path = std::env::temp_dir().join(format!("zr-movement-{}.test", std::process::id()));
+    m.save(&path).unwrap();
+    assert_eq!(Settings::load(&path), m);
+    fs::remove_file(path).unwrap();
+    let prefix = v10.replacen("v10", "v11", 1);
+    assert!(Settings::parse(&(prefix.clone() + " 0 2")).is_none());
+    assert!(Settings::parse(&(prefix + " 0 1")).is_some());
 }

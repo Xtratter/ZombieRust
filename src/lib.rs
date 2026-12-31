@@ -6,6 +6,7 @@ mod input;
 mod level;
 mod metrics;
 mod monitor;
+mod movement;
 mod pipeline;
 #[cfg(test)]
 mod replay;
@@ -43,6 +44,7 @@ struct Game {
     other_scene: Scene,
     player: Player,
     previous: Pose,
+    motion: movement::Animator,
     return_player: Option<Player>,
     inspection: Option<bool>,
     sequence: bool,
@@ -137,6 +139,7 @@ impl Game {
             state: State::default(),
             window: window::Window::default(),
             previous: player.pose,
+            motion: Default::default(),
             return_player: None,
             inspection: None,
             sequence: false,
@@ -213,6 +216,7 @@ impl Game {
         // Пересоздание swapchain в активном окне не является паузой.
         // Сохраняем дробный остаток шага даже при повторных ошибках WSI.
         if was_active != self.state.active() {
+            self.motion.sync();
             self.clock.pause();
             self.last_tick = None;
             self.previous = self.player.pose;
@@ -281,6 +285,7 @@ impl Game {
                         next.profile = self.player.profile;
                         next.pose = scene::workshop::overview(&self.level, self.player.aspect);
                         self.return_player = Some(std::mem::replace(&mut self.player, next));
+                        self.motion.reset();
                         self.monitor.close();
                         self.previous = self.player.pose;
                         self.last_tick = None;
@@ -288,6 +293,7 @@ impl Game {
                         return;
                     };
                     self.player = player;
+                    self.motion.reset();
                     self.previous = self.player.pose;
                     self.last_tick = None;
                     self.monitor.close();
@@ -370,6 +376,7 @@ impl Game {
                     self.adaptive.reset(self.monitor.options());
                     self.pacer.reset();
                 }
+                Some(Choice::Gait | Choice::FootPlacement) => self.motion.reset(),
                 Some(Choice::Close) => {
                     self.monitor.close();
                     self.clear_input();
@@ -426,6 +433,7 @@ impl Game {
     }
 
     fn toggle_view(&mut self) {
+        self.motion.reset();
         if let Some(saved) = self.return_player.take() {
             self.player = saved;
             self.previous = self.player.pose;
@@ -504,6 +512,7 @@ impl Game {
         );
         self.monitor.open();
         self.clear_input();
+        self.motion.sync();
         self.previous = self.player.pose;
         self.last_tick = None;
         self.clock.pause();
@@ -762,7 +771,18 @@ impl Game {
             if cmd.stick != Vec2::ZERO {
                 self.moving_ticks += 1;
             }
+            let velocity_y = self.player.velocity.y;
             self.player.step(&self.level, cmd);
+            if self.scene.mode == scene::Mode::K3 {
+                self.motion.step(
+                    &self.level,
+                    self.previous,
+                    velocity_y,
+                    &self.player,
+                    self.monitor.movement(),
+                    cmd.reset,
+                );
+            }
             if cmd.reset {
                 self.previous = self.player.pose;
             }
@@ -791,7 +811,19 @@ impl Game {
         };
         let mode = self.scene.mode;
         let static_count = self.scene.static_count();
-        if inspect {
+        let rig = if mode == scene::Mode::K3
+            && !inspect
+            && self.benchmark.is_none()
+            && self.monitor.movement().enabled()
+        {
+            self.motion.sample(&self.level, pose, self.clock.alpha())
+        } else {
+            None
+        };
+        if rig.is_some() {
+            self.scene
+                .update_visual(pose, &self.input, self.layout, false, rig);
+        } else if inspect {
             self.scene.update_view(pose, &self.input, self.layout, true);
         } else {
             self.scene
@@ -843,7 +875,7 @@ impl Game {
         } else {
             [0; 2]
         };
-        renderer.indirect(strengths, &self.level, (!inspect).then_some(pose));
+        renderer.indirect(strengths, &self.level, (!inspect).then_some(pose), rig);
         renderer.materials(mode == scene::Mode::K3 && pbr, normals, effects);
         renderer.lighting(shadows, self.monitor.sun);
         renderer.temporal(options.temporal && !reduced && !self.monitor.menu);

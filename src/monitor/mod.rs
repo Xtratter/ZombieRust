@@ -23,7 +23,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: &str = "0.3.8-K3 #013";
+const VERSION: &str = "0.3.9-K3 #014";
 
 #[derive(Default)]
 struct Rate {
@@ -364,6 +364,8 @@ impl Monitor {
             Choice::Materials => self.settings.pbr ^= true,
             Choice::Normals => self.settings.normals ^= true,
             Choice::Effect(bit) => self.settings.effects ^= bit,
+            Choice::Gait => self.settings.movement.gait ^= true,
+            Choice::FootPlacement => self.settings.movement.feet ^= true,
             Choice::Bounce => self.settings.bounce.enabled ^= true,
             Choice::Contact => self.settings.contact.enabled ^= true,
             Choice::BouncePower => adjust(&mut self.settings.bounce.power, 1, 4),
@@ -513,6 +515,10 @@ impl Monitor {
 
     pub fn atmosphere(&self) -> crate::atmosphere::Atmosphere {
         self.settings.atmosphere
+    }
+
+    pub fn movement(&self) -> crate::movement::Options {
+        self.settings.movement
     }
 
     pub fn indirect(&self) -> [u8; 2] {
@@ -769,6 +775,7 @@ impl Monitor {
         use Choice::*;
         let (page, section) = match key {
             Close => return vec![Action::Close],
+            Gait | FootPlacement => (Page::Game, Some(Page::Movement)),
             View | Brake | Inspect | Steel | Workshop | Labels => (Page::Game, None),
             Setting(_) | Scale | Reset | ResetUi => (Page::Interface, None),
             Diagnostics | Last | Short | Long | Journal => (Page::Diagnostics, None),
@@ -868,5 +875,32 @@ fn lighting_menu_steps_and_reset_at_both_scales() {
             assert_eq!(m.indirect(), expected);
         }
         assert_eq!(m.settings, before);
+    }
+}
+
+#[test]
+fn movement_menu_keeps_independent_settings() {
+    for scale in [0, 2] {
+        let mut m = Monitor::new(None);
+        m.settings.scale = scale;
+        let l = Layout::new(vec2(2400., 1080.), vec2(80., 16.), vec2(48., 24.)).density(2.);
+        m.open();
+        for action in [
+            Action::Open(Page::Game),
+            Action::Open(Page::Movement),
+            Action::Apply(Choice::Gait),
+            Action::Apply(Choice::FootPlacement),
+        ] {
+            let at = m.center(l, action);
+            m.touch(l, Touch::Down, 1, at);
+            m.touch(l, Touch::Up, 1, at);
+            if action == Action::Apply(Choice::Gait) {
+                assert_ne!(m.movement().gait, m.movement().feet);
+            }
+        }
+        let current = m.movement();
+        assert_eq!(current.gait, current.feet);
+        assert_ne!(current, Settings::default().movement);
+        assert_eq!(m.settings.scale, scale);
     }
 }

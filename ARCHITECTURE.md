@@ -4,11 +4,11 @@ Android NativeActivity → `src/lib.rs` (`android_main`, Game, цикл кадр
 
 | Задача | Путь и связи |
 |---|---|
-| Управление и движение | `input.rs` → `sim.rs` (Player, Pose, шаг, камера) → `level.rs` (Solid, опоры). `replay.rs` для повторов. |
-| Мир | `scene.rs` (Scene, Vertex, герой, К2/К3) → `scene/yard.rs`, `scene/workshop.rs`. `trace.rs` строит дерево для лучей. |
+| Управление и движение | `input.rs` → `sim.rs` (Player, Pose, шаг, камера) → `level.rs` (Solid, опоры). `movement.rs` строит визуальную позу на фиксированном шаге. `replay.rs` для повторов. |
+| Мир | `scene.rs` (Scene, Vertex, герой, К2/К3) → `scene/yard.rs`, `scene/workshop.rs`. `trace.rs` строит дерево для лучей. Поза ног общая для меша, теней и контактов. |
 | Тени | `sun.rs` → `pipeline/shadow.rs`, `mask.rs` → `shaders/sun.vert`, `rays.frag`, `course.frag`. |
 | Материалы и свет | `pipeline/material.rs` (ресурсы и специализация), `wear.rs`, `environment.rs`, `lighting.rs` (сетка навеса, контакты). `atmosphere.rs` → `shaders/atmosphere.glsl`. `course.vert` и `course.frag` подключают `materials.glsl`. |
 | Интерфейс | `monitor/mod.rs` → `monitor/menu.rs`, `settings.rs`, `hardware.rs`. `pipeline/hud.rs`, `shaders/hud.*`, `assets/fonts`. `dialog.rs` и `window.rs` для Android. |
 | Измерения | `benchmark.rs`, `metrics.rs`, `timing.rs`, `adaptive.rs`, `verify.rs`. Различай GPU, DISPLAY, SUBMIT и FENCE. |
 
-Тесты рядом с кодом (`#[test]`). Внеоконный Vulkan в `src/pipeline/probe.rs` и `probe/{lighting,reflections,daylight,ui,cluster}.rs`, отдельные прогоны `--ignored`. Команды и условия испытаний в [05_QA.md](05_QA.md). Сборка через `tools/build-android.sh`. Упаковка и ротация по [REPORTS.md](REPORTS.md).
+Тесты рядом с кодом (`#[test]`). Внеоконный Vulkan в `src/pipeline/probe.rs` и `probe/{movement,lighting,reflections,daylight,ui,cluster}.rs`, отдельные прогоны `--ignored`. Команды и условия испытаний в [05_QA.md](05_QA.md). Сборка через `tools/build-android.sh`. Упаковка и ротация по [REPORTS.md](REPORTS.md).

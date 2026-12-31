@@ -141,7 +141,7 @@ vec3 reflectedLight(vec3 ambient, vec3 albedo, float metal, vec3 normal) {
 
 layout(set=2,binding=6,std140) uniform FootContact {
     vec4 sole[2];
-    vec4 direction;
+    vec4 frame[2];
 } feet;
 
 float contactOcclusion(vec3 normal) {
@@ -153,12 +153,12 @@ float contactOcclusion(vec3 normal) {
         contact *= 1.0 - smoothstep(0.025, 0.25, world.y);
     }
     if (normal.y > 0.45 && distance(world.xz, view.focus) < 0.65) {
-        vec2 forward = feet.direction.xy;
-        vec2 right = vec2(forward.y, -forward.x);
         for (int i = 0; i < 2; ++i) {
+            vec2 forward = feet.frame[i].xy;
+            vec2 right = vec2(forward.y, -forward.x);
             vec4 shoe = feet.sole[i];
             vec2 delta = world.xz - shoe.xy;
-            float height = shoe.z + feet.direction[2+i] * delta.y;
+            float height = shoe.z + dot(feet.frame[i].zw, delta);
             float support = 1.0 - smoothstep(0.025, 0.065, abs(world.y - height));
             vec2 local = abs(vec2(dot(delta, right), dot(delta, forward)));
             vec2 outside = max(local - vec2(0.095, 0.18), vec2(0.0));

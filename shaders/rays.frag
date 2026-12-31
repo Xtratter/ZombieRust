@@ -34,6 +34,19 @@ bool hitBox(Node node, vec3 origin, vec3 d) {
     return span.x > 0.0001 && span.x <= span.y;
 }
 
+vec3 rotateByQuaternion(vec4 q, vec3 v) {
+    vec3 t = 2.0 * cross(q.xyz,v);
+    return v + q.w*t + cross(q.xyz,t);
+}
+
+bool hitOrientedBox(Node node, vec3 origin, vec3 d) {
+    vec4 inverse = vec4(-node.c.xyz,node.c.w);
+    vec3 p = rotateByQuaternion(inverse,origin-node.a.xyz);
+    vec3 ray = rotateByQuaternion(inverse,d);
+    vec2 span = intersection(-node.b.xyz,node.b.xyz,p,reciprocal(ray));
+    return span.x > 0.0001 && span.x <= span.y;
+}
+
 bool hitTriangle(Node node, vec3 origin, vec3 d) {
     vec3 p = cross(d,node.c.xyz);
     float det = dot(node.b.xyz,p);
@@ -98,7 +111,8 @@ float traceSun(vec3 p, vec3 normal) {
                 }
                 if(samples==2) ray=direction+radius*(basis[0]+basis[1])*(j==0?-0.5:0.5);
 #endif
-                bool hit=hi.w==1.0 ? hitBox(leaf,origin,ray) : hitTriangle(leaf,origin,ray);
+                bool hit=hi.w==1.0 ? hitBox(leaf,origin,ray) :
+                    (hi.w==3.0 ? hitOrientedBox(leaf,origin,ray) : hitTriangle(leaf,origin,ray));
                 if(hit) hits|=bit;
             }
             if(hits==((1u<<uint(samples))-1u)) return 0.0;

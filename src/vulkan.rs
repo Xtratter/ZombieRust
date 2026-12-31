@@ -563,9 +563,10 @@ impl Renderer {
         strengths: [u8; 2],
         level: &crate::level::Level,
         pose: Option<crate::sim::Pose>,
+        rig: Option<crate::movement::Rig>,
     ) {
         [self.graphics.bounce, self.graphics.contact] = strengths;
-        self.graphics.set_soles(level, pose);
+        self.graphics.set_soles(level, pose, rig);
     }
 
     pub fn reflection(&mut self, value: u8) {

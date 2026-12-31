@@ -37,6 +37,22 @@ impl Node {
         }
     }
 
+    // Для подвижных частей с наклоном c хранит полный кватернион.
+    pub fn oriented_cuboid(s: Solid, rot: Quat, offset: Vec3) -> Self {
+        let center = rot * ((s.min + s.max) * 0.5) + offset;
+        let half = (s.max - s.min) * 0.5;
+        let extent = (rot * Vec3::X).abs() * half.x
+            + (rot * Vec3::Y).abs() * half.y
+            + (rot * Vec3::Z).abs() * half.z;
+        Self {
+            lo: (center - extent).extend(0.).to_array(),
+            hi: (center + extent).extend(3.).to_array(),
+            a: center.extend(0.).to_array(),
+            b: half.extend(0.).to_array(),
+            c: rot.to_array(),
+        }
+    }
+
     pub fn triangle(a: Vec3, b: Vec3, c: Vec3) -> Self {
         Self {
             lo: (a.min(b).min(c) - Vec3::splat(0.0001))

@@ -357,10 +357,18 @@ impl Graphics {
         &self.status
     }
 
-    pub fn set_soles(&mut self, level: &crate::level::Level, pose: Option<crate::sim::Pose>) {
+    pub fn set_soles(
+        &mut self,
+        level: &crate::level::Level,
+        pose: Option<crate::sim::Pose>,
+        rig: Option<crate::movement::Rig>,
+    ) {
         if self.contact != 0 {
-            self.soles =
-                pose.map_or_else(Default::default, |p| lighting::Soles::from_pose(level, p));
+            self.soles = if let Some(rig) = rig {
+                lighting::Soles::from_rig(rig)
+            } else {
+                pose.map_or_else(Default::default, |p| lighting::Soles::from_pose(level, p))
+            };
         }
     }
 

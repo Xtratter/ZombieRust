@@ -227,9 +227,12 @@ impl Scene {
             && matches!(self.material, Material::Steel | Material::Hero)
             || self.material as u32 >= 12;
         if cast && b.rise == 0. {
-            self.tree
-                .leaves
-                .push(crate::trace::Node::cuboid(b, rot, offset));
+            let node = if rot.x == 0. && rot.z == 0. {
+                crate::trace::Node::cuboid(b, rot, offset)
+            } else {
+                crate::trace::Node::oriented_cuboid(b, rot, offset)
+            };
+            self.tree.leaves.push(node);
         }
         let first = self.vertices.len();
         let mut points = [
@@ -272,7 +275,11 @@ impl Scene {
         (&self.vertices, &self.tree.nodes)
     }
 
-    fn mannequin(&mut self, pose: Pose) {
+    fn mannequin(&mut self, pose: Pose, rig: Option<crate::movement::Rig>) {
+        if let Some(rig) = rig {
+            self.animated_mannequin(pose, rig);
+            return;
+        }
         let rot = Quat::from_rotation_y(pose.yaw);
         let scale = vec3(1., pose.height / 1.78, 1.);
         let jacket = vec3(0.13, 0.76, 0.70);
@@ -311,6 +318,82 @@ impl Scene {
             part(vec3(0., 1.66, 0.16), vec3(0.30, 0.10, 0.06), DARK);
         }
         if hidden {
+            for v in self.vertices.iter_mut().rev().take(72) {
+                v.material = Material::HiddenHead as u32;
+            }
+        }
+    }
+
+    fn animated_mannequin(&mut self, pose: Pose, rig: crate::movement::Rig) {
+        let heading = Quat::from_rotation_y(pose.yaw);
+        let h = pose.height / crate::sim::STAND;
+        let scale = vec3(1., h, 1.);
+        let pelvis = rig.pelvis(pose);
+        let jacket = vec3(0.13, 0.76, 0.70);
+        let mut part = |origin: Vec3, rotation: Quat, size: Vec3, color: Vec3| {
+            let half = size * 0.5;
+            self.box_faces(
+                Solid {
+                    min: -half,
+                    max: half,
+                    rise: 0.,
+                    color,
+                },
+                rotation,
+                origin,
+            );
+        };
+        for i in 0..2 {
+            let shoe = rig.feet[i];
+            let leg = rig.leg(pose, pelvis, i);
+            for (j, pair) in leg.windows(2).enumerate() {
+                let delta = pair[0] - pair[1];
+                let axis = delta.normalize_or_zero();
+                let forward = heading * Vec3::Z;
+                let right = axis.cross(forward).normalize_or_zero();
+                let rot = Quat::from_mat3(&glam::Mat3::from_cols(right, axis, right.cross(axis)));
+                let width = if j == 0 { 0.18 } else { 0.165 };
+                part(
+                    (pair[0] + pair[1]) * 0.5,
+                    rot,
+                    vec3(width, delta.length() + 0.055 * h, 0.19),
+                    DARK,
+                );
+            }
+            part(
+                shoe.sole + shoe.rotation * Vec3::Y * (0.09 * h),
+                shoe.rotation,
+                vec3(0.19, 0.18 * h, 0.36),
+                vec3(0.12, 0.15, 0.17),
+            );
+            let sign = i as f32 * 2. - 1.;
+            let swing = heading * Quat::from_rotation_x(rig.arm_swing * sign);
+            let shoulder = pelvis + heading * (vec3(sign * 0.32, 1.39, 0.) * scale);
+            part(
+                shoulder - swing * Vec3::Y * (0.29 * h),
+                swing,
+                vec3(0.15, 0.62 * h, 0.21),
+                jacket,
+            );
+        }
+        for (origin, size, color) in [
+            (vec3(0., 1.15, 0.), vec3(0.48, 0.64, 0.29), jacket),
+            (vec3(0., 1.15, -0.16), vec3(0.29, 0.30, 0.07), STRIPE),
+            (
+                vec3(0., 1.62, 0.),
+                vec3(0.29, 0.32, 0.30),
+                vec3(0.82, 0.69, 0.53),
+            ),
+            (vec3(0., 1.66, 0.16), vec3(0.30, 0.10, 0.06), DARK),
+        ] {
+            part(
+                pelvis + heading * (origin * scale),
+                heading,
+                size * scale,
+                color,
+            );
+        }
+        if pose.hide_head {
             for v in self.vertices.iter_mut().rev().take(72) {
                 v.material = Material::HiddenHead as u32;
             }
@@ -363,12 +446,23 @@ impl Scene {
         layout: Layout,
         inspect: bool,
     ) -> &[Vertex] {
+        self.update_visual(pose, input, layout, inspect, None)
+    }
+
+    pub fn update_visual(
+        &mut self,
+        pose: Pose,
+        input: &Input,
+        layout: Layout,
+        inspect: bool,
+        rig: Option<crate::movement::Rig>,
+    ) -> &[Vertex] {
         self.vertices.truncate(self.static_count);
         if self.mode == Mode::K3 {
             self.material = Material::Hero;
         }
         if !inspect {
-            self.mannequin(pose);
+            self.mannequin(pose, rig.filter(|_| self.mode == Mode::K3));
         }
         self.tree.update(pose.feet);
         self.material = Material::Classic;

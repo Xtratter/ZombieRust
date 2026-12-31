@@ -59,23 +59,37 @@ fn canopy_coverage_and_boundary() {
     assert_eq!(grid, bake());
 }
 
-// std140. Две опоры в координатах двора и направление подошв с уклонами.
+// std140. Центры подошв, направление и градиент плоскости каждой стопы.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct Soles {
     feet: [[f32; 4]; 2],
-    direction: [f32; 4],
+    frame: [[f32; 4]; 2],
 }
 
 impl Soles {
+    pub fn from_rig(rig: crate::movement::Rig) -> Self {
+        let feet = rig
+            .feet
+            .map(|foot| foot.sole.extend(f32::from(foot.planted)).to_array());
+        let frame = rig.feet.map(|foot| {
+            let normal = foot.rotation * glam::Vec3::Y;
+            let heading = (foot.rotation * glam::Vec3::Z).xz().normalize_or_zero();
+            [
+                heading.x,
+                heading.y,
+                -normal.x / normal.y.max(0.1),
+                -normal.z / normal.y.max(0.1),
+            ]
+        });
+        Self { feet, frame }
+    }
+
     pub fn from_pose(level: &Level, pose: crate::sim::Pose) -> Self {
         let (s, c) = pose.yaw.sin_cos();
         let forward = vec2(s, c);
         let right = vec2(c, -s);
-        let mut data = Self {
-            direction: [s, c, 0., 0.],
-            ..Default::default()
-        };
+        let mut data = Self::default();
         for (i, sign) in [-1., 1.].into_iter().enumerate() {
             let p = pose.feet.xz() + right * (sign * 0.115) + forward * 0.07;
             let mut height = 0.;
@@ -93,7 +107,7 @@ impl Soles {
             let gap = (pose.feet.y - height).abs();
             let t = (1. - gap / 0.24).clamp(0., 1.);
             data.feet[i] = [p.x, p.y, height, t * t * (3. - 2. * t)];
-            data.direction[2 + i] = slope;
+            data.frame[i] = [s, c, 0., slope];
         }
         data
     }
@@ -138,7 +152,7 @@ fn soles_follow_supports_and_jump() {
     let level = Level::with_workshop();
     let mut player = Player::new(&level, 20. / 9.);
     let at = |pose| Soles::from_pose(&level, pose);
-    assert_eq!(std::mem::size_of::<Soles>(), 48);
+    assert_eq!(std::mem::size_of::<Soles>(), 64);
     assert_eq!(at(player.pose).feet[0][3], 1.);
     let mut highest = 0.0_f32;
     let mut previous = 1.;
@@ -168,7 +182,7 @@ fn soles_follow_supports_and_jump() {
     assert_eq!(edge.feet[1][3], 0.);
     player.pose.feet = glam::vec3(10., 0.32, 16.);
     let ramp = at(player.pose);
-    assert_eq!(ramp.direction[2], -0.16);
+    assert_eq!(ramp.frame[0][3], -0.16);
     assert!(ramp.feet[0][3] > 0.99);
     assert!(ground_contact(&level, vec2(9.25, -25.58)) > 240);
     assert_eq!(ground_contact(&level, vec2(7., -25.58)), 0);

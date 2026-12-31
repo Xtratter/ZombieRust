@@ -60,6 +60,8 @@ pub enum Choice {
     Intensity,
     ResetLocal,
     Bounce,
+    Gait,
+    FootPlacement,
     BouncePower,
     Contact,
     ContactPower,
@@ -88,6 +90,7 @@ pub(crate) enum Page {
     Materials,
     Sky,
     Lighting,
+    Movement,
     Metrics,
     Pick(Choice),
     Confirm(Choice),
@@ -96,8 +99,8 @@ pub(crate) enum Page {
     Log,
 }
 use Page::{
-    Confirm, Game, Graphics, Interface, Lighting, Log, Metrics, Pick, Quality, Report, Sections,
-    Sky, Test, Tests,
+    Confirm, Game, Graphics, Interface, Lighting, Log, Metrics, Movement, Pick, Quality, Report,
+    Sections, Sky, Test, Tests,
 };
 const ROOTS: [Page; 5] = [Game, Graphics, Interface, Tests, Page::Diagnostics];
 pub(crate) const TESTS: [Choice; 7] = [
@@ -124,6 +127,7 @@ impl Page {
             Page::Materials => "Материалы и отражения",
             Sky => "Атмосфера",
             Lighting => "Освещение",
+            Movement => "Движение",
             Metrics => "Показатели",
             Pick(c) | Confirm(c) | Test(c) => c.name(),
             Report => "Отчёт",
@@ -186,6 +190,8 @@ impl Choice {
             Intensity => "Интенсивность",
             ResetLocal => "Сброс отражений",
             Bounce => "Отражённый свет",
+            Gait => "Походка",
+            FootPlacement => "Подстройка стоп",
             BouncePower => "Сила света",
             Contact => "Контактное затенение",
             ContactPower => "Сила контакта",
@@ -258,6 +264,8 @@ impl Choice {
                 | Intensity
                 | ResetLocal
                 | Bounce
+                | Gait
+                | FootPlacement
                 | BouncePower
                 | Contact
                 | ContactPower
@@ -363,6 +371,8 @@ impl State {
             Effect(bit) => flag(s.effects & bit != 0).into(),
             Local => flag(s.local).into(),
             Bounce => flag(s.bounce.enabled).into(),
+            Gait => flag(s.movement.gait).into(),
+            FootPlacement => flag(s.movement.feet).into(),
             Contact => flag(s.contact.enabled).into(),
             BouncePower => format!("{}%", s.bounce.power * 25),
             ContactPower => format!("{}%", s.contact.power * 25),
@@ -555,6 +565,7 @@ impl Navigation {
             ],
             Sky => &[Atmosphere, Clouds, Wind, Haze, Ambient, ResetSky],
             Lighting => &[Bounce, BouncePower, Contact, ContactPower, ResetLight],
+            Movement => &[Gait, FootPlacement],
             Interface => &[
                 Scale,
                 Setting(0),
@@ -580,6 +591,9 @@ impl Navigation {
             _ => &[],
         };
         match self.page() {
+            Game if state.mode == Mode::K3 => {
+                rows.push(Row::new("Движение", String::new(), Open(Movement)))
+            }
             Sections => {
                 for root in ROOTS {
                     rows.push(Row::new(root.title(), String::new(), Open(root)))
@@ -1132,6 +1146,7 @@ fn menu_buttons_are_separate_and_reachable() {
                     Page::Materials,
                     Sky,
                     Lighting,
+                    Movement,
                     Metrics,
                     Pick(Scale),
                     Confirm(Reset),

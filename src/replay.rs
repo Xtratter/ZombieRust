@@ -848,3 +848,93 @@ fn cold_start_uses_accepted_profile() {
     assert_eq!(p.last_stop.unwrap().ticks, 14);
     assert!((p.last_stop.unwrap().distance - 0.4478).abs() < 0.0001);
 }
+
+#[cfg(test)]
+pub(crate) mod scenarios {
+    use crate::{
+        level::Level,
+        sim::{Command, Player},
+    };
+    use glam::{Vec2, vec2, vec3};
+    pub const NAMES: [&str; 6] = ["floor", "ramp", "steps", "edge", "wall", "jump"];
+
+    pub fn spawn(level: &Level, case: usize) -> Player {
+        let mut p = Player::new(level, 20. / 9.);
+        p.pose.feet = match case {
+            0 | 5 => vec3(-5., 0., -23.),
+            1 => vec3(10., 0., 18.4),
+            2 => vec3(10., 0., 9.9),
+            3 => vec3(11.16, 0.64, 13.6),
+            _ => vec3(-5., 0., 28.9),
+        };
+        if case == 1 {
+            p.pose.yaw = std::f32::consts::PI;
+        }
+        p.camera(level);
+        p
+    }
+
+    pub fn command(case: usize, t: u64) -> Command {
+        let stick = match (case, t) {
+            (0, 0..=69) => vec2(0., 0.54),
+            (0, 100..=139) => vec2(-0.75, 0.),
+            (0, 165..=209) => vec2(0., -0.8),
+            (0, 230..=259) => vec2(0., 1.),
+            (1, 0..=158) => vec2(0., 0.58),
+            (2, 0..=182) => vec2(0., 0.53),
+            (3, 0..=50) => vec2(0.52, 0.),
+            (4, 0..=179) => Vec2::Y,
+            (5, 6..=136) => vec2(0., 0.55),
+            _ => Vec2::ZERO,
+        };
+        Command {
+            stick,
+            jump: case == 5 && t == 183,
+            sprint: case == 0 && (230..=259).contains(&t),
+            released: matches!((case, t), (0, 70 | 140 | 210 | 260) | (5, 137)),
+            look: vec2(
+                if case == 0 && (270..=299).contains(&t) {
+                    0.032
+                } else {
+                    0.
+                },
+                0.,
+            ),
+            ..Default::default()
+        }
+    }
+
+    // Сумма битов всей физической траектории, а не только конечной точки.
+    pub fn trace(hash: u64, p: &Player) -> u64 {
+        p.pose
+            .feet
+            .to_array()
+            .into_iter()
+            .chain(p.velocity.to_array())
+            .chain([p.pose.yaw, p.pose.height, p.grounded as u8 as f32])
+            .chain(p.pose.camera.to_array())
+            .fold(hash, |h, v| h.rotate_left(7) ^ u64::from(v.to_bits()))
+    }
+
+    #[test]
+    fn movement_baseline_trace() {
+        let level = Level::with_workshop();
+        for profile in [crate::sim::Profile::A, crate::sim::Profile::B] {
+            for (case, name) in NAMES.into_iter().enumerate() {
+                let mut p = spawn(&level, case);
+                p.profile = profile;
+                let mut hash = 0;
+                let mut climb = 0.0_f32;
+                for t in 0..420 {
+                    p.step(&level, command(case, t));
+                    hash = trace(hash, &p);
+                    climb = climb.max(p.pose.feet.y);
+                }
+                println!(
+                    "{profile:?} {name} {hash:016x} end {:?} max_y {climb:.3}",
+                    p.pose.feet
+                );
+            }
+        }
+    }
+}
