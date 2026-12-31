@@ -590,6 +590,15 @@ impl Scene {
         self.static_count
     }
 
+    pub fn add_particles(&mut self, vertices: &[Vertex], overlay_count: usize) {
+        if !vertices.is_empty()
+            && self.vertices.len() + vertices.len() + overlay_count <= crate::pipeline::CAPACITY
+        {
+            self.vertices.extend_from_slice(vertices);
+            self.vertices[self.world_count..].rotate_right(vertices.len());
+        }
+    }
+
     pub fn add_overlay(&mut self, vertices: &[Vertex]) -> &[Vertex] {
         self.vertices.extend_from_slice(vertices);
         &self.vertices

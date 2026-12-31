@@ -37,6 +37,11 @@ const BUFFER_SIZE: u64 = SOLES_OFFSET + SOLES_SIZE;
 pub struct Graphics {
     hud: hud::Hud,
     hud_start: u32,
+    particle_start: u32,
+    particle_pipeline: Option<vk::Pipeline>,
+    particle_failed: bool,
+    main_pass: vk::RenderPass,
+    main_extent: vk::Extent2D,
     depth: vk::Image,
     depth_memory: vk::DeviceMemory,
     pub depth_view: vk::ImageView,
@@ -371,6 +376,8 @@ impl Graphics {
                 None,
             )?;
             self.pipeline = create_pipeline(device, pass, self.layout, size, Kind::Plain)?;
+            self.main_pass = pass;
+            self.main_extent = size;
             self.requested = Shadows::Off;
             self.status = "OFF / 1 pass".to_owned();
         }
@@ -476,12 +483,40 @@ impl Graphics {
         mode: Mode,
         static_count: usize,
     ) -> Result<()> {
-        self.hud_start = vertices[static_count..]
-            .iter()
-            .position(|v| v.normal == [0.; 3] || matches!(v.material, 10 | 11))
-            .map_or(vertices.len(), |i| i + static_count) as u32;
         if vertices.len() > CAPACITY {
             return Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY);
+        }
+        let dynamic = &vertices[static_count..];
+        let first = dynamic
+            .iter()
+            .position(|v| {
+                v.normal == [0.; 3]
+                    || matches!(v.material, 10 | 11)
+                    || v.material & 0xFF == crate::particles::MATERIAL
+            })
+            .map_or(vertices.len(), |i| i + static_count);
+        self.particle_start = first as u32;
+        self.hud_start = first as u32;
+        if vertices
+            .get(first)
+            .is_some_and(|v| v.material & 0xFF == crate::particles::MATERIAL)
+        {
+            self.hud_start += vertices[first..]
+                .iter()
+                .take_while(|v| v.material & 0xFF == crate::particles::MATERIAL)
+                .count() as u32;
+            if self.particle_pipeline.is_none() && !self.particle_failed {
+                match create_pipeline(
+                    device,
+                    self.main_pass,
+                    self.layout,
+                    self.main_extent,
+                    Kind::Particle,
+                ) {
+                    Ok(pipeline) => self.particle_pipeline = Some(pipeline),
+                    Err(_) => self.particle_failed = true,
+                }
+            }
         }
         if let Some(mask) = self.shadow.as_ref().and_then(|map| map.mask.as_ref()) {
             mask.upload(device, nodes)?;
@@ -547,7 +582,12 @@ impl Graphics {
                 device.cmd_write_timestamp(cmd, vk::PipelineStageFlags::TOP_OF_PIPE, pool, 0);
             }
             device.cmd_bind_vertex_buffers(cmd, 0, &[self.buffer], &[0]);
-            let world = count.min(self.hud_start);
+            let world = count.min(self.particle_start);
+            let opaque = if self.particle_start < self.hud_start {
+                world
+            } else {
+                count
+            };
             if materials.is_some()
                 && self.rays.enabled()
                 && self.rt_failure.is_none()
@@ -571,7 +611,7 @@ impl Graphics {
                     device,
                     cmd,
                     &data,
-                    count,
+                    opaque,
                     #[cfg(test)]
                     self.extra.as_ref(),
                 );
@@ -589,7 +629,7 @@ impl Graphics {
                     if self.requested.adaptive() {
                         data.map[3] = self.requested.tier_index() as f32;
                     }
-                    mask.record(device, cmd, &data, count, self.requested, self.temporal);
+                    mask.record(device, cmd, &data, opaque, self.requested, self.temporal);
                     if let Some(pool) = self.timing {
                         device.cmd_write_timestamp(
                             cmd,
@@ -680,14 +720,22 @@ impl Graphics {
                 std::slice::from_raw_parts(std::ptr::from_ref(&data).cast(), size_of::<View>());
             device.cmd_push_constants(cmd, layout, STAGES, 0, bytes);
             device.cmd_draw(cmd, world, 1, 0, 0);
-            if world < count {
+            let hud = count.min(self.hud_start);
+            if world < hud
+                && let Some(pipeline) = self.particle_pipeline
+            {
+                device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, pipeline);
+                device.cmd_push_constants(cmd, self.layout, STAGES, 0, bytes);
+                device.cmd_draw(cmd, hud - world, 1, world, 0);
+            }
+            if hud < count {
                 device.cmd_bind_vertex_buffers(
                     cmd,
                     0,
                     &[self.buffer],
-                    &[u64::from(world) * size_of::<Vertex>() as u64],
+                    &[u64::from(hud) * size_of::<Vertex>() as u64],
                 );
-                self.hud.draw(device, cmd, &rotation, count - world);
+                self.hud.draw(device, cmd, &rotation, count - hud);
             }
             #[cfg(test)]
             if let Some(batch) = &self.extra {
@@ -716,6 +764,9 @@ impl Graphics {
                 rays.destroy(device);
             }
             self.hud.destroy(device);
+            if let Some(pipeline) = self.particle_pipeline.take() {
+                device.destroy_pipeline(pipeline, None);
+            }
             device.destroy_pipeline(self.pipeline, None);
             device.destroy_pipeline_layout(self.layout, None);
             device.destroy_buffer(self.buffer, None);
@@ -737,6 +788,7 @@ fn shader(device: &Device, binary: &[u8]) -> Result<vk::ShaderModule> {
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Hud,
+    Particle,
     Plain,
     Shadowed,
     Pcss,
@@ -810,6 +862,7 @@ fn create_variant(
             }
             _ => match kind {
                 Kind::Hud => include_bytes!(concat!(env!("OUT_DIR"), "/hud.vert.spv")),
+                Kind::Particle => include_bytes!(concat!(env!("OUT_DIR"), "/particle.vert.spv")),
                 Kind::Depth => include_bytes!(concat!(env!("OUT_DIR"), "/sun.vert.spv")),
                 Kind::Plain | Kind::Rays | Kind::AdaptiveRays | Kind::Rt => {
                     include_bytes!(concat!(env!("OUT_DIR"), "/course.vert.spv"))
@@ -854,6 +907,10 @@ fn create_variant(
             Kind::Hud => shader(
                 device,
                 include_bytes!(concat!(env!("OUT_DIR"), "/hud.frag.spv")),
+            ),
+            Kind::Particle => shader(
+                device,
+                include_bytes!(concat!(env!("OUT_DIR"), "/particle.frag.spv")),
             ),
             Kind::Plain => shader(
                 device,
@@ -981,7 +1038,7 @@ fn create_variant(
             .rasterization_samples(vk::SampleCountFlags::TYPE_1);
         let depth = vk::PipelineDepthStencilStateCreateInfo::default()
             .depth_test_enable(kind != Kind::Hud)
-            .depth_write_enable(kind != Kind::Hud)
+            .depth_write_enable(!matches!(kind, Kind::Hud | Kind::Particle))
             .depth_compare_op(vk::CompareOp::LESS_OR_EQUAL);
         let color = vk::PipelineColorBlendAttachmentState::default()
             .blend_enable(!matches!(kind, Kind::Rays | Kind::AdaptiveRays | Kind::Rt))

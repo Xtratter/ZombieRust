@@ -7,6 +7,7 @@ mod level;
 mod metrics;
 mod monitor;
 mod movement;
+mod particles;
 mod pipeline;
 #[cfg(test)]
 mod replay;
@@ -45,6 +46,7 @@ struct Game {
     player: Player,
     previous: Pose,
     motion: movement::Animator,
+    particles: particles::System,
     return_player: Option<Player>,
     inspection: Option<bool>,
     sequence: bool,
@@ -140,6 +142,7 @@ impl Game {
             window: window::Window::default(),
             previous: player.pose,
             motion: Default::default(),
+            particles: Default::default(),
             return_player: None,
             inspection: None,
             sequence: false,
@@ -287,6 +290,7 @@ impl Game {
                         next.pose = scene::workshop::overview(&self.level, self.player.aspect);
                         self.return_player = Some(std::mem::replace(&mut self.player, next));
                         self.motion.reset();
+                        self.particles.reset();
                         self.monitor.close();
                         self.previous = self.player.pose;
                         self.last_tick = None;
@@ -295,6 +299,7 @@ impl Game {
                     };
                     self.player = player;
                     self.motion.reset();
+                    self.particles.reset();
                     self.previous = self.player.pose;
                     self.last_tick = None;
                     self.monitor.close();
@@ -373,11 +378,18 @@ impl Game {
                     | Choice::Temporal
                     | Choice::Reset,
                 ) => {
+                    self.particles.apply(self.monitor.particles());
                     self.sample = Sample::default();
                     self.adaptive.reset(self.monitor.options());
                     self.pacer.reset();
                 }
-                Some(Choice::Gait | Choice::FootPlacement) => self.motion.reset(),
+                Some(Choice::Smoke | Choice::Dust) => {
+                    self.particles.apply(self.monitor.particles())
+                }
+                Some(Choice::Gait | Choice::FootPlacement) => {
+                    self.motion.reset();
+                    self.particles.reset();
+                }
                 Some(Choice::Close) => {
                     self.monitor.close();
                     self.clear_input();
@@ -777,6 +789,7 @@ impl Game {
                 self.moving_ticks += 1;
             }
             let velocity_y = self.player.velocity.y;
+            let was_grounded = self.player.grounded;
             self.player.step(&self.level, cmd);
             if self.scene.mode == scene::Mode::K3 {
                 self.motion.step(
@@ -789,7 +802,29 @@ impl Game {
                 );
             }
             if cmd.reset {
+                self.particles.reset();
                 self.previous = self.player.pose;
+            } else if self.scene.mode == scene::Mode::K3 {
+                let options = self.monitor.particles();
+                let rig = if options.dust {
+                    self.motion.sample(&self.level, self.player.pose, 1.)
+                } else {
+                    None
+                };
+                self.particles.tick(
+                    &self.level,
+                    particles::Contact {
+                        before: self.previous,
+                        pose: self.player.pose,
+                        grounded: self.player.grounded,
+                        was_grounded,
+                        fall_speed: velocity_y,
+                        rig,
+                    },
+                    self.monitor.sun,
+                    self.monitor.atmosphere().coverage as f32 * 0.25,
+                    options,
+                );
             }
         }
     }
@@ -856,12 +891,17 @@ impl Game {
                 .as_nanos()
                 .div_ceil(1_000_000_000) as u64
         }));
+        let particle_options = self.monitor.particles();
         let overlay = self.monitor.vertices(
             self.layout,
             mode,
             self.player.profile,
             self.player.at_rest(),
         );
+        if mode == scene::Mode::K3 && particle_options.enabled() && self.benchmark.is_none() {
+            self.scene
+                .add_particles(self.particles.build(pose, particle_options), overlay.len());
+        }
         self.scene.add_overlay(overlay);
         let (pbr, normals, effects) = self.material_selection();
         let rays = if mode == scene::Mode::K3 && pbr && self.benchmark.is_none() {

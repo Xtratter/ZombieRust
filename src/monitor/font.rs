@@ -22,7 +22,7 @@ fn index(ch: char) -> usize {
     match ch {
         ' '..='~' => ch as usize - 32,
         'А'..='я' => 95 + ch as usize - 'А' as usize,
-        _ => "Ёё°−…→←×·"
+        _ => "Ёё°−…→←×·«»"
             .chars()
             .position(|v| v == ch)
             .map_or(31, |i| 159 + i),
@@ -212,7 +212,7 @@ fn glyphs_are_cached_and_fit_between_controls() {
 #[test]
 fn atlas_both_weights() {
     let pixels = include_bytes!(concat!(env!("OUT_DIR"), "/atlas.r8"));
-    for ch in "ЁёАя°%−.0123456789".chars() {
+    for ch in "ЁёАя°%−.«»0123456789".chars() {
         for weight in [0, 8] {
             let i = index(ch);
             let start = (i / 32 + weight) * 64 * 1024 + i % 32 * 32;

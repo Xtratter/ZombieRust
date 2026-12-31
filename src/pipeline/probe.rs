@@ -13,6 +13,7 @@ pub(super) mod cluster;
 mod daylight;
 mod lighting;
 mod movement;
+mod particles;
 mod reflections;
 mod rt;
 mod ui;
@@ -48,6 +49,7 @@ struct Probe {
     use_pose_pitch: bool,
     ui_mode: Option<Mode>,
     overlay: Vec<crate::scene::Vertex>,
+    particle_vertices: Vec<crate::scene::Vertex>,
     timestamp_bits: u32,
     timestamp_period: f64,
     variants: Vec<vk::Pipeline>,
@@ -238,6 +240,7 @@ impl Probe {
                 use_pose_pitch: false,
                 ui_mode: None,
                 overlay: Vec::new(),
+                particle_vertices: Vec::new(),
                 timestamp_bits,
                 timestamp_period: props.limits.timestamp_period as f64,
                 variants: Vec::new(),
@@ -377,6 +380,8 @@ impl Probe {
             self.inspect,
             self.movement,
         );
+        self.scene
+            .add_particles(&self.particle_vertices, self.overlay.len());
         self.scene.add_overlay(&self.overlay);
         if g.rays.enabled() {
             self.scene.prepare_ray_geometry(pose.feet);

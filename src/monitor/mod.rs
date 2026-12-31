@@ -23,7 +23,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: &str = "0.3.10-K3 #015";
+const VERSION: &str = "0.3.11-K3 #016";
 
 #[derive(Default)]
 struct Rate {
@@ -282,6 +282,10 @@ impl Monitor {
         self.nav.remember(key, text);
         self.dirty = true;
     }
+    #[cfg(test)]
+    pub(crate) fn advance_menu(&mut self, now: Instant) {
+        self.dirty |= self.nav.advance(now);
+    }
     pub fn cancel_gesture(&mut self) {
         self.nav.cancel();
         self.dirty = true;
@@ -326,7 +330,14 @@ impl Monitor {
             Action::Copy => return Some(Choice::CopyReport),
             Action::Apply(key) => {
                 if self.nav.page() == Page::Confirm(key) {
+                    let shadow = self.nav.shadow_warning.take();
                     self.nav.back();
+                    if let Some(shadow) = shadow {
+                        self.settings.shadows = shadow;
+                        self.nav.back();
+                        self.save();
+                        return Some(key);
+                    }
                 } else if self.ray_warning(key) {
                     self.nav.warning = Some(key);
                     self.nav.go(Page::Confirm(key));
@@ -339,13 +350,23 @@ impl Monitor {
                 let options = &mut self.settings.options;
                 match key {
                     Choice::Shadows => {
-                        self.settings.shadows = [
+                        let selected = [
                             Shadows::Off,
                             Shadows::Eco,
                             Shadows::Quality,
                             Shadows::Ray,
                             Shadows::Adaptive,
-                        ][value]
+                        ][value];
+                        if matches!(selected, Shadows::Ray | Shadows::Adaptive)
+                            && self.settings.shadows != selected
+                            && self.mode == Mode::K3
+                        {
+                            self.nav.warning = Some(key);
+                            self.nav.shadow_warning = Some(selected);
+                            self.nav.go(Page::Confirm(key));
+                            return None;
+                        }
+                        self.settings.shadows = selected;
                     }
                     Choice::Azimuth => self.sun.quarter = value as u8,
                     Choice::Radius => self.sun.radius = value as u8,
@@ -356,6 +377,7 @@ impl Monitor {
                     Choice::CursorSize => self.settings.cursor_size = value,
                     Choice::CursorLabels => self.settings.cursor_labels = value,
                     Choice::RayQuality => self.settings.ray_quality = value,
+                    Choice::ParticleQuality => self.settings.particles.quality = value,
                     Choice::Setting(10) => self.settings.size = value,
                     Choice::Setting(11) => self.settings.opacity = value,
                     Choice::Setting(12) => self.settings.position = value,
@@ -395,6 +417,10 @@ impl Monitor {
             }
             Choice::Cursor => self.settings.cursor ^= true,
             Choice::Inertia => self.settings.inertia ^= true,
+            Choice::Smoke => self.settings.particles.smoke ^= true,
+            Choice::Dust => self.settings.particles.dust ^= true,
+            Choice::SmokePower => adjust(&mut self.settings.particles.smoke_power, 1, 4),
+            Choice::DustPower => adjust(&mut self.settings.particles.dust_power, 1, 4),
             Choice::RayAo => self.settings.ray_methods[0] ^= true,
             Choice::RayReflection => self.settings.ray_methods[1] ^= true,
             Choice::RayGi => self.settings.ray_methods[2] ^= true,
@@ -600,6 +626,9 @@ impl Monitor {
         (self.settings.pbr, self.settings.normals)
     }
 
+    pub fn particles(&self) -> crate::particles::Options {
+        self.settings.particles
+    }
     pub fn atmosphere(&self) -> crate::atmosphere::Atmosphere {
         self.settings.atmosphere
     }
@@ -911,6 +940,9 @@ impl Monitor {
             Atmosphere | Wind | Clouds | Haze | Ambient | ResetSky => {
                 (Page::Graphics, Some(Page::Sky))
             }
+            Smoke | Dust | SmokePower | DustPower | ParticleQuality => {
+                (Page::Graphics, Some(Page::Particles))
+            }
             Options | Target | Priority | Min | Max | Load | Thermal | Poco | Sensitivity
             | RayQuality | RayPreview => (Page::Graphics, Some(Page::Quality)),
             Back => return vec![Action::Back],
@@ -937,15 +969,17 @@ impl Monitor {
                 path.push(Apply(key));
             }
             Target | Priority | Sensitivity | Shadows | Azimuth | Radius | Scale
-            | Setting(10..=13) | CursorSize | CursorLabels | RayQuality => {
+            | Setting(10..=13) | CursorSize | CursorLabels | RayQuality | ParticleQuality => {
                 let state = self.state();
                 let index = (state.selected(key) + 1) % state.options(key).len();
                 path.push(Open(Page::Pick(key)));
                 path.push(Select(key, index));
+                if key == Shadows && index >= 3 && self.mode == Mode::K3 {
+                    path.push(Apply(key));
+                }
             }
-            Min | Max | Clouds | Haze | Ambient | Intensity | BouncePower | ContactPower => {
-                path.push(Step(key, if key == Max { -1 } else { 1 }))
-            }
+            Min | Max | Clouds | Haze | Ambient | Intensity | BouncePower | ContactPower
+            | SmokePower | DustPower => path.push(Step(key, if key == Max { -1 } else { 1 })),
             _ if TESTS.contains(&key) => {
                 path.push(Open(Page::TestGroup(Navigation::long_test(key))));
                 path.push(Open(Page::Test(key)));
@@ -1111,4 +1145,30 @@ fn ray_controls_keep_previous_choice_when_preview_ends() {
     press(&mut m, Action::Open(Page::Lighting));
     press(&mut m, Action::Apply(Choice::Contact));
     assert_eq!(m.ray_effects().power, [0; 3]);
+}
+
+#[test]
+fn ray_shadow_warning_must_be_confirmed() {
+    let mut menu = Monitor::new(None);
+    let layout = Layout::new(vec2(2400., 1080.), Vec2::ZERO, Vec2::ZERO);
+    let tap = |menu: &mut Monitor, a| {
+        let p = menu.center(layout, a);
+        menu.touch(layout, Touch::Down, 1, p);
+        menu.touch(layout, Touch::Up, 1, p)
+    };
+    menu.open();
+    tap(&mut menu, Action::Open(Page::Graphics));
+    tap(&mut menu, Action::Open(Page::Shadows));
+    tap(&mut menu, Action::Open(Page::Pick(Choice::Shadows)));
+    let before = menu.shadows();
+    tap(&mut menu, Action::Select(Choice::Shadows, 3));
+    assert_eq!(menu.shadows(), before);
+    tap(&mut menu, Action::Back);
+    assert_eq!(menu.shadows(), before);
+    tap(&mut menu, Action::Select(Choice::Shadows, 3));
+    assert_eq!(
+        tap(&mut menu, Action::Apply(Choice::Shadows)),
+        Some(Choice::Shadows)
+    );
+    assert_eq!(menu.shadows(), Shadows::Ray);
 }

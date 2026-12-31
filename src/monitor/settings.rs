@@ -31,6 +31,7 @@ impl Light {
 pub struct Settings {
     pub scale: usize,
     pub inertia: bool,
+    pub particles: crate::particles::Options,
     pub local: bool,
     pub bounce: Light,
     pub contact: Light,
@@ -61,6 +62,7 @@ impl Default for Settings {
         Self {
             scale: 0,
             inertia: true,
+            particles: Default::default(),
             local: false,
             bounce: Light::default(),
             contact: Light::default(),
@@ -123,8 +125,9 @@ impl Settings {
     pub(super) fn parse(raw: &str) -> Option<Self> {
         let mut fields = raw.split_whitespace();
         let version = fields.next()?;
-        let current = version == "v14";
-        let version = if current { "v13" } else { version };
+        let with_inertia = matches!(version, "v14" | "v15");
+        let with_particles = version == "v15";
+        let version = if with_inertia { "v13" } else { version };
         let enabled = match fields.next()? {
             "1" => true,
             "0" => false,
@@ -269,10 +272,28 @@ impl Settings {
         } else {
             ([false; 3], 1)
         };
-        let inertia = if current {
+        let inertia = if with_inertia {
             boolean(fields.next()?)?
         } else {
             true
+        };
+        let particles = if with_particles {
+            let item = crate::particles::Options {
+                smoke: boolean(fields.next()?)?,
+                dust: boolean(fields.next()?)?,
+                smoke_power: fields.next()?.parse().ok()?,
+                dust_power: fields.next()?.parse().ok()?,
+                quality: fields.next()?.parse().ok()?,
+            };
+            if !(1..=4).contains(&item.smoke_power)
+                || !(1..=4).contains(&item.dust_power)
+                || item.quality > 2
+            {
+                return None;
+            }
+            item
+        } else {
+            Default::default()
         };
         if ray_quality > 2
             || cursor_size > 2
@@ -289,6 +310,7 @@ impl Settings {
         Some(Self {
             scale,
             inertia,
+            particles,
             local,
             bounce,
             contact,
@@ -320,7 +342,7 @@ impl Settings {
         fs::write(
             &temp,
             format!(
-                "v14 {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+                "v15 {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
                 self.enabled as u8,
                 self.mask,
                 self.size,
@@ -362,7 +384,12 @@ impl Settings {
                 self.ray_methods[1] as u8,
                 self.ray_methods[2] as u8,
                 self.ray_quality,
-                self.inertia as u8
+                self.inertia as u8,
+                self.particles.smoke as u8,
+                self.particles.dust as u8,
+                self.particles.smoke_power,
+                self.particles.dust_power,
+                self.particles.quality
             ),
         )?;
         fs::rename(temp, path)
@@ -574,4 +601,33 @@ fn cursor_and_ray_preferences_preserve_v11() {
     s.save(&path).unwrap();
     assert_eq!(Settings::load(&path), s);
     fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn particle_controls_and_v14_settings_round_trip() {
+    let output = std::env::temp_dir().join(format!("zr-particles-{}.prefs", std::process::id()));
+    let settings = Settings {
+        inertia: false,
+        particles: crate::particles::Options {
+            smoke: true,
+            dust: false,
+            smoke_power: 4,
+            dust_power: 1,
+            quality: 2,
+        },
+        ..Settings::default()
+    };
+    settings.save(&output).unwrap();
+    let raw = fs::read_to_string(&output).unwrap();
+    assert_eq!(Settings::load(&output), settings);
+    let mut previous = raw.split_whitespace().collect::<Vec<_>>();
+    previous.truncate(previous.len() - 5);
+    previous[0] = "v14";
+    let migrated = Settings::parse(&previous.join(" ")).unwrap();
+    assert!(!migrated.inertia);
+    assert_eq!(migrated.particles, crate::particles::Options::default());
+    let mut invalid = raw.split_whitespace().collect::<Vec<_>>();
+    *invalid.last_mut().unwrap() = "9";
+    assert!(Settings::parse(&invalid.join(" ")).is_none());
+    fs::remove_file(output).unwrap();
 }

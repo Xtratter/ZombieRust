@@ -15,6 +15,8 @@ fn main() {
         ("rt.comp", "rt.comp"),
         ("rt_resolve.comp", "rt_resolve.comp"),
         ("rt_effect.frag", "rt_effect.frag"),
+        ("particle.vert", "particle.vert"),
+        ("particle.frag", "particle.frag"),
         ("hud.vert", "hud.vert"),
         ("hud.frag", "hud.frag"),
         ("rc2-course.vert", "pbr-rc2-adaptive.vert"),
@@ -109,7 +111,7 @@ fn atlas(output: &std::path::Path) {
         let path = format!("assets/fonts/JetBrainsMono-{family}.ttf");
         println!("cargo:rerun-if-changed={path}");
         let mut draw = String::new();
-        let alphabet = (' '..='~').chain('А'..='я').chain("Ёё°−…→←×·".chars());
+        let alphabet = (' '..='~').chain('А'..='я').chain("Ёё°−…→←×·«»".chars());
         for (i, ch) in alphabet.enumerate() {
             if ch == ' ' {
                 continue;

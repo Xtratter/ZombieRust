@@ -54,6 +54,11 @@ pub enum Choice {
     CursorSize,
     CursorLabels,
     Inertia,
+    Smoke,
+    Dust,
+    SmokePower,
+    DustPower,
+    ParticleQuality,
     Poco,
     Effect(u8),
     Atmosphere,
@@ -99,6 +104,7 @@ pub(crate) enum Page {
     Quality,
     Advanced,
     ShadowDetail,
+    Particles,
     Hud,
     TestGroup(bool),
     Shadows,
@@ -142,6 +148,7 @@ impl Page {
             Page::Advanced => "Дополнительно",
             Page::ShadowDetail => "Дополнительно",
             Page::Hud => "Монитор",
+            Page::Particles => "Дым и пыль",
             Page::TestGroup(false) => "Короткие проверки",
             Page::TestGroup(true) => "Длительные прогоны",
             Page::Shadows => "Тени",
@@ -190,6 +197,11 @@ impl Choice {
             CursorSize => "Диаметр точки",
             CursorLabels => "Подписи",
             Inertia => "Инерция прокрутки",
+            Smoke => "Источник дыма",
+            Dust => "Пыль от шагов",
+            SmokePower => "Сила источника дыма",
+            DustPower => "Сила источника пыли",
+            ParticleQuality => "Качество частиц",
             Target => "Цель",
             Priority => "Приоритет",
             Load => "Адаптация по кадру",
@@ -287,6 +299,11 @@ impl Choice {
                 | Cursor
                 | CursorSize
                 | CursorLabels
+                | Smoke
+                | Dust
+                | SmokePower
+                | DustPower
+                | ParticleQuality
                 | RayAo
                 | RayGi
                 | RayReflection
@@ -340,6 +357,7 @@ impl State {
 
             Target => &["Без лимита", "30 FPS", "60 FPS", "90 FPS", "120 FPS"],
             Scale => &["100%", "115%", "130%"],
+            ParticleQuality => &["Экономия", "Баланс", "Детали"],
             CursorSize => &["3 dp", "4 dp", "6 dp"],
             RayQuality => &["Экономичный 1/5", "Баланс 1/4", "Детальный 1/3"],
             CursorLabels => &["Выкл.", "Только образцы", "Все поверхности"],
@@ -389,6 +407,7 @@ impl State {
             Setting(13) => s.rate,
             Scale => s.scale,
             CursorSize => s.cursor_size,
+            ParticleQuality => s.particles.quality,
             RayQuality => s.ray_quality,
             CursorLabels => s.cursor_labels,
             _ => 0,
@@ -409,6 +428,10 @@ impl State {
             .into(),
             Cursor => flag(s.cursor).into(),
             Inertia => flag(s.inertia).into(),
+            Smoke => flag(s.particles.smoke).into(),
+            Dust => flag(s.particles.dust).into(),
+            SmokePower => format!("{}%", s.particles.smoke_power * 25),
+            DustPower => format!("{}%", s.particles.dust_power * 25),
             RayAo | RayReflection | RayGi => {
                 let i = match c {
                     RayAo => 0,
@@ -507,6 +530,7 @@ struct Press {
     help: Option<HelpTarget>,
     drag: bool,
     blocked: bool,
+    stop_only: bool,
     velocity: f32,
 }
 
@@ -524,6 +548,7 @@ const FRICTION: f32 = 8.;
 pub(super) struct Navigation {
     pub ray_preview: bool,
     pub warning: Option<Choice>,
+    pub shadow_warning: Option<crate::sun::Shadows>,
     stack: Vec<Page>,
     offsets: Vec<(Page, f32)>,
     help_hits: Vec<(Hit, bool)>,
@@ -553,14 +578,39 @@ impl Navigation {
         self.hits.clear();
         self.cancel();
         self.help = None;
+        self.warning = None;
+        self.shadow_warning = None;
         self.hint = !self.help_seen;
-        let safe = (l.safe_max - l.safe_min) / l.dp;
-        self.small = safe.y < 344. || safe.x < 575.;
+        self.small = Self::is_small(l);
         self.stack.push(if self.small { Sections } else { Game });
+    }
+    fn is_small(l: Layout) -> bool {
+        let safe = (l.safe_max - l.safe_min) / l.dp;
+        safe.y < 344. || safe.x < 575.
+    }
+    fn sync_layout(&mut self, l: Layout) {
+        let small = Self::is_small(l);
+        if small == self.small {
+            return;
+        }
+        self.small = small;
+        self.cancel();
+        if small {
+            self.stack.insert(0, Sections);
+        } else if self.stack.first() == Some(&Sections) {
+            self.stack.remove(0);
+            if self.stack.is_empty() {
+                self.stack.push(Game);
+            }
+        }
     }
     pub fn go(&mut self, page: Page) {
         if ROOTS.contains(&page) && !self.small {
             self.stack.clear();
+        }
+        if !matches!(page, Confirm(_)) {
+            self.warning = None;
+            self.shadow_warning = None;
         }
         if self.stack.is_empty() || self.page() != page {
             self.stack.push(page);
@@ -578,6 +628,7 @@ impl Navigation {
         }
         if self.stack.len() > 1 {
             self.warning = None;
+            self.shadow_warning = None;
             self.stack.pop();
             true
         } else {
@@ -683,6 +734,7 @@ impl Navigation {
                         .flatten(),
                     drag: false,
                     blocked: stopped,
+                    stop_only: stopped,
                     velocity: 0.,
                 });
             }
@@ -694,6 +746,12 @@ impl Navigation {
             }
             Touch::Move | Touch::Up if self.press.is_some_and(|press| press.id == id) => {
                 let mut press = self.press.take()?;
+                if press.stop_only {
+                    if matches!(touch, Touch::Move) {
+                        self.press = Some(press);
+                    }
+                    return None;
+                }
                 if press.drag || p.distance(press.start) > 8. * layout.dp {
                     press.drag = true;
                     if Self::contains(self.region.0, self.region.1, press.start) {
@@ -769,6 +827,7 @@ impl Navigation {
             Page::Advanced => &[Load, Thermal, Sensitivity, Min, Max],
             Page::Shadows => &[Shadows, Azimuth, Elevation, Radius],
             Page::ShadowDetail => &[Pcss, Temporal],
+            Page::Particles => &[Smoke, Dust, ParticleQuality, SmokePower, DustPower],
             Page::Materials => &[
                 Materials,
                 Normals,
@@ -816,17 +875,19 @@ impl Navigation {
         };
         match self.page() {
             Interface => {
-                if state.mode == Mode::K3 {
-                    rows.push(Row::new(Aim.title(), state.value(Cursor), Open(Aim)));
-                }
+                let mut row = Row::new(Aim.title(), state.value(Cursor), Open(Aim));
+                row.enabled = state.mode == Mode::K3;
+                rows.push(row);
                 rows.push(Row::new(
                     Page::Hud.title(),
                     state.value(Setting(0)),
                     Open(Page::Hud),
                 ));
             }
-            Game if state.mode == Mode::K3 => {
-                rows.push(Row::new("Движение", String::new(), Open(Movement)))
+            Game => {
+                let mut row = Row::new("Движение", String::new(), Open(Movement));
+                row.enabled = state.mode == Mode::K3;
+                rows.push(row);
             }
             Sections => {
                 for root in ROOTS {
@@ -840,6 +901,7 @@ impl Navigation {
                     (Page::Materials, Materials),
                     (Sky, Atmosphere),
                     (Lighting, Bounce),
+                    (Page::Particles, Smoke),
                 ] {
                     let mut row = Row::new(page.title(), state.value(c), Open(page));
                     if page == Lighting {
@@ -850,6 +912,18 @@ impl Navigation {
                             (true, true) => "Оба эффекта",
                             (true, false) => "Свет",
                             (false, true) => "Контакт",
+                            (false, false) => "Выкл.",
+                        }
+                        .into();
+                    }
+                    if page == Page::Particles {
+                        row.value = match (
+                            state.settings.particles.smoke,
+                            state.settings.particles.dust,
+                        ) {
+                            (true, true) => "Оба эффекта",
+                            (true, false) => "Дым",
+                            (false, true) => "Пыль",
                             (false, false) => "Выкл.",
                         }
                         .into();
@@ -998,7 +1072,7 @@ impl Navigation {
             let action = match c {
                 Reset | ResetSky | ResetUi | ResetLocal | ResetLight | Poco => Open(Confirm(c)),
                 Target | Priority | Sensitivity | Shadows | Azimuth | Radius | Setting(10..=13)
-                | Scale | CursorSize | CursorLabels | RayQuality => Open(Pick(c)),
+                | Scale | CursorSize | CursorLabels | RayQuality | ParticleQuality => Open(Pick(c)),
                 _ => Apply(c),
             };
             let mut row = Row::new(c.name(), state.value(c), action);
@@ -1095,6 +1169,7 @@ impl Navigation {
         }
     }
     pub fn render(&mut self, font: &mut Font, l: Layout, state: State) {
+        self.sync_layout(l);
         self.hits.clear();
         self.help_hits.clear();
         font.vertices.clear();
@@ -1291,7 +1366,18 @@ impl Navigation {
             let mut value = r.value.as_str();
             let numeric = matches!(
                 r.action,
-                Apply(Clouds | Haze | Ambient | Min | Max | Intensity | BouncePower | ContactPower)
+                Apply(
+                    Clouds
+                        | Haze
+                        | Ambient
+                        | Min
+                        | Max
+                        | Intensity
+                        | BouncePower
+                        | ContactPower
+                        | SmokePower
+                        | DustPower
+                )
             );
             if numeric && r.enabled {
                 self.help_hits.push((
@@ -1519,7 +1605,7 @@ fn menu_buttons_are_separate_and_reachable() {
                         }
                         let key = if let Apply(
                             c @ (Haze | Clouds | Ambient | Min | Max | Intensity | BouncePower
-                            | ContactPower),
+                            | ContactPower | SmokePower | DustPower),
                         ) = row.action
                         {
                             Step(c, 1)
@@ -1601,6 +1687,7 @@ fn help_covers_settings_variants_commands_and_unavailable_rows() {
         Page::Advanced,
         Page::Shadows,
         Page::ShadowDetail,
+        Page::Particles,
         Page::Materials,
         Sky,
         Lighting,

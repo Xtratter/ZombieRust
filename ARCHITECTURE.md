@@ -8,7 +8,8 @@ Android NativeActivity → `src/lib.rs` (`android_main`, Game, цикл кадр
 | Мир | `scene.rs` (Scene, Vertex, герой, К2/К3) → `scene/yard.rs`, `scene/workshop.rs`. `trace.rs` строит дерево теней и дерево точных граней для указателя и вторичных лучей. Поза ног общая для меша, теней и контактов. |
 | Тени | `sun.rs` → `pipeline/shadow.rs`, `mask.rs` → `shaders/sun.vert`, `rays.frag`, `course.frag`. |
 | Материалы и свет | `pipeline/material.rs` (ресурсы и специализация), `wear.rs`, `environment.rs`, `lighting.rs` (сетка навеса, контакты). `atmosphere.rs` → `shaders/atmosphere.glsl`. `course.vert` и `course.frag` подключают `materials.glsl`. `pipeline/rt.rs` → `rt_effect.frag` и `rt_lighting.glsl`. |
-| Интерфейс | `monitor/mod.rs` → `monitor/menu.rs`, `settings.rs`, `hardware.rs`. `pipeline/hud.rs`, `shaders/hud.*`, `assets/fonts`. `dialog.rs` и `window.rs` для Android. |
+| Интерфейс | `monitor/mod.rs` → `monitor/menu.rs` (навигация и жесты), `monitor/menu/help.rs` (ID и справка), `settings.rs`, `hardware.rs`. `pipeline/hud.rs`, `shaders/hud.*`, `assets/fonts`. `dialog.rs` и `window.rs` для Android. |
+| Частицы | `particles.rs` принимает постановку стоп и опоры. `particles/{smoke,dust}.rs` содержат CPU-модели RallyNVX. `shaders/particle.*` рисуют прозрачный слой с проверкой глубины перед HUD. Эталон в `particles/tests.rs`. |
 | Измерения | `benchmark.rs`, `metrics.rs`, `timing.rs`, `adaptive.rs`, `verify.rs`. Различай GPU, DISPLAY, SUBMIT и FENCE. |
 
-Тесты рядом с кодом (`#[test]`). Внеоконный Vulkan в `src/pipeline/probe.rs` и `probe/{rt,movement,lighting,reflections,daylight,ui,cluster}.rs`, отдельные прогоны `--ignored`. Команды и условия испытаний в [05_QA.md](05_QA.md). Сборка через `tools/build-android.sh`. Упаковка и ротация по [REPORTS.md](REPORTS.md).
+Тесты рядом с кодом (`#[test]`). Внеоконный Vulkan в `src/pipeline/probe.rs` и `probe/{rt,movement,lighting,reflections,daylight,ui,cluster,particles}.rs`, отдельные прогоны `--ignored`. Команды и условия испытаний в [05_QA.md](05_QA.md). Сборка через `tools/build-android.sh`. Упаковка и ротация по [REPORTS.md](REPORTS.md).
