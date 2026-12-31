@@ -614,3 +614,49 @@ mod tests {
         assert!(anim.sample(&level, p.pose, 1.).is_none());
     }
 }
+
+#[test]
+fn knee_relative_to_pelvis_during_support_switch() {
+    use crate::replay::scenarios;
+    let level = Level::with_workshop();
+    for (case, ticks) in [(0, 229..270), (2, 0..60)] {
+        let mut player = scenarios::spawn(&level, case);
+        let mut motion = Animator::default();
+        let mut previous = None;
+        let mut maximum = (0.0_f32, 0, false);
+        for t in 0..ticks.end {
+            let old = player.pose;
+            let vy = player.velocity.y;
+            player.step(&level, scenarios::command(case, t));
+            motion.step(&level, old, vy, &player, Options::ON, false);
+            let rig = motion.sample(&level, player.pose, 1.).unwrap();
+            let pelvis = rig.pelvis(player.pose);
+            let current = [0, 1].map(|i| {
+                (
+                    rig.leg(player.pose, pelvis, i)[1] - pelvis,
+                    rig.feet[i].planted,
+                )
+            });
+            if let Some(last) = previous {
+                let last: [(Vec3, bool); 2] = last;
+                if ticks.contains(&t) {
+                    for (cur, prev) in current.into_iter().zip(last) {
+                        let shift = cur.0.distance(prev.0);
+                        if shift > maximum.0 {
+                            maximum = (shift, t, cur.1 != prev.1);
+                        }
+                    }
+                }
+            }
+            previous = Some(current);
+        }
+        println!(
+            "KNEE {} {:.2} mm tick {} switched {}",
+            scenarios::NAMES[case],
+            maximum.0 * 1000.,
+            maximum.1,
+            maximum.2
+        );
+        assert!(maximum.0.is_finite());
+    }
+}

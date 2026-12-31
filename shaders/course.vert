@@ -17,7 +17,7 @@ layout(location=4) out vec3 eye;
 #define MATERIAL_VERTEX
 #include "materials.glsl"
 #endif
-#ifdef HYBRID
+#if defined(HYBRID) || defined(PBR)
 layout(location=7) out vec4 clipPosition;
 #endif
 #ifdef SHADOWS
@@ -71,7 +71,7 @@ void main() {
     }
     vec2 r = view.rotation;
     gl_Position.xy = mat2(r.x, r.y, -r.y, r.x) * gl_Position.xy;
-#ifdef HYBRID
+#if defined(HYBRID) || defined(PBR)
     clipPosition=gl_Position;
 #endif
 }

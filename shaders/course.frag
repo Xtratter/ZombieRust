@@ -14,6 +14,9 @@ layout(location=0) out vec4 pixel;
 layout(set=2,binding=2) uniform sampler2DArray surfaces;
 #endif
 #include "atmosphere.glsl"
+#if defined(PBR) || defined(HYBRID)
+layout(location=7) in vec4 clipPosition;
+#endif
 #ifdef PBR
 #include "materials.glsl"
 #endif
@@ -65,7 +68,6 @@ float softVisibility() {
 #endif
 #ifdef HYBRID
 layout(set=1,binding=1) uniform sampler2D visibilityMask;
-layout(location=7) in vec4 clipPosition;
 float hybridVisibility() {
     float distanceToPlayer=distance(world.xz,view.focus);
     float nearLimit=3.5;

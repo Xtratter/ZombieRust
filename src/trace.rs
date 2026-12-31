@@ -20,6 +20,9 @@ impl Node {
         self.b.copy_from_slice(&matrix[8..12]);
         self.c.copy_from_slice(&matrix[12..]);
     }
+    pub fn feet_height(&self) -> f32 {
+        self.lo[1]
+    }
     pub fn focus(&self) -> [f32; 2] {
         [self.lo[0], self.lo[2]]
     }
@@ -219,13 +222,21 @@ impl Node {
 }
 
 impl Tree {
-    pub fn surfaces(vertices: &[crate::scene::Vertex]) -> Self {
-        let mut tree = Self::default();
+    pub fn fixed(&self) -> usize {
+        self.fixed
+    }
+
+    pub fn add_surfaces(&mut self, vertices: &[crate::scene::Vertex], first: usize) {
         for (i, face) in vertices.chunks_exact(3).enumerate() {
-            if let Some(node) = Node::from_face(face, i * 3) {
-                tree.leaves.push(node);
+            if let Some(node) = Node::from_face(face, first + i * 3) {
+                self.leaves.push(node);
             }
         }
+    }
+
+    pub fn surfaces(vertices: &[crate::scene::Vertex]) -> Self {
+        let mut tree = Self::default();
+        tree.add_surfaces(vertices, 0);
         tree.seal();
         tree.update(Vec3::ZERO);
         tree

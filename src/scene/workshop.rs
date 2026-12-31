@@ -305,6 +305,17 @@ fn cursor_selects_sample_faces_and_nearest_occluder() {
                 Some(sample_name(i)),
                 "{i} {x}"
             );
+            for fov in [37.0_f32, 90.] {
+                let mut projection =
+                    glam::Mat4::perspective_lh(fov.to_radians(), 20. / 9., crate::sim::NEAR, 100.);
+                projection.y_axis.y *= -1.;
+                projection *=
+                    glam::Mat4::look_to_lh(p.camera, (at - p.camera).normalize(), Vec3::Y);
+                assert_eq!(
+                    scene.pick_surface(p, projection, false),
+                    Some(sample_name(i))
+                );
+            }
             let direction = (at - p.camera).normalize();
             let index = scene
                 .surface_tree

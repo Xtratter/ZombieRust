@@ -862,8 +862,16 @@ impl Game {
             self.player.at_rest(),
         );
         self.scene.add_overlay(overlay);
-        let (vertices, nodes) = self.scene.data();
         let (pbr, normals, effects) = self.material_selection();
+        let rays = if mode == scene::Mode::K3 && pbr && self.benchmark.is_none() {
+            self.monitor.ray_effects()
+        } else {
+            Default::default()
+        };
+        if rays.enabled() {
+            self.scene.prepare_ray_geometry(pose.feet);
+        }
+        let (vertices, nodes) = self.scene.data();
         let weather = self.monitor.atmosphere();
         let phase = self.wind.phase(
             Instant::now(),
@@ -876,6 +884,7 @@ impl Game {
             None
         });
         renderer.reflection(self.monitor.reflection());
+        renderer.ray_effects(rays);
         let strengths = if mode == scene::Mode::K3 && pbr {
             self.monitor.indirect()
         } else {
@@ -901,6 +910,7 @@ impl Game {
         renderer.draw(
             vertices,
             nodes,
+            self.scene.ray_geometry(),
             mode,
             static_count,
             projection,

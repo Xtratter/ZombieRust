@@ -569,6 +569,10 @@ impl Renderer {
         self.graphics.set_soles(level, pose, rig);
     }
 
+    pub fn ray_effects(&mut self, options: crate::pipeline::rt::Options) {
+        self.graphics.rays = options;
+    }
+
     pub fn reflection(&mut self, value: u8) {
         self.graphics.reflection = value;
     }
@@ -588,7 +592,11 @@ impl Renderer {
     }
 
     pub fn material_status(&self) -> String {
-        self.graphics.material_status()
+        format!(
+            "{} / {}",
+            self.graphics.material_status(),
+            self.graphics.rt_status()
+        )
     }
 
     pub fn pbr_active(&self) -> bool {
@@ -778,14 +786,23 @@ impl Renderer {
         &mut self,
         vertices: &[Vertex],
         nodes: &[crate::trace::Node],
+        secondary: (&[crate::trace::Node], usize),
         mode: Mode,
         static_count: usize,
         matrix: Mat4,
         camera: [f32; 4],
         counts: &mut Counts,
     ) -> Result<Frame> {
-        let mut frame =
-            frame_result(self.submit(vertices, nodes, mode, static_count, matrix, camera, counts))?;
+        let mut frame = frame_result(self.submit(
+            vertices,
+            nodes,
+            secondary,
+            mode,
+            static_count,
+            matrix,
+            camera,
+            counts,
+        ))?;
         if let Frame::Presented {
             suboptimal: true,
             changed,
@@ -813,6 +830,7 @@ impl Renderer {
         &mut self,
         vertices: &[Vertex],
         nodes: &[crate::trace::Node],
+        secondary: (&[crate::trace::Node], usize),
         mode: Mode,
         static_count: usize,
         matrix: Mat4,
@@ -863,6 +881,7 @@ impl Renderer {
             let image = &self.images[index as usize];
             self.graphics
                 .upload(&self.device, vertices, nodes, mode, static_count)?;
+            self.graphics.upload_rays(&self.device, secondary)?;
             let begin = vk::CommandBufferBeginInfo::default()
                 .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
             self.device.begin_command_buffer(self.command, &begin)?;

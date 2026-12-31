@@ -328,6 +328,7 @@ impl Monitor {
                     Choice::Scale => self.settings.scale = value,
                     Choice::CursorSize => self.settings.cursor_size = value,
                     Choice::CursorLabels => self.settings.cursor_labels = value,
+                    Choice::RayQuality => self.settings.ray_quality = value,
                     Choice::Setting(10) => self.settings.size = value,
                     Choice::Setting(11) => self.settings.opacity = value,
                     Choice::Setting(12) => self.settings.position = value,
@@ -365,6 +366,12 @@ impl Monitor {
                 self.settings.cursor_labels = orig.cursor_labels;
             }
             Choice::Cursor => self.settings.cursor ^= true,
+            Choice::RayAo => self.settings.ray_methods[0] ^= true,
+            Choice::RayReflection => self.settings.ray_methods[1] ^= true,
+            Choice::RayGi => self.settings.ray_methods[2] ^= true,
+            Choice::RayPreview => {
+                self.nav.ray_preview ^= true;
+            }
             Choice::Poco => self.settings = Settings::poco(),
             Choice::Materials => self.settings.pbr ^= true,
             Choice::Normals => self.settings.normals ^= true,
@@ -378,12 +385,15 @@ impl Monitor {
             Choice::ResetLight => {
                 self.settings.bounce = Default::default();
                 self.settings.contact = Default::default();
+                self.settings.ray_methods[0] = false;
+                self.settings.ray_methods[2] = false;
             }
             Choice::Local => self.settings.local ^= true,
             Choice::Intensity => adjust(&mut self.settings.intensity, 1, 4),
             Choice::ResetLocal => {
                 self.settings.local = false;
                 self.settings.intensity = 4;
+                self.settings.ray_methods[1] = false;
             }
             Choice::Load => options.load ^= true,
             Choice::Thermal => options.thermal ^= true,
@@ -552,14 +562,46 @@ impl Monitor {
     }
 
     pub fn indirect(&self) -> [u8; 2] {
+        let s = self.settings;
         [
-            self.settings.bounce.strength(),
-            self.settings.contact.strength(),
+            if s.ray_methods[2] || self.nav.ray_preview {
+                0
+            } else {
+                s.bounce.strength()
+            },
+            if s.ray_methods[0] || self.nav.ray_preview {
+                0
+            } else {
+                s.contact.strength()
+            },
         ]
     }
 
+    pub fn ray_effects(&self) -> crate::pipeline::rt::Options {
+        let s = self.settings;
+        let mut power = [
+            s.contact.strength(),
+            if s.local { s.intensity } else { 0 },
+            s.bounce.strength(),
+        ];
+        for (i, p) in power.iter_mut().enumerate() {
+            if self.nav.ray_preview {
+                *p = 4;
+            } else if !s.ray_methods[i] {
+                *p = 0;
+            }
+        }
+        if s.effects & 8 == 0 {
+            power[1] = 0;
+        }
+        crate::pipeline::rt::Options {
+            power,
+            quality: s.ray_quality as u8,
+        }
+    }
+
     pub fn reflection(&self) -> u8 {
-        if self.settings.local {
+        if self.settings.local && !self.settings.ray_methods[1] && !self.nav.ray_preview {
             self.settings.intensity
         } else {
             0
@@ -813,18 +855,17 @@ impl Monitor {
             Shadows | Azimuth | Radius | Elevation | Pcss | Temporal => {
                 (Page::Graphics, Some(Page::Shadows))
             }
-            Materials | Normals | Effect(_) | Local | Intensity | ResetLocal => {
+            Materials | Normals | Effect(_) | Local | Intensity | ResetLocal | RayReflection => {
                 (Page::Graphics, Some(Page::Materials))
             }
-            Bounce | BouncePower | Contact | ContactPower | ResetLight => {
+            Bounce | BouncePower | Contact | ContactPower | ResetLight | RayAo | RayGi => {
                 (Page::Graphics, Some(Page::Lighting))
             }
             Atmosphere | Wind | Clouds | Haze | Ambient | ResetSky => {
                 (Page::Graphics, Some(Page::Sky))
             }
-            Options | Target | Priority | Min | Max | Load | Thermal | Poco | Sensitivity => {
-                (Page::Graphics, Some(Page::Quality))
-            }
+            Options | Target | Priority | Min | Max | Load | Thermal | Poco | Sensitivity
+            | RayQuality | RayPreview => (Page::Graphics, Some(Page::Quality)),
             Back => return vec![Action::Back],
             _ => (Page::Tests, None),
         };
@@ -840,7 +881,7 @@ impl Monitor {
                 path.push(Apply(key));
             }
             Target | Priority | Sensitivity | Shadows | Azimuth | Radius | Scale
-            | Setting(10..=13) | CursorSize | CursorLabels => {
+            | Setting(10..=13) | CursorSize | CursorLabels | RayQuality => {
                 let state = self.state();
                 let index = (state.selected(key) + 1) % state.options(key).len();
                 path.push(Open(Page::Pick(key)));
@@ -953,8 +994,25 @@ fn cursor_uses_view_center_and_hides_in_menu() {
         let a = Vec2::from_slice(&v[0].position);
         let b = Vec2::from_slice(&v[2].position);
         assert!((a + b).length() < 1e-6);
+        for rotation in [
+            glam::Mat2::IDENTITY,
+            glam::Mat2::from_angle(std::f32::consts::FRAC_PI_2),
+        ] {
+            let at = (rotation * ((a + b) * 0.5) + Vec2::ONE) * l.screen * 0.5;
+            assert!(at.distance(l.screen * 0.5) < 0.001);
+        }
         assert_ne!(l.screen * 0.5, (l.safe_min + l.safe_max) * 0.5);
         assert!((b - a).cmpgt(Vec2::ZERO).all());
+        m.settings.cursor_labels = 1;
+        let mut sample = p;
+        sample.camera = glam::vec3(7.54, 0.74, -27.5);
+        sample.yaw = std::f32::consts::PI;
+        sample.pitch = 0.;
+        m.aim(&scene, sample, sample.projection(20. / 9.), true);
+        assert_eq!(m.aim, Some(Some("Сталь · сатинированная")));
+        sample.yaw = 0.;
+        m.aim(&scene, sample, sample.projection(20. / 9.), true);
+        assert_eq!(m.aim, Some(None));
         m.aim(&scene, p, mvp, false);
         assert!(m.vertices(l, Mode::K3, Profile::B, true).is_empty());
         m.open();
@@ -964,4 +1022,33 @@ fn cursor_uses_view_center_and_hides_in_menu() {
             assert!(c.stable_id().unwrap().starts_with("interface.cursor."));
         }
     }
+}
+
+#[test]
+fn ray_controls_keep_previous_choice_when_preview_ends() {
+    let mut m = Monitor::new(None);
+    let l = Layout::new(vec2(2400., 1080.), Vec2::ZERO, Vec2::ZERO);
+    let press = |m: &mut Monitor, a| {
+        let p = m.center(l, a);
+        m.touch(l, Touch::Down, 1, p);
+        m.touch(l, Touch::Up, 1, p);
+    };
+    m.open();
+    press(&mut m, Action::Open(Page::Graphics));
+    press(&mut m, Action::Open(Page::Lighting));
+    press(&mut m, Action::Apply(Choice::Contact));
+    assert_eq!(m.indirect()[1], 4);
+    press(&mut m, Action::Apply(Choice::RayAo));
+    assert_eq!(m.ray_effects().power, [4, 0, 0]);
+    assert_eq!(m.indirect()[1], 0);
+    press(&mut m, Action::Back);
+    press(&mut m, Action::Open(Page::Quality));
+    press(&mut m, Action::Apply(Choice::RayPreview));
+    assert_eq!(m.ray_effects().power, [4; 3]);
+    press(&mut m, Action::Apply(Choice::RayPreview));
+    assert_eq!(m.ray_effects().power, [4, 0, 0]);
+    press(&mut m, Action::Back);
+    press(&mut m, Action::Open(Page::Lighting));
+    press(&mut m, Action::Apply(Choice::Contact));
+    assert_eq!(m.ray_effects().power, [0; 3]);
 }

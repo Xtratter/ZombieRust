@@ -169,6 +169,8 @@ float contactOcclusion(vec3 normal) {
     return contact * (float((effects >> 16u) & 7u) * 0.25);
 }
 
+#include "rt_lighting.glsl"
+
 // Ортонормированный базис сохраняет метрический масштаб на склоне.
 vec3 shadeMaterial(vec3 paint, vec3 normal, vec3 toEye, float visible, float fog, vec3 haze) {
     vec3 n=normal;
@@ -228,6 +230,13 @@ vec3 shadeMaterial(vec3 paint, vec3 normal, vec3 toEye, float visible, float fog
         // Только рассеянный свет. Износ материала применяется ниже один раз.
         ambient *= 1.0 - 0.62 * contactOcclusion(normal);
     }
+    vec4 rayDiffuse=vec4(0);
+    vec4 rayReflection=vec4(0);
+    if((effects&267911168u)!=0u) {
+        resolveRays(normal,rayDiffuse,rayReflection);
+        ambient += (albedo*(1.0-metal))*rayDiffuse.rgb*(float((effects>>25u)&7u)*0.25);
+        ambient *= 1.0-0.64*rayDiffuse.a*(float((effects>>19u)&7u)*0.25);
+    }
     if((effects&8u)!=0u) {
         // Приближение отражения неба и земли по высоте отражённого луча.
         float height=2.0*nv*n.y-toEye.y;
@@ -252,6 +261,10 @@ vec3 shadeMaterial(vec3 paint, vec3 normal, vec3 toEye, float visible, float fog
         }
         if((effects&7168u)!=0u && surface>=18u){
             environment=localReflection(environment,reflectedRay,rough,nv,ambientSky);
+        }
+        if((effects&29360128u)!=0u && rayReflection.a>0.00001) {
+            float strength=float((effects>>22u)&7u)*0.25;
+            environment=mix(environment,rayReflection.rgb/rayReflection.a,rayReflection.a*strength);
         }
         float edge=1.0-nv;
         float edge2=edge*edge;

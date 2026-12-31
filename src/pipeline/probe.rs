@@ -14,6 +14,7 @@ mod daylight;
 mod lighting;
 mod movement;
 mod reflections;
+mod rt;
 mod ui;
 const SIDE: u32 = 768;
 const COLOR: vk::Format = vk::Format::R8G8B8A8_UNORM;
@@ -174,9 +175,9 @@ impl Probe {
                 .unwrap();
             let buffer = device
                 .create_buffer(
-                    &vk::BufferCreateInfo::default()
-                        .size(size)
-                        .usage(vk::BufferUsageFlags::TRANSFER_DST),
+                    &vk::BufferCreateInfo::default().size(size).usage(
+                        vk::BufferUsageFlags::TRANSFER_DST | vk::BufferUsageFlags::STORAGE_BUFFER,
+                    ),
                     None,
                 )
                 .unwrap();
@@ -377,6 +378,9 @@ impl Probe {
             self.movement,
         );
         self.scene.add_overlay(&self.overlay);
+        if g.rays.enabled() {
+            self.scene.prepare_ray_geometry(pose.feet);
+        }
         let (data, nodes) = self.scene.data();
         let nodes = self
             .fixture
@@ -390,6 +394,7 @@ impl Probe {
         g.set_soles(&self.level, (!self.inspect).then_some(pose), self.movement);
         g.upload(d, data, nodes, self.ui_mode.unwrap_or(Mode::K3), fixed)
             .unwrap();
+        g.upload_rays(d, self.scene.ray_geometry()).unwrap();
         self.prepare_movement = prepare.elapsed();
         unsafe {
             d.reset_fences(&[self.fence]).unwrap();

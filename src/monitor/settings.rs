@@ -37,6 +37,8 @@ pub struct Settings {
     pub cursor: bool,
     pub cursor_size: usize,
     pub cursor_labels: usize,
+    pub ray_methods: [bool; 3],
+    pub ray_quality: usize,
     pub intensity: u8,
     pub enabled: bool,
     pub mask: u16,
@@ -64,6 +66,8 @@ impl Default for Settings {
             cursor: true,
             cursor_size: 1,
             cursor_labels: 1,
+            ray_methods: [false; 3],
+            ray_quality: 1,
             intensity: 4,
             enabled: true,
             mask: 0x1ff,
@@ -129,16 +133,15 @@ impl Settings {
         let rate = fields.next()?.parse().ok()?;
         let shadows = match version {
             "v1" => Shadows::default(),
-            "v2" | "v3" | "v4" | "v5" | "v6" | "v7" | "v8" | "v9" | "v10" | "v11" | "v12" => {
-                match fields.next()? {
-                    "0" => Shadows::Off,
-                    "1" => Shadows::Eco,
-                    "2" => Shadows::Quality,
-                    "3" => Shadows::Ray,
-                    "4" if version != "v2" => Shadows::Adaptive,
-                    _ => return None,
-                }
-            }
+            "v2" | "v3" | "v4" | "v5" | "v6" | "v7" | "v8" | "v9" | "v10" | "v11" | "v12"
+            | "v13" => match fields.next()? {
+                "0" => Shadows::Off,
+                "1" => Shadows::Eco,
+                "2" => Shadows::Quality,
+                "3" => Shadows::Ray,
+                "4" if version != "v2" => Shadows::Adaptive,
+                _ => return None,
+            },
             _ => return None,
         };
         let mut options = Options::default();
@@ -149,7 +152,7 @@ impl Settings {
         };
         if matches!(
             version,
-            "v3" | "v4" | "v5" | "v6" | "v7" | "v8" | "v9" | "v10" | "v11" | "v12"
+            "v3" | "v4" | "v5" | "v6" | "v7" | "v8" | "v9" | "v10" | "v11" | "v12" | "v13"
         ) {
             options = Options {
                 target: fields.next()?.parse().ok()?,
@@ -173,7 +176,7 @@ impl Settings {
         }
         let (pbr, normals) = if matches!(
             version,
-            "v4" | "v5" | "v6" | "v7" | "v8" | "v9" | "v10" | "v11" | "v12"
+            "v4" | "v5" | "v6" | "v7" | "v8" | "v9" | "v10" | "v11" | "v12" | "v13"
         ) {
             (boolean(fields.next()?)?, boolean(fields.next()?)?)
         } else {
@@ -181,18 +184,21 @@ impl Settings {
         };
         let effects = if matches!(
             version,
-            "v5" | "v6" | "v7" | "v8" | "v9" | "v10" | "v11" | "v12"
+            "v5" | "v6" | "v7" | "v8" | "v9" | "v10" | "v11" | "v12" | "v13"
         ) {
             fields.next()?.parse().ok()?
         } else {
             15
         };
-        let labels = if matches!(version, "v6" | "v7" | "v8" | "v9" | "v10" | "v11" | "v12") {
+        let labels = if matches!(
+            version,
+            "v6" | "v7" | "v8" | "v9" | "v10" | "v11" | "v12" | "v13"
+        ) {
             boolean(fields.next()?)?
         } else {
             false
         };
-        let atmosphere = if matches!(version, "v7" | "v8" | "v9" | "v10" | "v11" | "v12") {
+        let atmosphere = if matches!(version, "v7" | "v8" | "v9" | "v10" | "v11" | "v12" | "v13") {
             let item = crate::atmosphere::Atmosphere {
                 enabled: boolean(fields.next()?)?,
                 coverage: fields.next()?.parse().ok()?,
@@ -210,18 +216,18 @@ impl Settings {
         } else {
             Default::default()
         };
-        let scale = if matches!(version, "v8" | "v9" | "v10" | "v11" | "v12") {
+        let scale = if matches!(version, "v8" | "v9" | "v10" | "v11" | "v12" | "v13") {
             fields.next()?.parse().ok()?
         } else {
             0
         };
-        let (local, intensity) = if matches!(version, "v9" | "v10" | "v11" | "v12") {
+        let (local, intensity) = if matches!(version, "v9" | "v10" | "v11" | "v12" | "v13") {
             (boolean(fields.next()?)?, fields.next()?.parse().ok()?)
         } else {
             (false, 4)
         };
         let mut light = || {
-            if !matches!(version, "v10" | "v11" | "v12") {
+            if !matches!(version, "v10" | "v11" | "v12" | "v13") {
                 return Some(Light::default());
             }
             let enabled = boolean(fields.next()?)?;
@@ -230,7 +236,7 @@ impl Settings {
         };
         let bounce = light()?;
         let contact = light()?;
-        let movement = if matches!(version, "v11" | "v12") {
+        let movement = if matches!(version, "v11" | "v12" | "v13") {
             crate::movement::Options {
                 gait: boolean(fields.next()?)?,
                 feet: boolean(fields.next()?)?,
@@ -238,7 +244,7 @@ impl Settings {
         } else {
             Self::default().movement
         };
-        let (cursor, cursor_size, cursor_labels) = if version == "v12" {
+        let (cursor, cursor_size, cursor_labels) = if matches!(version, "v12" | "v13") {
             (
                 boolean(fields.next()?)?,
                 fields.next()?.parse().ok()?,
@@ -247,7 +253,20 @@ impl Settings {
         } else {
             (true, 1, usize::from(labels))
         };
-        if cursor_size > 2
+        let (ray_methods, ray_quality) = if version == "v13" {
+            (
+                [
+                    boolean(fields.next()?)?,
+                    boolean(fields.next()?)?,
+                    boolean(fields.next()?)?,
+                ],
+                fields.next()?.parse().ok()?,
+            )
+        } else {
+            ([false; 3], 1)
+        };
+        if ray_quality > 2
+            || cursor_size > 2
             || cursor_labels > 2
             || !(1..=4).contains(&intensity)
             || scale > 2
@@ -267,6 +286,8 @@ impl Settings {
             cursor,
             cursor_size,
             cursor_labels,
+            ray_methods,
+            ray_quality,
             intensity,
             enabled,
             mask,
@@ -289,7 +310,7 @@ impl Settings {
         fs::write(
             &temp,
             format!(
-                "v12 {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+                "v13 {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
                 self.enabled as u8,
                 self.mask,
                 self.size,
@@ -326,7 +347,11 @@ impl Settings {
                 self.movement.feet as u8,
                 self.cursor as u8,
                 self.cursor_size,
-                self.cursor_labels
+                self.cursor_labels,
+                self.ray_methods[0] as u8,
+                self.ray_methods[1] as u8,
+                self.ray_methods[2] as u8,
+                self.ray_quality
             ),
         )?;
         fs::rename(temp, path)
@@ -515,4 +540,27 @@ fn movement_settings_keep_v10_light_and_profile() {
     let prefix = v10.replacen("v10", "v11", 1);
     assert!(Settings::parse(&(prefix.clone() + " 0 2")).is_none());
     assert!(Settings::parse(&(prefix + " 0 1")).is_some());
+}
+
+#[test]
+fn cursor_and_ray_preferences_preserve_v11() {
+    let v11 = "v11 1 511 1 2 0 0 4 2 1 1 1 1 1 2 0 0 1 1 15 1 1 3 2 1 1 2 1 3 1 2 0 3 1 0";
+    let mut s = Settings::parse(v11).unwrap();
+    assert!(
+        s.cursor
+            && s.cursor_labels == 1
+            && s.ray_methods == [false; 3]
+            && s.movement.gait
+            && !s.movement.feet
+    );
+    assert!(s.local && s.bounce.enabled && s.intensity == 3);
+    s.ray_methods = [true, false, true];
+    s.ray_quality = 2;
+    s.cursor = false;
+    s.cursor_labels = 2;
+    s.cursor_size = 0;
+    let path = std::env::temp_dir().join(format!("zr-ray-{}.test", std::process::id()));
+    s.save(&path).unwrap();
+    assert_eq!(Settings::load(&path), s);
+    fs::remove_file(path).unwrap();
 }

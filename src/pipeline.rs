@@ -10,6 +10,7 @@ mod mask;
 mod material;
 #[cfg(test)]
 mod probe;
+pub(crate) mod rt;
 mod shadow;
 mod wear;
 
@@ -58,6 +59,10 @@ pub struct Graphics {
     pub reflection: u8,
     pub bounce: u8,
     pub contact: u8,
+    pub rays: rt::Options,
+    rt: Option<rt::Rays>,
+    rt_failure: Option<(vk::Extent2D, vk::Result)>,
+    feet_y: f32,
     soles: lighting::Soles,
     pub atmosphere: Option<f32>,
     pub(crate) timing: Option<vk::QueryPool>,
@@ -142,6 +147,96 @@ impl Graphics {
             | (u32::from(local) << 10)
             | (u32::from(self.bounce) << 13)
             | (u32::from(self.contact) << 16)
+            | if self.rt.is_some() && self.rt_failure.is_none() {
+                self.rays.shader_bits()
+            } else {
+                0
+            }
+    }
+
+    fn configure_rays(
+        &mut self,
+        device: &Device,
+        instance: &ash::Instance,
+        gpu: vk::PhysicalDevice,
+        extent: vk::Extent2D,
+    ) {
+        if !self.rays.enabled() || !self.pbr || self.materials.is_none() {
+            return;
+        }
+        let size = rt::Rays::extent(extent, self.rays);
+        if self.rt.as_ref().is_some_and(|r| r.extent == size) {
+            self.rt_failure = None;
+            return;
+        }
+        if self
+            .rt_failure
+            .is_some_and(|(previous, _)| previous == size)
+        {
+            return;
+        }
+        let mut next = rt::Rays::default();
+        match next.setup(device, instance, gpu, size) {
+            Ok(()) => {
+                self.materials
+                    .as_ref()
+                    .unwrap()
+                    .bind_rays(device, Some(&next));
+                if let Some(mut old) = self.rt.replace(next) {
+                    old.destroy(device);
+                }
+                self.rt_failure = None;
+            }
+            Err(error) => {
+                next.destroy(device);
+                self.rt_failure = Some((size, error));
+            }
+        }
+    }
+
+    pub fn upload_rays(
+        &mut self,
+        device: &Device,
+        geometry: (&[crate::trace::Node], usize),
+    ) -> Result<()> {
+        if self.rays.enabled()
+            && self.rt_failure.is_none()
+            && let Some(rt) = &mut self.rt
+        {
+            rt.upload(device, geometry)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub fn rt_upload_ms(&self) -> f64 {
+        if self.rays.enabled() {
+            self.rt
+                .as_ref()
+                .map_or(0., |r| r.upload_time.as_secs_f64() * 1000.)
+        } else {
+            0.
+        }
+    }
+
+    pub fn rt_status(&self) -> String {
+        if let Some((_, error)) = self.rt_failure {
+            return format!("RT FX {error}");
+        }
+        self.rt.as_ref().map_or_else(
+            || "RT FX OFF".into(),
+            |r| {
+                format!(
+                    "RT FX {:?} {}×{} / {} B / prep {:.3}ms / update {:.3}ms",
+                    self.rays.power,
+                    r.extent.width,
+                    r.extent.height,
+                    r.bytes,
+                    r.prepare.as_secs_f64() * 1000.,
+                    r.upload_time.as_secs_f64() * 1000.
+                )
+            },
+        )
     }
     fn configure_materials(&mut self, device: &Device, pass: vk::RenderPass, size: vk::Extent2D) {
         let flags = self.shader_flags();
@@ -292,6 +387,7 @@ impl Graphics {
         mode: Shadows,
         sun: Sun,
     ) {
+        self.configure_rays(device, instance, gpu, extent);
         let radius_changed = self.sun.radius != sun.radius;
         self.sun = sun;
         if self.requested == mode || (self.requested.adaptive() && mode.adaptive()) {
@@ -392,6 +488,7 @@ impl Graphics {
         }
         if let Some(root) = nodes.first() {
             self.focus = root.focus();
+            self.feet_y = root.feet_height();
         }
         // Fence прошлого кадра уже сигнализирован. HOST_COHERENT позволяет
         // передать записанные данные через последующий submit без flush.
@@ -450,6 +547,18 @@ impl Graphics {
                 device.cmd_write_timestamp(cmd, vk::PipelineStageFlags::TOP_OF_PIPE, pool, 0);
             }
             device.cmd_bind_vertex_buffers(cmd, 0, &[self.buffer], &[0]);
+            let world = count.min(self.hud_start);
+            if materials.is_some()
+                && self.rays.enabled()
+                && self.rt_failure.is_none()
+                && let Some(rays) = &self.rt
+            {
+                let mut rt_view = data;
+                if let Some(control) = self.atmosphere {
+                    rt_view.camera[3] = control;
+                }
+                rays.record(device, cmd, &rt_view, world, self.rays, self.feet_y);
+            }
             if let Some(map) = &self.shadow {
                 let size = self.requested.size() as f32;
                 data.map = [
@@ -549,6 +658,9 @@ impl Graphics {
                     &[],
                 );
             }
+            if let Some(control) = self.atmosphere {
+                data.camera[3] = control;
+            }
             device.cmd_begin_render_pass(cmd, pass, vk::SubpassContents::INLINE);
             device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, pipeline);
             if self.requested.adaptive() && self.shadow.is_some() {
@@ -564,13 +676,9 @@ impl Graphics {
                 );
                 device.cmd_set_scissor(cmd, 0, &[area]);
             }
-            if let Some(control) = self.atmosphere {
-                data.camera[3] = control;
-            }
             let bytes =
                 std::slice::from_raw_parts(std::ptr::from_ref(&data).cast(), size_of::<View>());
             device.cmd_push_constants(cmd, layout, STAGES, 0, bytes);
-            let world = count.min(self.hud_start);
             device.cmd_draw(cmd, world, 1, 0, 0);
             if world < count {
                 device.cmd_bind_vertex_buffers(
@@ -604,6 +712,9 @@ impl Graphics {
             if let Some(map) = &self.shadow {
                 map.destroy(device);
             }
+            if let Some(rays) = &mut self.rt {
+                rays.destroy(device);
+            }
             self.hud.destroy(device);
             device.destroy_pipeline(self.pipeline, None);
             device.destroy_pipeline_layout(self.layout, None);
@@ -631,6 +742,7 @@ enum Kind {
     Pcss,
     Rays,
     AdaptiveRays,
+    Rt,
     Adaptive,
     Hybrid,
     Depth,
@@ -699,7 +811,7 @@ fn create_variant(
             _ => match kind {
                 Kind::Hud => include_bytes!(concat!(env!("OUT_DIR"), "/hud.vert.spv")),
                 Kind::Depth => include_bytes!(concat!(env!("OUT_DIR"), "/sun.vert.spv")),
-                Kind::Plain | Kind::Rays | Kind::AdaptiveRays => {
+                Kind::Plain | Kind::Rays | Kind::AdaptiveRays | Kind::Rt => {
                     include_bytes!(concat!(env!("OUT_DIR"), "/course.vert.spv"))
                 }
                 Kind::Shadowed | Kind::Pcss => {
@@ -763,6 +875,10 @@ fn create_variant(
             Kind::Pcss => shader(
                 device,
                 include_bytes!(concat!(env!("OUT_DIR"), "/pcss.frag.spv")),
+            ),
+            Kind::Rt => shader(
+                device,
+                include_bytes!(concat!(env!("OUT_DIR"), "/rt_effect.frag.spv")),
             ),
             Kind::Rays => shader(
                 device,
@@ -867,15 +983,17 @@ fn create_variant(
             .depth_test_enable(kind != Kind::Hud)
             .depth_write_enable(kind != Kind::Hud)
             .depth_compare_op(vk::CompareOp::LESS_OR_EQUAL);
-        let writes = [vk::PipelineColorBlendAttachmentState::default()
-            .blend_enable(!matches!(kind, Kind::Rays | Kind::AdaptiveRays))
+        let color = vk::PipelineColorBlendAttachmentState::default()
+            .blend_enable(!matches!(kind, Kind::Rays | Kind::AdaptiveRays | Kind::Rt))
             .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
             .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
             .color_blend_op(vk::BlendOp::ADD)
             .src_alpha_blend_factor(vk::BlendFactor::ONE)
             .dst_alpha_blend_factor(vk::BlendFactor::ZERO)
-            .color_write_mask(vk::ColorComponentFlags::RGBA)];
-        let blend = vk::PipelineColorBlendStateCreateInfo::default().attachments(&writes);
+            .color_write_mask(vk::ColorComponentFlags::RGBA);
+        let writes = [color; 3];
+        let blend = vk::PipelineColorBlendStateCreateInfo::default()
+            .attachments(&writes[..if kind == Kind::Rt { 3 } else { 1 }]);
         let create = vk::GraphicsPipelineCreateInfo::default()
             .stages(&stages[..if kind == Kind::Depth { 1 } else { 2 }])
             .vertex_input_state(&input)

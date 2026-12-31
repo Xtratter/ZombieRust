@@ -9,14 +9,14 @@ const COLOR: vk::Format = vk::Format::R16G16B16A16_SFLOAT;
 const DEPTH: vk::Format = vk::Format::D16_UNORM;
 
 #[derive(Default)]
-struct Target {
+pub(super) struct Target {
     image: vk::Image,
     memory: vk::DeviceMemory,
-    view: vk::ImageView,
+    pub(super) view: vk::ImageView,
 }
 
 impl Target {
-    fn setup(
+    pub(super) fn setup(
         &mut self,
         device: &Device,
         types: &vk::PhysicalDeviceMemoryProperties,
@@ -75,7 +75,7 @@ impl Target {
         }
     }
 
-    fn destroy(&self, device: &Device) {
+    pub(super) fn destroy(&self, device: &Device) {
         unsafe {
             device.destroy_image_view(self.view, None);
             device.destroy_image(self.image, None);

@@ -68,6 +68,11 @@ pub enum Choice {
     Contact,
     ContactPower,
     ResetLight,
+    RayAo,
+    RayReflection,
+    RayGi,
+    RayQuality,
+    RayPreview,
     Scale,
     Last,
     Short,
@@ -146,6 +151,17 @@ impl Choice {
             Cursor => Some("interface.cursor.enabled"),
             CursorSize => Some("interface.cursor.size"),
             CursorLabels => Some("interface.cursor.labels"),
+            Contact => Some("graphics.contact.enabled"),
+            ContactPower => Some("graphics.contact.power"),
+            Bounce => Some("graphics.bounce.enabled"),
+            BouncePower => Some("graphics.bounce.power"),
+            Local => Some("graphics.reflection.enabled"),
+            Intensity => Some("graphics.reflection.power"),
+            RayAo => Some("graphics.contact.method"),
+            RayReflection => Some("graphics.reflection.method"),
+            RayGi => Some("graphics.bounce.method"),
+            RayQuality => Some("graphics.rt.quality"),
+            RayPreview => Some("graphics.rt.preview"),
             _ => None,
         }
     }
@@ -211,6 +227,11 @@ impl Choice {
             Contact => "Контактное затенение",
             ContactPower => "Сила контакта",
             ResetLight => "Сброс освещения",
+            RayAo => "Метод контакта",
+            RayGi => "Метод подсветки",
+            RayReflection => "Метод отражений",
+            RayQuality => "Качество RT",
+            RayPreview => "Предпросмотр RT",
             Scale => "Масштаб текста",
             Reset => "Сброс настроек",
             ResetUi => "Сброс интерфейса",
@@ -268,6 +289,11 @@ impl Choice {
                 | Cursor
                 | CursorSize
                 | CursorLabels
+                | RayAo
+                | RayGi
+                | RayReflection
+                | RayPreview
+                | RayQuality
                 | Materials
                 | Normals
                 | Effect(_)
@@ -317,6 +343,7 @@ impl State {
             Target => &["Без лимита", "30 FPS", "60 FPS", "90 FPS", "120 FPS"],
             Scale => &["100%", "115%", "130%"],
             CursorSize => &["3 dp", "4 dp", "6 dp"],
+            RayQuality => &["Экономичный 1/5", "Баланс 1/4", "Детальный 1/3"],
             CursorLabels => &["Выкл.", "Только образцы", "Все поверхности"],
             Setting(10) => &["12 sp", "13 sp", "14 sp"],
             Setting(11) => &["55%", "78%", "100%"],
@@ -364,6 +391,7 @@ impl State {
             Setting(13) => s.rate,
             Scale => s.scale,
             CursorSize => s.cursor_size,
+            RayQuality => s.ray_quality,
             CursorLabels => s.cursor_labels,
             _ => 0,
         }
@@ -382,6 +410,21 @@ impl State {
             }
             .into(),
             Cursor => flag(s.cursor).into(),
+            RayAo | RayReflection | RayGi => {
+                let i = match c {
+                    RayAo => 0,
+                    RayReflection => 1,
+                    _ => 2,
+                };
+                if s.ray_methods[i] {
+                    "RT"
+                } else if c == RayReflection {
+                    "К3.012"
+                } else {
+                    "К3.013"
+                }
+                .into()
+            }
             Load => flag(s.options.load).into(),
             Thermal => flag(s.options.thermal).into(),
             Temporal => flag(s.options.temporal).into(),
@@ -455,6 +498,7 @@ impl Row {
 }
 #[derive(Default)]
 pub(super) struct Navigation {
+    pub ray_preview: bool,
     stack: Vec<Page>,
     offsets: Vec<(Page, usize)>,
     hits: Vec<Hit>,
@@ -572,7 +616,18 @@ impl Navigation {
         let keys: &[Choice] = match self.page() {
             Game => &[View, Brake, Workshop, Inspect, Steel],
             Aim => &[Cursor, CursorSize, CursorLabels],
-            Quality => &[Target, Priority, Load, Thermal, Sensitivity, Min, Max, Poco],
+            Quality => &[
+                Target,
+                Priority,
+                Load,
+                Thermal,
+                Sensitivity,
+                Min,
+                Max,
+                RayQuality,
+                RayPreview,
+                Poco,
+            ],
             Page::Shadows => &[Shadows, Azimuth, Elevation, Radius, Pcss, Temporal],
             Page::Materials => &[
                 Materials,
@@ -582,11 +637,20 @@ impl Navigation {
                 Effect(4),
                 Effect(8),
                 Local,
+                RayReflection,
                 Intensity,
                 ResetLocal,
             ],
             Sky => &[Atmosphere, Clouds, Wind, Haze, Ambient, ResetSky],
-            Lighting => &[Bounce, BouncePower, Contact, ContactPower, ResetLight],
+            Lighting => &[
+                Bounce,
+                RayGi,
+                BouncePower,
+                Contact,
+                RayAo,
+                ContactPower,
+                ResetLight,
+            ],
             Movement => &[Gait, FootPlacement],
             Interface => &[
                 Scale,
@@ -764,11 +828,19 @@ impl Navigation {
             let action = match c {
                 Reset | ResetSky | ResetUi | ResetLocal | ResetLight | Poco => Open(Confirm(c)),
                 Target | Priority | Sensitivity | Shadows | Azimuth | Radius | Setting(10..=13)
-                | Scale | CursorSize | CursorLabels => Open(Pick(c)),
+                | Scale | CursorSize | CursorLabels | RayQuality => Open(Pick(c)),
                 _ => Apply(c),
             };
             let mut row = Row::new(c.name(), state.value(c), action);
             row.enabled = (state.mode == Mode::K3 || !c.k3()) && (c != Brake || state.resting);
+            if c == RayPreview {
+                row.value = if self.ray_preview {
+                    "Вкл."
+                } else {
+                    "Выкл."
+                }
+                .into();
+            }
             if c == Local && (!state.settings.pbr || state.settings.effects & 8 == 0) {
                 row.value = "Нужны PBR и IBL".into();
             }

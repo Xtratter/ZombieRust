@@ -574,6 +574,18 @@ impl Scene {
         })
     }
 
+    pub fn prepare_ray_geometry(&mut self, feet: Vec3) {
+        self.surface_tree.add_surfaces(
+            &self.vertices[self.static_count..self.world_count],
+            self.static_count,
+        );
+        self.surface_tree.update(feet);
+    }
+
+    pub fn ray_geometry(&self) -> (&[crate::trace::Node], usize) {
+        (&self.surface_tree.nodes, self.surface_tree.fixed())
+    }
+
     pub fn static_count(&self) -> usize {
         self.static_count
     }

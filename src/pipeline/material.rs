@@ -368,7 +368,7 @@ impl Materials {
                 &vk::DescriptorSetLayoutCreateInfo::default(),
                 None,
             )?;
-            let mut binding = [0, 1, 2, 3, 4, 5, 6].map(|index| {
+            let mut binding = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map(|index| {
                 vk::DescriptorSetLayoutBinding::default()
                     .binding(index)
                     .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
@@ -383,7 +383,7 @@ impl Materials {
             let sizes = [
                 vk::DescriptorPoolSize::default()
                     .ty(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
-                    .descriptor_count(6),
+                    .descriptor_count(9),
                 vk::DescriptorPoolSize::default()
                     .ty(vk::DescriptorType::UNIFORM_BUFFER)
                     .descriptor_count(1),
@@ -426,7 +426,29 @@ impl Materials {
             });
             device.update_descriptor_sets(&writes, &[]);
         }
+        self.bind_rays(device, None);
         Ok(())
+    }
+
+    pub fn bind_rays(&self, device: &Device, rays: Option<&super::rt::Rays>) {
+        let (views, sampler) =
+            rays.map_or(([self.view; 3], self.sampler), |r| (r.views(), r.sampler));
+        let infos = views.map(|view| {
+            vk::DescriptorImageInfo::default()
+                .image_view(view)
+                .sampler(sampler)
+                .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+        });
+        let writes = [0, 1, 2].map(|i| {
+            vk::WriteDescriptorSet::default()
+                .dst_set(self.set)
+                .dst_binding(7 + i)
+                .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                .image_info(&infos[i as usize..=i as usize])
+        });
+        unsafe {
+            device.update_descriptor_sets(&writes, &[]);
+        }
     }
 
     pub fn bind_soles(&self, device: &Device, buffer: vk::Buffer) {
