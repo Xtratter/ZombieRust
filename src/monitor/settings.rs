@@ -333,7 +333,12 @@ impl Settings {
             pt.samples = fields.next()?.parse().ok()?;
             pt.bounces = fields.next()?.parse().ok()?;
             pt.limit = fields.next()?.parse().ok()?;
-            if flags > 7 || pt.resolution > 2 || pt.samples > 1 || pt.bounces > 2 || pt.limit > 2 {
+            if flags > 7
+                || usize::from(pt.resolution) >= crate::pipeline::pt::SCALES.len()
+                || pt.samples > 1
+                || pt.bounces > 2
+                || pt.limit > 2
+            {
                 return None;
             }
         }
@@ -723,7 +728,7 @@ fn path_controls_persist_and_experimental_mode_requires_explicit_selection() {
         denoise: true,
         accumulate: true,
         pixels: true,
-        resolution: 2,
+        resolution: 9,
         samples: 1,
         bounces: 1,
         limit: 2,

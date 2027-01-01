@@ -23,7 +23,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: &str = "0.3.14-K3 #019";
+const VERSION: &str = "0.3.15-K3 #019C";
 
 #[derive(Default)]
 struct Rate {
@@ -96,6 +96,7 @@ fn format_reading(text: &mut String, settings: Settings, rate: &Rate, data: Read
 pub struct Monitor {
     settings: Settings,
     pt_status: String,
+    pt_surface: Option<[u32; 2]>,
     path: Option<PathBuf>,
     worker: Option<Worker>,
     reading: Reading,
@@ -136,6 +137,7 @@ impl Monitor {
         Self {
             settings,
             pt_status: String::new(),
+            pt_surface: None,
             path,
             worker: None,
             reading: Reading::default(),
@@ -239,6 +241,7 @@ impl Monitor {
             profile: self.profile,
             resting: self.resting,
             error: self.save_error,
+            pt_surface: self.pt_surface,
             sun: self.sun,
         }
     }
@@ -333,7 +336,14 @@ impl Monitor {
             Action::Apply(key) => {
                 if self.nav.page() == Page::Confirm(key) {
                     let shadow = self.nav.shadow_warning.take();
+                    let scale = self.nav.pt_warning.take();
                     self.nav.back();
+                    if let Some(scale) = scale {
+                        self.settings.pt.resolution = scale;
+                        self.nav.back();
+                        self.save();
+                        return Some(key);
+                    }
                     if let Some(shadow) = shadow {
                         self.settings.shadows = shadow;
                         self.nav.back();
@@ -382,7 +392,16 @@ impl Monitor {
                     Choice::CursorSize => self.settings.cursor_size = value,
                     Choice::CursorLabels => self.settings.cursor_labels = value,
                     Choice::RayQuality => self.settings.ray_quality = value,
-                    Choice::PtResolution => self.settings.pt.resolution = value as u8,
+                    Choice::PtResolution => {
+                        let scale = value as u8;
+                        if scale >= 3 && scale != self.settings.pt.resolution {
+                            self.nav.warning = Some(key);
+                            self.nav.pt_warning = Some(scale);
+                            self.nav.go(Page::Confirm(key));
+                            return None;
+                        }
+                        self.settings.pt.resolution = scale;
+                    }
                     Choice::PtSamples => self.settings.pt.samples = value as u8,
                     Choice::PtBounces => self.settings.pt.bounces = value as u8,
                     Choice::PtLimit => self.settings.pt.limit = value as u8,
@@ -737,6 +756,14 @@ impl Monitor {
         self.dirty = true;
     }
 
+    pub fn path_surface(&mut self, width: u32, height: u32) {
+        let surface = Some([width, height]);
+        if self.pt_surface != surface {
+            self.pt_surface = surface;
+            self.dirty = true;
+        }
+    }
+
     pub fn path_status(&mut self, status: String) {
         if self.pt_status != status {
             self.pt_status = status;
@@ -1083,7 +1110,9 @@ impl Monitor {
                 let index = (state.selected(key) + 1) % state.options(key).len();
                 path.push(Open(Page::Pick(key)));
                 path.push(Select(key, index));
-                if key == RayShadow && index > 0 && self.rt_enabled() {
+                if (key == RayShadow && index > 0 && self.rt_enabled())
+                    || (key == PtResolution && index >= 3)
+                {
                     path.push(Apply(key));
                 }
             }
@@ -1291,4 +1320,39 @@ fn ray_shadow_warning_must_be_confirmed() {
         Some(Choice::RayShadow)
     );
     assert_eq!(menu.shadows(), Shadows::Ray);
+}
+
+#[test]
+fn native_path_resolution_requires_confirmation_and_keeps_path_options() {
+    let l = Layout::new(vec2(2400., 1080.), Vec2::ZERO, Vec2::ZERO).density(2.25);
+    let mut m = Monitor::new(None);
+    m.path_surface(2400, 1080);
+    m.open();
+    let press = |m: &mut Monitor, a| {
+        let p = m.center(l, a);
+        m.touch(l, Touch::Down, 1, p);
+        m.touch(l, Touch::Up, 1, p);
+    };
+    press(&mut m, Action::Open(Page::Ray));
+    press(&mut m, Action::Open(Page::RenderMethod));
+    press(&mut m, Action::Open(Page::Pick(Choice::PtResolution)));
+    assert_eq!(m.state().options(Choice::PtResolution)[9], "1× · 2400×1080");
+    m.settings.pt.denoise = true;
+    m.settings.pt.accumulate = true;
+    let original = m.settings.pt;
+    press(&mut m, Action::Select(Choice::PtResolution, 9));
+    assert_eq!(m.settings.pt, original);
+    press(&mut m, Action::Back);
+    assert_eq!(m.settings.pt, original);
+    press(&mut m, Action::Select(Choice::PtResolution, 9));
+    press(&mut m, Action::Apply(Choice::PtResolution));
+    assert_eq!(
+        m.settings.pt,
+        crate::pipeline::pt::Options {
+            resolution: 9,
+            ..original
+        }
+    );
+    m.path_surface(2411, 1081);
+    assert_eq!(m.state().options(Choice::PtResolution)[9], "1× · 2411×1081");
 }

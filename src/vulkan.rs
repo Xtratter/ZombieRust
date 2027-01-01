@@ -587,6 +587,10 @@ impl Renderer {
         self.graphics.path = options;
     }
 
+    pub fn path_surface(&self) -> vk::Extent2D {
+        self.extent
+    }
+
     pub fn path_status(&self) -> String {
         if !self.compute {
             "PT недоступен: очередь Vulkan без Compute".into()

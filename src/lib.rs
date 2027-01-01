@@ -953,6 +953,8 @@ impl Game {
         let mut path = self.monitor.path_tracing();
         path.enabled &=
             mode == scene::Mode::K3 && self.benchmark.is_none() && self.monitor.rt_enabled();
+        let surface = self.renderer.as_ref().unwrap().path_surface();
+        self.monitor.path_surface(surface.width, surface.height);
         let path_status = if path.enabled {
             self.renderer.as_ref().unwrap().path_status()
         } else {

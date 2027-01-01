@@ -184,7 +184,7 @@ impl Page {
             Page::RayContact => "Контактное затенение",
             Page::RayLight => "Непрямой свет",
             Page::RayAdvanced => "Дополнительно",
-            Page::RenderMethod => "Метод рендера",
+            Page::RenderMethod => "Метод рендера · Path Tracing",
             Page::Hud => "Монитор",
             Page::Particles => "Дым и пыль",
             Page::TestGroup(false) => "Короткие проверки",
@@ -288,8 +288,8 @@ impl Choice {
             PtAccumulate => "Накопление выборок",
             PtFreeze => "Заморозить симуляцию",
             PtReset => "Сбросить выборки",
-            PtPixels => "Исходные пиксели 1:1",
-            PtResolution => "Разрешение PT",
+            PtPixels => "Пиксель в пиксель (1:1)",
+            PtResolution => "Разрешение трассировки",
             PtSamples => "Выборки за кадр",
             PtBounces => "Отражения пути",
             PtLimit => "Лимит накопления",
@@ -411,10 +411,31 @@ pub(super) struct State {
     pub profile: Profile,
     pub resting: bool,
     pub error: bool,
+    pub pt_surface: Option<[u32; 2]>,
 }
 impl State {
     pub(super) fn options(self, c: Choice) -> Vec<String> {
         let options = self.settings.options;
+        if c == PtResolution {
+            use crate::pipeline::pt::{Options, SCALES};
+            return SCALES
+                .iter()
+                .enumerate()
+                .map(|(i, (label, _, _))| {
+                    self.pt_surface.map_or_else(
+                        || label.to_string(),
+                        |[width, height]| {
+                            let resolution = (Options {
+                                resolution: i as u8,
+                                ..Default::default()
+                            })
+                            .extent(ash::vk::Extent2D { width, height });
+                            format!("{label} · {}×{}", resolution.width, resolution.height)
+                        },
+                    )
+                })
+                .collect();
+        }
         if c == Priority || c == Sensitivity {
             let labels = if c == Priority {
                 crate::adaptive::PRIORITIES
@@ -433,7 +454,6 @@ impl State {
             CursorSize => &["3 dp", "4 dp", "6 dp"],
             RayQuality => &["Экономичный 1/5", "Баланс 1/4", "Детальный 1/3"],
             CursorLabels => &["Выкл.", "Только образцы", "Все поверхности"],
-            PtResolution => &["1/16", "1/12", "1/8"],
             PtSamples => &["1 spp", "2 spp"],
             PtBounces => &["1", "2", "3"],
             PtLimit => &["8 spp", "32 spp", "64 spp"],
@@ -656,6 +676,7 @@ pub(super) struct Navigation {
     pub ray_preview: bool,
     pub warning: Option<Choice>,
     pub shadow_warning: Option<crate::sun::Shadows>,
+    pub pt_warning: Option<u8>,
     stack: Vec<Page>,
     offsets: Vec<(Page, f32)>,
     help_hits: Vec<(Hit, bool)>,
@@ -687,6 +708,7 @@ impl Navigation {
         self.help = None;
         self.warning = None;
         self.shadow_warning = None;
+        self.pt_warning = None;
         self.hint = !self.help_seen;
         self.small = Self::is_small(l);
         self.stack.push(if self.small { Sections } else { Game });
@@ -718,6 +740,7 @@ impl Navigation {
         if !matches!(page, Confirm(_)) {
             self.warning = None;
             self.shadow_warning = None;
+            self.pt_warning = None;
         }
         if self.stack.is_empty() || self.page() != page {
             self.stack.push(page);
@@ -736,6 +759,7 @@ impl Navigation {
         if self.stack.len() > 1 {
             self.warning = None;
             self.shadow_warning = None;
+            self.pt_warning = None;
             self.stack.pop();
             true
         } else {
@@ -1170,17 +1194,38 @@ impl Navigation {
             }
             Confirm(c) => {
                 if self.warning == Some(c) {
-                    let message = if c == PtOn {
+                    let message = if c == PtResolution {
+                        "Высокая нагрузка на GPU и память. Полный кадр собирается по участкам. Для детального кадра заморозьте симуляцию."
+                    } else if c == PtOn {
                         "Высокая нагрузка на GPU. Для начала используйте 1/16 и 1 spp. Системная кнопка Назад возвращает гибридный RT."
                     } else {
                         "Высокая нагрузка на GPU. Возможны рывки и нагрев даже на профиле «Баланс». Замеры К3.015 доступны по удержанию."
                     };
+                    if let Some(scale) = self.pt_warning.filter(|_| c == PtResolution) {
+                        let label = state.options(c);
+                        let memory =
+                            state
+                                .pt_surface
+                                .map_or_else(String::new, |[width, height]| {
+                                    let options = crate::pipeline::pt::Options {
+                                        resolution: scale,
+                                        ..Default::default()
+                                    };
+                                    let e = options.extent(ash::vk::Extent2D { width, height });
+                                    let mib =
+                                        f64::from(e.width) * f64::from(e.height) * 40. / 1048576.;
+                                    format!("Буферы сетки ≈{mib:.0} МиБ")
+                                });
+                        rows.push(Row::new(&label[usize::from(scale)], memory, Ignore));
+                    }
                     for line in wrap(message, columns) {
                         rows.push(Row::new(&line, String::new(), Ignore));
                     }
                 }
                 rows.push(Row::new(
-                    if self.warning == Some(c) {
+                    if c == PtResolution {
+                        "Применить разрешение"
+                    } else if self.warning == Some(c) {
                         "Включить RT"
                     } else {
                         "Подтвердить"
@@ -1756,6 +1801,7 @@ fn menu_buttons_are_separate_and_reachable() {
                     profile: Profile::B,
                     resting: true,
                     error: false,
+                    pt_surface: None,
                 };
                 let mut nav = Navigation::default();
                 nav.open(l);
@@ -1843,6 +1889,7 @@ fn scroll_cancel_and_back_preserve_selection() {
         profile: Profile::B,
         resting: true,
         error: false,
+        pt_surface: None,
     };
     let mut font = Font::default();
     nav.open(l);
@@ -1881,6 +1928,7 @@ fn test_state() -> State {
         profile: Profile::B,
         resting: true,
         error: false,
+        pt_surface: None,
     }
 }
 

@@ -56,6 +56,7 @@ struct Probe {
     timestamp_bits: u32,
     timestamp_period: f64,
     variants: Vec<vk::Pipeline>,
+    deferred: bool,
 }
 
 impl Probe {
@@ -247,6 +248,7 @@ impl Probe {
                 timestamp_bits,
                 timestamp_period: props.limits.timestamp_period as f64,
                 variants: Vec::new(),
+                deferred: false,
             }
         }
     }
@@ -464,38 +466,7 @@ impl Probe {
                 &pass,
             );
             if read {
-                let barrier = [vk::ImageMemoryBarrier::default()
-                    .image(self.image)
-                    .subresource_range(range())
-                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                    .old_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-                    .new_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
-                    .src_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)
-                    .dst_access_mask(vk::AccessFlags::TRANSFER_READ)];
-                d.cmd_pipeline_barrier(
-                    cmd,
-                    vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
-                    vk::PipelineStageFlags::TRANSFER,
-                    vk::DependencyFlags::empty(),
-                    &[],
-                    &[],
-                    &barrier,
-                );
-                let region = vk::BufferImageCopy::default()
-                    .image_subresource(
-                        vk::ImageSubresourceLayers::default()
-                            .aspect_mask(vk::ImageAspectFlags::COLOR)
-                            .layer_count(1),
-                    )
-                    .image_extent(self.full);
-                d.cmd_copy_image_to_buffer(
-                    cmd,
-                    self.image,
-                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                    self.buffer,
-                    &[region],
-                );
+                self.copy_color_to_host();
             }
             d.end_command_buffer(cmd).unwrap();
             d.queue_submit(
@@ -504,17 +475,91 @@ impl Probe {
                 self.fence,
             )
             .unwrap();
+            if self.deferred {
+                assert!(!read);
+                return Vec::new();
+            }
             d.wait_for_fences(&[self.fence], true, 5_000_000_000)
                 .unwrap();
             if !read {
                 return Vec::new();
             }
+            self.read_color()
+        }
+    }
+
+    unsafe fn copy_color_to_host(&self) {
+        let d = &self.device;
+        let cmd = self.cmd;
+        unsafe {
+            let barrier = [vk::ImageMemoryBarrier::default()
+                .image(self.image)
+                .subresource_range(range())
+                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .old_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                .new_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
+                .src_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)
+                .dst_access_mask(vk::AccessFlags::TRANSFER_READ)];
+            d.cmd_pipeline_barrier(
+                cmd,
+                vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[],
+                &barrier,
+            );
+            let region = vk::BufferImageCopy::default()
+                .image_subresource(
+                    vk::ImageSubresourceLayers::default()
+                        .aspect_mask(vk::ImageAspectFlags::COLOR)
+                        .layer_count(1),
+                )
+                .image_extent(self.full);
+            d.cmd_copy_image_to_buffer(
+                cmd,
+                self.image,
+                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                self.buffer,
+                &[region],
+            );
+        }
+    }
+
+    unsafe fn read_color(&self) -> Vec<u8> {
+        let d = &self.device;
+        unsafe {
             let ptr = d
                 .map_memory(self.memory, 0, self.size, vk::MemoryMapFlags::empty())
                 .unwrap();
             let pixels = std::slice::from_raw_parts(ptr.cast::<u8>(), self.size as usize).to_vec();
             d.unmap_memory(self.memory);
             pixels
+        }
+    }
+
+    fn capture_current(&self) -> Vec<u8> {
+        let d = &self.device;
+        unsafe {
+            d.reset_fences(&[self.fence]).unwrap();
+            d.begin_command_buffer(
+                self.cmd,
+                &vk::CommandBufferBeginInfo::default()
+                    .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+            )
+            .unwrap();
+            self.copy_color_to_host();
+            d.end_command_buffer(self.cmd).unwrap();
+            d.queue_submit(
+                self.queue,
+                &[vk::SubmitInfo::default().command_buffers(&[self.cmd])],
+                self.fence,
+            )
+            .unwrap();
+            d.wait_for_fences(&[self.fence], true, 5_000_000_000)
+                .unwrap();
+            self.read_color()
         }
     }
 

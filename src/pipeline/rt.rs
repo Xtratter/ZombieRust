@@ -46,6 +46,9 @@ pub(super) struct Geometry {
 }
 
 impl Geometry {
+    pub fn estimate() -> u64 {
+        BUFFER
+    }
     pub fn setup(
         &mut self,
         device: &Device,

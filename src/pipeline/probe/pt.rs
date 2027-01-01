@@ -344,3 +344,157 @@ fn gpu_path_cost() {
         }
     }
 }
+
+fn complete(gpu: &mut Probe, p: Pose, resolution: u8, spp: u32) -> u32 {
+    let desired = Options {
+        resolution,
+        ..Default::default()
+    }
+    .extent(gpu.extent);
+    for frames in 1..=6000 {
+        submit(gpu, p, false);
+        let pt = gpu.graphics.tracer.as_ref().unwrap();
+        assert!(pt.supported() >= resolution, "выделение памяти PT");
+        let (extent, n) = pt.probe_progress();
+        if extent == desired && n == spp {
+            let count = pt.probe_counts(&gpu.device);
+            assert_eq!(
+                count[2],
+                extent.width * extent.height,
+                "ровно одна выборка на пиксель за проход"
+            );
+            assert_eq!(
+                pt.probe_coverage(&gpu.device, spp),
+                0,
+                "пропуски или дубли на сетке"
+            );
+            return frames;
+        }
+    }
+    panic!("полный проход превышает число ожидаемых обновлений");
+}
+
+#[test]
+#[ignore = "Покрытие всех ступеней на реальном Vulkan и размеры вне кратности 8"]
+fn gpu_path_resolution_odd() {
+    let mut gpu = Probe::with_size(421, 203);
+    gpu.fixture = Some(fixture(true));
+    let p = view(&gpu);
+    for resolution in 0..10 {
+        gpu.graphics.path = Options {
+            enabled: true,
+            resolution,
+            frozen: true,
+            ..Default::default()
+        };
+        complete(&mut gpu, p, resolution, 1);
+    }
+    let unfiltered = gpu.capture_current();
+    let (spp, passes, pixels) = raw(&gpu);
+    gpu.graphics.path.denoise = true;
+    for _ in 0..10 {
+        submit(&mut gpu, p, false);
+        if raw(&gpu).1[1] > passes[1] {
+            break;
+        }
+    }
+    let (now, filtered_passes, accumulator) = raw(&gpu);
+    assert_eq!((now, filtered_passes), (spp, [passes[0], passes[1] + 1]));
+    assert_eq!(accumulator, pixels);
+    assert_ne!(gpu.capture_current(), unfiltered);
+
+    gpu.graphics.path.frozen = false;
+    let mut moved = p;
+    moved.camera.x += 0.08;
+    submit(&mut gpu, moved, false);
+    let (preview, n) = gpu.graphics.tracer.as_ref().unwrap().probe_progress();
+    assert!(preview.width < gpu.extent.width && n == 1);
+    gpu.graphics.path.frozen = true;
+    submit(&mut gpu, moved, false);
+    assert!(gpu.graphics.tracer.as_ref().unwrap().probe_progress().0 == preview);
+
+    // Запрашиваем увеличение при искусственно исчерпанной памяти.
+    gpu.graphics.path.enabled = false;
+    submit(&mut gpu, p, false);
+    assert!(gpu.graphics.tracer.is_none());
+    gpu.graphics.path = Options {
+        enabled: true,
+        resolution: 2,
+        ..Default::default()
+    };
+    complete(&mut gpu, p, 2, 1);
+    gpu.graphics.pt_test_available = Some(0);
+    gpu.graphics.path.resolution = 9;
+    submit(&mut gpu, p, false);
+    assert!(gpu.graphics.path_status().contains("Недостаточно памяти"));
+    assert_eq!(gpu.graphics.path.resolution, 9);
+    assert_eq!(gpu.graphics.tracer.as_ref().unwrap().supported(), 2);
+    gpu.graphics.path.resolution = 2;
+    submit(&mut gpu, p, false);
+    assert!(gpu.graphics.pt_failure.is_none());
+}
+
+#[test]
+#[ignore = "Замеры всех ступеней PT вплоть до 2400×1080 при 1 и 8 spp"]
+fn gpu_path_resolution_cost() {
+    let mut gpu = Probe::with_size(2400, 1080);
+    gpu.with_workshop();
+    gpu.inspect = true;
+    gpu.graphics.atmosphere = crate::atmosphere::Atmosphere::default().control(0.125);
+    let p = crate::gi_replay::pose(&gpu.level, ASPECT, 111.);
+    for resolution in 0..10 {
+        gpu.graphics.path = Options {
+            enabled: true,
+            frozen: true,
+            accumulate: true,
+            resolution,
+            bounces: 1,
+            ..Default::default()
+        };
+        let start = std::time::Instant::now();
+        let updates = complete(&mut gpu, p, resolution, 1);
+        let first = start.elapsed();
+        let capture_at = std::time::Instant::now();
+        if matches!(resolution, 2 | 4 | 6 | 9) && std::env::var_os("ZR_CAPTURE_DIR").is_some() {
+            export(&format!("resolution-{resolution}"), &gpu.capture_current());
+        }
+        let capture = capture_at.elapsed();
+        let rest = complete(&mut gpu, p, resolution, 8);
+        let total = start.elapsed().saturating_sub(capture);
+        let pt = gpu.graphics.tracer.as_ref().unwrap();
+        let (extent, _) = pt.probe_progress();
+        println!(
+            "SCALE {resolution} {}x{} primary={} first={:.3}s eight={:.3}s updates={}/{} bytes={} peak={}",
+            extent.width,
+            extent.height,
+            extent.width * extent.height,
+            first.as_secs_f64(),
+            total.as_secs_f64(),
+            updates,
+            updates + rest,
+            pt.bytes(),
+            gpu.graphics.pt_peak
+        );
+    }
+
+    // Отмена сразу после постановки части нативного прохода в очередь.
+    gpu.graphics.path.reset += 1;
+    gpu.deferred = true;
+    submit(&mut gpu, p, false);
+    let instant = std::time::Instant::now();
+    gpu.graphics.path.enabled = false;
+    gpu.deferred = false;
+    unsafe {
+        gpu.device
+            .wait_for_fences(&[gpu.fence], true, 5_000_000_000)
+            .unwrap();
+    }
+    let fence = instant.elapsed();
+    submit(&mut gpu, p, false);
+    assert!(gpu.graphics.tracer.is_none());
+    println!(
+        "CANCEL previous={:.2}ms hybrid={:.2}ms",
+        fence.as_secs_f64() * 1000.,
+        instant.elapsed().as_secs_f64() * 1000.
+    );
+}

@@ -1,12 +1,17 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "light.glsl"
+#define PT_COMPUTE
 #include "pt_common.glsl"
 layout(local_size_x=8,local_size_y=8) in;
 void main() {
-    ivec2 p=ivec2(gl_GlobalInvocationID.xy);
+    ivec2 p=ptGroupOrigin()+ivec2(gl_LocalInvocationID.xy);
     if(any(greaterThanEqual(p,ptExtent()))) return;
     int index=ptIndex(p);
+    if((ptFlags()&1u)==0u) {
+        frames[ptFrameIndex(index)]=packUnorm4x8(ptDisplayColor(ptMean(index)));
+        return;
+    }
     vec4 center=pixels[index].guide;
     vec3 sum=vec3(0);
     float total=0.0;
@@ -21,5 +26,5 @@ void main() {
         sum+=ptMean(j)*w;
         total+=w;
     }
-    filtered[index]=vec4(sum/max(total,1e-6),1.0);
+    frames[ptFrameIndex(index)]=packUnorm4x8(ptDisplayColor(sum/max(total,1e-6)));
 }

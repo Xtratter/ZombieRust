@@ -311,3 +311,30 @@ fn gpu_rt_master_menu() {
     assert!(gpu.graphics.shadow.as_ref().unwrap().mask.is_some());
     assert_eq!(gpu.graphics.rays.power, [4, 0, 0]);
 }
+
+#[test]
+#[ignore = "Меню с фактическими размерами PT на Vulkan"]
+fn gpu_path_resolution_menu() {
+    use crate::{
+        input::Touch,
+        monitor::{Action, Choice, Page},
+    };
+    let (mut gpu, layout) = setup();
+    let mut m = Monitor::new(None);
+    m.path_surface(2400, 1080);
+    m.vertices(layout, Mode::K3, Profile::B, true);
+    m.open();
+    let mut press = |a| {
+        let p = m.center(layout, a);
+        m.touch(layout, Touch::Down, 1, p);
+        m.touch(layout, Touch::Up, 1, p);
+    };
+    press(Action::Open(Page::Ray));
+    press(Action::Open(Page::RenderMethod));
+    press(Action::Open(Page::Pick(Choice::PtResolution)));
+    gpu.overlay = m.vertices(layout, Mode::K3, Profile::B, true).to_vec();
+    capture(&mut gpu, "resolution-menu-first");
+    m.center(layout, Action::Select(Choice::PtResolution, 9));
+    gpu.overlay = m.vertices(layout, Mode::K3, Profile::B, true).to_vec();
+    capture(&mut gpu, "resolution-menu-last");
+}

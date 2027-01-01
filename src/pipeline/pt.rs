@@ -1,12 +1,28 @@
 use super::{Device, Kind, Result, View, allocate, create_pipeline, rt, shader, vk};
 use crate::trace::Node;
 use glam::Mat4;
-use std::{cell::Cell, mem::size_of};
+use std::{cell::Cell, mem::size_of, time::Instant};
+
+mod schedule;
+use schedule::{Batch, History};
 
 const STAGES: vk::ShaderStageFlags = vk::ShaderStageFlags::from_raw(
     vk::ShaderStageFlags::COMPUTE.as_raw() | vk::ShaderStageFlags::FRAGMENT.as_raw(),
 );
 const GROUP: u32 = 8;
+
+pub const SCALES: [(&str, u64, u64); 10] = [
+    ("1/16", 1, 16),
+    ("1/12", 1, 12),
+    ("1/8", 1, 8),
+    ("1/6", 1, 6),
+    ("1/4", 1, 4),
+    ("1/3", 1, 3),
+    ("1/2", 1, 2),
+    ("2/3", 2, 3),
+    ("3/4", 3, 4),
+    ("1×", 1, 1),
+];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Options {
@@ -23,10 +39,6 @@ pub struct Options {
 }
 
 impl Options {
-    pub fn divider(self) -> u32 {
-        [16, 12, 8][usize::from(self.resolution.min(2))]
-    }
-
     pub fn spp(self) -> u32 {
         1 << self.samples.min(1)
     }
@@ -39,11 +51,12 @@ impl Options {
         [8, 32, 64][usize::from(self.limit.min(2))]
     }
 
-    fn extent(self, full: vk::Extent2D) -> vk::Extent2D {
-        let d = self.divider();
+    pub fn extent(self, full: vk::Extent2D) -> vk::Extent2D {
+        let (_, num, den) = SCALES[usize::from(self.resolution.min(SCALES.len() as u8 - 1))];
+        let scale = |v: u32| (u64::from(v) * num).div_ceil(den) as u32;
         vk::Extent2D {
-            width: full.width.div_ceil(d),
-            height: full.height.div_ceil(d),
+            width: scale(full.width),
+            height: scale(full.height),
         }
     }
 
@@ -59,45 +72,6 @@ impl Options {
             self.reset,
             u32::from(self.accumulate),
         ]
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct History {
-    signature: u64,
-    spp: u32,
-    serial: u32,
-    filtered: bool,
-    passes: [u32; 2],
-}
-
-impl History {
-    fn next(&mut self, signature: u64, options: Options) -> (u32, u32, bool, u32) {
-        if self.signature != signature || !options.accumulate {
-            self.signature = signature;
-            self.spp = 0;
-            self.filtered = false;
-        }
-        let start = self.spp;
-        let count = if options.accumulate {
-            options.spp().min(options.cap().saturating_sub(start))
-        } else {
-            options.spp()
-        };
-        if count != 0 {
-            self.spp += count;
-            self.passes[0] += 1;
-            self.filtered = false;
-            if start == 0 {
-                self.serial = self.serial.wrapping_add(1) & 0x00ff_ffff;
-            }
-        }
-        let filter = options.denoise && !self.filtered;
-        if filter {
-            self.filtered = true;
-            self.passes[1] += 1;
-        }
-        (start, count, filter, self.serial)
     }
 }
 
@@ -155,10 +129,11 @@ impl Buffer {
 
 #[derive(Default)]
 pub(super) struct Tracer {
-    extent: vk::Extent2D,
+    capacity: vk::Extent2D,
+    capacity_scale: u8,
     geom: rt::Geometry,
     raw: Buffer,
-    filtered: Buffer,
+    output: Buffer,
     counters: Buffer,
     pass: vk::RenderPass,
     full: vk::Extent2D,
@@ -171,7 +146,7 @@ pub(super) struct Tracer {
     display: vk::Pipeline,
     history: Cell<History>,
     geometry_key: u64,
-    last_counts: [u32; 2],
+    last_counts: [u32; 3],
 }
 
 const HOST: vk::MemoryPropertyFlags = vk::MemoryPropertyFlags::from_raw(
@@ -180,8 +155,30 @@ const HOST: vk::MemoryPropertyFlags = vk::MemoryPropertyFlags::from_raw(
 );
 
 impl Tracer {
+    pub fn compatible(&self, pass: vk::RenderPass, full: vk::Extent2D) -> bool {
+        self.pass == pass && self.full == full
+    }
+
     pub fn fits(&self, pass: vk::RenderPass, full: vk::Extent2D, options: Options) -> bool {
-        self.pass == pass && self.full == full && self.extent == options.extent(full)
+        self.compatible(pass, full) && self.capacity_scale >= options.resolution
+    }
+
+    pub fn supported(&self) -> u8 {
+        self.capacity_scale
+    }
+
+    pub fn bytes(&self) -> u64 {
+        self.geom.bytes + self.raw.bytes + self.output.bytes + self.counters.bytes
+    }
+
+    pub fn estimate(full: vk::Extent2D, options: Options) -> (u64, u64) {
+        let extent = options.extent(full);
+        let pixels = u64::from(extent.width) * u64::from(extent.height);
+        // Запас покрывает округление аллокаций и небольшой буфер счётчиков.
+        (
+            pixels * 32,
+            pixels * 40 + rt::Geometry::estimate() + 64 * 1024,
+        )
     }
 
     pub fn setup(
@@ -194,8 +191,9 @@ impl Tracer {
     ) -> Result<()> {
         self.pass = pass;
         self.full = full;
-        self.extent = options.extent(full);
-        let pixels = u64::from(self.extent.width) * u64::from(self.extent.height);
+        self.capacity = options.extent(full);
+        self.capacity_scale = options.resolution;
+        let pixels = u64::from(self.capacity.width) * u64::from(self.capacity.height);
         let storage = vk::BufferUsageFlags::STORAGE_BUFFER;
         self.geom.setup(device, types)?;
         self.raw.setup(
@@ -209,17 +207,17 @@ impl Tracer {
                 vk::MemoryPropertyFlags::DEVICE_LOCAL
             },
         )?;
-        self.filtered.setup(
+        self.output.setup(
             device,
             types,
-            pixels * 16,
+            pixels * 8,
             storage,
             vk::MemoryPropertyFlags::DEVICE_LOCAL,
         )?;
         self.counters.setup(
             device,
             types,
-            8,
+            12,
             storage | vk::BufferUsageFlags::TRANSFER_DST,
             HOST,
         )?;
@@ -268,11 +266,11 @@ impl Tracer {
                     .buffer(self.raw.buffer)
                     .range(pixels * 32),
                 vk::DescriptorBufferInfo::default()
-                    .buffer(self.filtered.buffer)
-                    .range(pixels * 16),
+                    .buffer(self.output.buffer)
+                    .range(pixels * 8),
                 vk::DescriptorBufferInfo::default()
                     .buffer(self.counters.buffer)
-                    .range(8),
+                    .range(12),
             ];
             let writes = [0, 1, 2, 3].map(|i| {
                 vk::WriteDescriptorSet::default()
@@ -323,11 +321,14 @@ impl Tracer {
     }
 
     pub fn upload(&mut self, device: &Device, geometry: (&[Node], usize)) -> Result<()> {
-        if self.history.get().passes[0] != 0 {
+        let mut history = self.history.get();
+        history.acknowledge(Instant::now());
+        self.history.set(history);
+        if history.extent.width != 0 {
             unsafe {
                 let ptr =
-                    device.map_memory(self.counters.memory, 0, 8, vk::MemoryMapFlags::empty())?;
-                self.last_counts = ptr.cast::<[u32; 2]>().read();
+                    device.map_memory(self.counters.memory, 0, 12, vk::MemoryMapFlags::empty())?;
+                self.last_counts = ptr.cast::<[u32; 3]>().read();
                 device.unmap_memory(self.counters.memory);
             }
         }
@@ -343,32 +344,95 @@ impl Tracer {
     }
 
     pub fn status(&self, options: Options) -> String {
-        let history = self.history.get();
-        format!(
-            "PT {}×{} / {} spp\nОтражения {}/{} / лучей {}\n{} КиБ / проходы {}/{}",
-            self.extent.width,
-            self.extent.height,
-            history.spp,
+        let h = self.history.get();
+        let wanted = options.extent(self.full);
+        let (phase, percent) = h.progress();
+        let seconds = h
+            .started
+            .map(|at| at.elapsed())
+            .or(h.finished)
+            .unwrap_or_default()
+            .as_secs_f32();
+        let working = Options {
+            resolution: options.resolution.min(self.capacity_scale),
+            ..options
+        }
+        .extent(self.full);
+        let label = if h.extent.width != 0 && h.extent != working {
+            "Предпросмотр"
+        } else {
+            "PT"
+        };
+        let mut text = format!(
+            "{label} {}×{} / {} spp\n{phase} {percent}% / {seconds:.2} с\nОтражения {}/{} / лучей {}\n{} КиБ / проходы {}/{}",
+            h.extent.width,
+            h.extent.height,
+            h.spp,
             self.last_counts[1],
             options.depth(),
             self.last_counts[0],
-            (self.geom.bytes + self.raw.bytes + self.filtered.bytes + self.counters.bytes) / 1024,
-            history.passes[0],
-            history.passes[1]
-        )
+            self.bytes() / 1024,
+            h.passes[0],
+            h.passes[1]
+        );
+        if h.extent != wanted {
+            use std::fmt::Write;
+            let _ = write!(text, "\nВыбрано {}×{}", wanted.width, wanted.height);
+        }
+        if let Some(frame) = h
+            .published
+            .filter(|p| p.extent != h.extent || p.spp != h.spp)
+        {
+            use std::fmt::Write;
+            let _ = write!(
+                text,
+                "\nНа экране {}×{} / {} spp",
+                frame.extent.width, frame.extent.height, frame.spp
+            );
+        }
+        text
     }
 
     #[cfg(test)]
     pub fn probe_seed(&self, seed: u32) {
-        self.history.set(History {
-            serial: seed,
-            ..History::default()
-        });
+        let mut history = History::default();
+        history.serial = seed;
+        self.history.set(history);
+    }
+
+    #[cfg(test)]
+    pub fn probe_progress(&self) -> (vk::Extent2D, u32) {
+        self.history
+            .get()
+            .published
+            .map_or((vk::Extent2D::default(), 0), |p| (p.extent, p.spp))
+    }
+
+    #[cfg(test)]
+    pub fn probe_coverage(&self, device: &Device, expected: u32) -> usize {
+        let extent = self.history.get().extent;
+        let pixels = (extent.width * extent.height) as usize;
+        unsafe {
+            let ptr = device
+                .map_memory(
+                    self.raw.memory,
+                    0,
+                    (pixels * 32) as u64,
+                    vk::MemoryMapFlags::empty(),
+                )
+                .unwrap();
+            let missing = std::slice::from_raw_parts(ptr.cast::<[f32; 8]>(), pixels)
+                .iter()
+                .filter(|p| p[3] != expected as f32)
+                .count();
+            device.unmap_memory(self.raw.memory);
+            missing
+        }
     }
 
     #[cfg(test)]
     pub fn probe_counts(&self, device: &Device) -> Vec<u32> {
-        self.counters.read(device, 2).unwrap()
+        self.counters.read(device, 3).unwrap()
     }
 
     #[cfg(test)]
@@ -376,7 +440,10 @@ impl Tracer {
         let history = self.history.get();
         let pixels = self
             .raw
-            .read::<[f32; 8]>(device, (self.extent.width * self.extent.height) as usize)
+            .read::<[f32; 8]>(
+                device,
+                (history.extent.width * history.extent.height) as usize,
+            )
             .unwrap();
         (history.spp, history.passes, pixels)
     }
@@ -386,27 +453,31 @@ impl Tracer {
         device: &Device,
         cmd: vk::CommandBuffer,
         view: &View,
-        options: Options,
+        mut options: Options,
     ) -> View {
         let mut history = self.history.get();
-        let (start, count, filter, serial) =
-            history.next(view_signature(view, options, self.geometry_key), options);
-        self.history.set(history);
+        options.resolution = options.resolution.min(self.capacity_scale);
         let mut data = *view;
+        // Текущий PT использует интенсивность неба. Дробная фаза ветра
+        // применяется только в гибридной атмосфере и не меняет интеграл PT.
+        if data.camera[3] >= 2. {
+            data.camera[3] = data.camera[3].floor();
+        }
+        let scene = view_signature(&data, self.geometry_key);
+        let signature = integrator_signature(scene, options);
+        let plan = history.plan(scene, signature, options, self.full, Instant::now());
+        self.history.set(history);
+
         data.transform_for_pt();
-        data.focus = [options.depth() as f32, serial as f32];
-        data.sun[3] = options.flags() as f32;
+        data.focus = [options.depth() as f32, history.serial as f32];
         data.map = [
-            self.extent.width as f32,
-            self.extent.height as f32,
-            start as f32,
-            count as f32,
+            history.extent.width as f32,
+            history.extent.height as f32,
+            0.,
+            0.,
         ];
-        let bytes = |data: &View| unsafe {
-            std::slice::from_raw_parts(std::ptr::from_ref(data).cast::<u8>(), size_of::<View>())
-        };
         unsafe {
-            if count != 0 || filter {
+            if plan.trace.is_some() || plan.resolve.is_some() {
                 device.cmd_bind_descriptor_sets(
                     cmd,
                     vk::PipelineBindPoint::COMPUTE,
@@ -415,43 +486,76 @@ impl Tracer {
                     &[self.set],
                     &[],
                 );
-                device.cmd_push_constants(cmd, self.layout, STAGES, 0, bytes(&data));
             }
-            if count != 0 {
-                device.cmd_fill_buffer(cmd, self.counters.buffer, 0, 8, 0);
-                let transfer = [vk::MemoryBarrier::default()
-                    .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
-                    .dst_access_mask(vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE)];
-                device.cmd_pipeline_barrier(
+            if let Some((batch, start, count)) = plan.trace {
+                data.map[2] = start as f32;
+                data.map[3] = count as f32;
+                if batch.first == 0 {
+                    device.cmd_fill_buffer(cmd, self.counters.buffer, 0, 12, 0);
+                    let transfer = [vk::MemoryBarrier::default()
+                        .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                        .dst_access_mask(
+                            vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE,
+                        )];
+                    device.cmd_pipeline_barrier(
+                        cmd,
+                        vk::PipelineStageFlags::TRANSFER,
+                        vk::PipelineStageFlags::COMPUTE_SHADER,
+                        vk::DependencyFlags::empty(),
+                        &transfer,
+                        &[],
+                        &[],
+                    );
+                }
+                self.dispatch(device, cmd, self.trace, data, batch, 0);
+            }
+            let stride = (self.capacity.width * self.capacity.height) as f32;
+            if let Some((batch, denoise, slot)) = plan.resolve {
+                data.map[2] = stride;
+                self.dispatch(
+                    device,
                     cmd,
-                    vk::PipelineStageFlags::TRANSFER,
-                    vk::PipelineStageFlags::COMPUTE_SHADER,
-                    vk::DependencyFlags::empty(),
-                    &transfer,
-                    &[],
-                    &[],
+                    self.denoise,
+                    data,
+                    batch,
+                    u32::from(denoise) | (slot << 2),
                 );
-                self.dispatch(device, cmd, self.trace);
-                Self::barrier(device, cmd);
             }
-            if filter {
-                self.dispatch(device, cmd, self.denoise);
-                Self::barrier(device, cmd);
+            data.focus = [self.full.width as f32, self.full.height as f32];
+            if let Some(frame) = history.published {
+                data.sun[3] = f32::from_bits(0x3f80_0000 | options.flags() | (frame.slot << 2) | 8);
+                data.map = [
+                    frame.extent.width as f32,
+                    frame.extent.height as f32,
+                    stride,
+                    0.,
+                ];
+            } else {
+                data.sun[3] = 0.;
             }
         }
-        data.focus = [self.full.width as f32, self.full.height as f32];
         data
     }
 
-    unsafe fn dispatch(&self, device: &Device, cmd: vk::CommandBuffer, pipeline: vk::Pipeline) {
+    unsafe fn dispatch(
+        &self,
+        device: &Device,
+        cmd: vk::CommandBuffer,
+        pipeline: vk::Pipeline,
+        mut data: View,
+        batch: Batch,
+        flags: u32,
+    ) {
+        data.sun[3] = f32::from_bits(0x3f80_0000 | (batch.first << 4) | flags);
         unsafe {
-            device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, pipeline);
-            device.cmd_dispatch(
-                cmd,
-                self.extent.width.div_ceil(GROUP),
-                self.extent.height.div_ceil(GROUP),
-                1,
+            let bytes = std::slice::from_raw_parts(
+                std::ptr::from_ref(&data).cast::<u8>(),
+                size_of::<View>(),
             );
+            device.cmd_push_constants(cmd, self.layout, STAGES, 0, bytes);
+            device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, pipeline);
+            device.cmd_dispatch(cmd, batch.groups, 1, 1);
+            Self::barrier(device, cmd);
         }
     }
 
@@ -508,7 +612,7 @@ impl Tracer {
             device.destroy_descriptor_set_layout(self.set_layout, None);
         }
         self.counters.destroy(device);
-        self.filtered.destroy(device);
+        self.output.destroy(device);
         self.raw.destroy(device);
         self.geom.destroy(device);
     }
@@ -536,11 +640,10 @@ fn geometry_signature((nodes, fixed): (&[Node], usize)) -> u64 {
     hasher.finish()
 }
 
-fn view_signature(view: &View, options: Options, geometry: u64) -> u64 {
+fn view_signature(view: &View, geometry: u64) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     geometry.hash(&mut hasher);
-    options.integrator().hash(&mut hasher);
     for value in view
         .matrix
         .into_iter()
@@ -553,24 +656,51 @@ fn view_signature(view: &View, options: Options, geometry: u64) -> u64 {
     hasher.finish()
 }
 
+fn integrator_signature(scene: u64, options: Options) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    scene.hash(&mut h);
+    options.integrator().hash(&mut h);
+    options.resolution.hash(&mut h);
+    h.finish()
+}
+
 #[test]
-fn history_bypasses_filter_and_resets_independently() {
-    let mut h = History::default();
-    let mut o = Options {
-        accumulate: true,
-        ..Options::default()
+fn all_resolution_steps_include_the_exact_surface() {
+    let full = vk::Extent2D {
+        width: 2400,
+        height: 1080,
     };
-    assert_eq!(h.next(1, o), (0, 1, false, 1));
-    assert_eq!(h.next(1, o), (1, 1, false, 1));
-    o.denoise = true;
-    for _ in 2..8 {
-        assert!(h.next(1, o).2);
+    let expected = [
+        (150, 68),
+        (200, 90),
+        (300, 135),
+        (400, 180),
+        (600, 270),
+        (800, 360),
+        (1200, 540),
+        (1600, 720),
+        (1800, 810),
+        (2400, 1080),
+    ];
+    for (i, pair) in expected.into_iter().enumerate() {
+        let extent = (Options {
+            resolution: i as u8,
+            ..Default::default()
+        })
+        .extent(full);
+        assert_eq!((extent.width, extent.height), pair);
     }
-    assert_eq!(h.next(1, o), (8, 0, false, 1));
-    o.denoise = false;
-    assert_eq!(h.next(1, o), (8, 0, false, 1));
-    assert_eq!(h.next(2, o), (0, 1, false, 2));
-    o.accumulate = false;
-    assert_eq!(h.next(3, o), (0, 1, false, 3));
-    assert_eq!(h.next(3, o), (0, 1, false, 4));
+    let odd = vk::Extent2D {
+        width: 2411,
+        height: 1081,
+    };
+    assert!(
+        (Options {
+            resolution: 9,
+            ..Default::default()
+        })
+        .extent(odd)
+            == odd
+    );
 }

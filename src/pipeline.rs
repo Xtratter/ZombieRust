@@ -80,6 +80,9 @@ pub struct Graphics {
     pub path: pt::Options,
     tracer: Option<pt::Tracer>,
     pt_failure: Option<(vk::RenderPass, vk::Extent2D, u8, vk::Result)>,
+    pt_peak: u64,
+    #[cfg(test)]
+    pt_test_available: Option<u64>,
     rt: Option<rt::Rays>,
     rt_failure: Option<(vk::Extent2D, vk::Result)>,
     feet_y: f32,
@@ -191,18 +194,19 @@ impl Graphics {
         pass: vk::RenderPass,
         extent: vk::Extent2D,
     ) {
-        if self.path.enabled
-            && self
-                .tracer
-                .as_ref()
-                .is_some_and(|p| p.fits(pass, extent, self.path))
-        {
+        if !self.path.enabled {
+            if let Some(mut pt) = self.tracer.take() {
+                pt.destroy(device);
+            }
+            self.pt_failure = None;
+            self.pt_peak = 0;
             return;
         }
-        if let Some(mut pt) = self.tracer.take() {
-            pt.destroy(device);
-        }
-        if !self.path.enabled {
+        if self
+            .tracer
+            .as_ref()
+            .is_some_and(|p| p.fits(pass, extent, self.path))
+        {
             self.pt_failure = None;
             return;
         }
@@ -212,30 +216,109 @@ impl Graphics {
         {
             return;
         }
+
         let types = unsafe { instance.get_physical_device_memory_properties(gpu) };
-        let mut pt = pt::Tracer::default();
-        match pt.setup(device, &types, pass, extent, self.path) {
-            Ok(()) => {
+        let limits = unsafe { instance.get_physical_device_properties(gpu).limits };
+        let heap = types.memory_heaps[..types.memory_heap_count as usize]
+            .iter()
+            .filter(|h| h.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL))
+            .map(|h| h.size)
+            .max()
+            .unwrap_or_default();
+        let available = std::fs::read_to_string("/proc/meminfo")
+            .ok()
+            .and_then(|text| {
+                text.lines().find_map(|line| {
+                    line.strip_prefix("MemAvailable:")
+                        .and_then(|value| value.split_whitespace().next()?.parse::<u64>().ok())
+                })
+            })
+            .map_or(u64::MAX, |kb| kb.saturating_mul(1024));
+        #[cfg(test)]
+        let available = self.pt_test_available.unwrap_or(available);
+        let current = self.tracer.as_ref().map_or(0, pt::Tracer::bytes);
+
+        let attempt = |path: pt::Options| -> Result<pt::Tracer> {
+            let (range, bytes) = pt::Tracer::estimate(extent, path);
+            if range > u64::from(limits.max_storage_buffer_range) {
+                return Err(vk::Result::ERROR_FEATURE_NOT_PRESENT);
+            }
+            if bytes > available || bytes.saturating_add(current) > heap {
+                return Err(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY);
+            }
+            let mut next = pt::Tracer::default();
+            if let Err(error) = next.setup(device, &types, pass, extent, path) {
+                next.destroy(device);
+                return Err(error);
+            }
+            Ok(next)
+        };
+
+        let result = attempt(self.path);
+        let next = match result {
+            Ok(next) => {
                 self.pt_failure = None;
-                self.tracer = Some(pt);
+                Some(next)
             }
             Err(error) => {
-                pt.destroy(device);
                 self.pt_failure = Some((pass, extent, self.path.resolution, error));
+                // Совместимый предыдущий набор остаётся рабочим при отказе.
+                if self
+                    .tracer
+                    .as_ref()
+                    .is_some_and(|pt| pt.compatible(pass, extent))
+                {
+                    return;
+                }
+                (self.path.resolution != 0)
+                    .then(|| {
+                        attempt(pt::Options {
+                            resolution: 0,
+                            ..self.path
+                        })
+                        .ok()
+                    })
+                    .flatten()
             }
+        };
+        if let Some(pt) = &next {
+            self.pt_peak = self.pt_peak.max(current + pt.bytes());
+        }
+        if let Some(mut old) = std::mem::replace(&mut self.tracer, next) {
+            old.destroy(device);
         }
     }
 
     pub fn path_status(&self) -> String {
         if !self.path.enabled {
-            String::new()
-        } else if let Some((_, _, _, error)) = self.pt_failure {
-            format!("PT недоступен: {error}")
-        } else {
-            self.tracer
-                .as_ref()
-                .map_or_else(String::new, |pt| pt.status(self.path))
+            return String::new();
         }
+        let status = self
+            .tracer
+            .as_ref()
+            .map_or_else(String::new, |pt| pt.status(self.path));
+        let Some((_, extent, _, error)) = self.pt_failure else {
+            return status;
+        };
+        let reason = match error {
+            vk::Result::ERROR_OUT_OF_DEVICE_MEMORY | vk::Result::ERROR_OUT_OF_HOST_MEMORY => {
+                "Недостаточно памяти".into()
+            }
+            vk::Result::ERROR_FEATURE_NOT_PRESENT => "Сетка превышает лимит Vulkan".into(),
+            _ => error.to_string(),
+        };
+        let Some(pt) = &self.tracer else {
+            return format!("PT недоступен · {reason}");
+        };
+        let working = pt::Options {
+            resolution: pt.supported(),
+            ..self.path
+        }
+        .extent(extent);
+        format!(
+            "{status}\nPT · {reason}\nПроверенный максимум {}×{}",
+            working.width, working.height
+        )
     }
 
     fn configure_rays(

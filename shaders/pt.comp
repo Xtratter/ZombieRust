@@ -2,6 +2,7 @@
 #extension GL_GOOGLE_include_directive : require
 #include "light.glsl"
 #include "rt.glsl"
+#define PT_COMPUTE
 #include "pt_common.glsl"
 #include "material_profiles.glsl"
 #define SKY_LIGHT_ONLY
@@ -112,7 +113,8 @@ vec3 path(vec3 direction, int bounces, inout uint seed, out vec4 guide,
 }
 
 void main() {
-    ivec2 p=ivec2(gl_GlobalInvocationID.xy);
+    ivec2 origin=ptGroupOrigin();
+    ivec2 p=origin+ivec2(gl_LocalInvocationID.xy);
     uint traced=0u, deepest=0u;
     if(all(lessThan(p,ptExtent()))) {
         int index=ptIndex(p);
@@ -147,5 +149,7 @@ void main() {
     if(lane==0u) {
         atomicAdd(counts.rays,localRays[0]);
         atomicMax(counts.depth,localDepth[0]);
+        ivec2 covered=clamp(ptExtent()-origin,ivec2(0),ivec2(8));
+        atomicAdd(counts.primary,uint(covered.x*covered.y)*uint(view.map.w));
     }
 }

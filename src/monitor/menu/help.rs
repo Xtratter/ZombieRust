@@ -300,8 +300,8 @@ fn entry(choice: Choice) -> Option<Entry> {
         },
         PtResolution => Entry {
             id: "path.resolution",
-            description: "Меняет внутреннее разрешение независимо от размера экрана.",
-            cost: "Переход с 1/16 на 1/8 увеличивает число пикселей примерно в четыре раза.",
+            description: "Меняет сетку первичных лучей. В движении виден помеченный предпросмотр. Для детального кадра заморозьте симуляцию.",
+            cost: "Время зависит от сетки, числа отражений и сцены.",
         },
         PtSamples => Entry {
             id: "path.samples",
@@ -705,7 +705,30 @@ impl Navigation {
         } else {
             item.cost
         };
-        (c.name().into(), desc, values, cost.into())
+        let cost = if c == PtResolution {
+            let index = match action {
+                Select(_, i) => i,
+                _ => state.selected(c),
+            };
+            let (first, eight) = [
+                ("0,16", "0,37"),
+                ("0,22", "0,55"),
+                ("0,32", "0,90"),
+                ("0,42", "1,33"),
+                ("0,61", "2,44"),
+                ("0,80", "4,17"),
+                ("1,46", "11,82"),
+                ("4,20", "21,66"),
+                ("3,07", "26,21"),
+                ("9,25", "47,03"),
+            ][index];
+            format!(
+                "POCO F3 2400×1080, два отражения, без фильтра. Первый кадр {first} с, 8 spp {eight} с."
+            )
+        } else {
+            cost.into()
+        };
+        (c.name().into(), desc, values, cost)
     }
 
     pub(super) fn render_help(&mut self, font: &mut Font, l: Layout, state: State) {
