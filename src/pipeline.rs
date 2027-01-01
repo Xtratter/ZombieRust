@@ -1335,7 +1335,11 @@ fn create_variant(
             .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
             .color_blend_op(vk::BlendOp::ADD)
             .src_alpha_blend_factor(vk::BlendFactor::ONE)
-            .dst_alpha_blend_factor(vk::BlendFactor::ZERO)
+            .dst_alpha_blend_factor(if kind == Kind::Hud {
+                vk::BlendFactor::ONE_MINUS_SRC_ALPHA
+            } else {
+                vk::BlendFactor::ZERO
+            })
             .color_write_mask(vk::ColorComponentFlags::RGBA);
         let writes = [color; 3];
         let blend = vk::PipelineColorBlendStateCreateInfo::default()

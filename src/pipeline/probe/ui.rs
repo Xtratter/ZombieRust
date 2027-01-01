@@ -33,6 +33,12 @@ fn capture(gpu: &mut Probe, file: &str) {
         gpu.scene.data().0.len(),
         &data[0..4]
     );
+    if file.starts_with("resolution-menu") {
+        assert!(
+            data.chunks_exact(4).all(|p| p[3] == 255),
+            "HUD must preserve opaque scene alpha"
+        );
+    }
     if file == "menu" {
         assert!(data[0] < 50 && data[1] < 60);
     }
