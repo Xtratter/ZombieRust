@@ -1,0 +1,346 @@
+use super::{Pose, Probe, Shadows, Sun, Vec3, vec3};
+use crate::{pipeline::pt::Options, scene::Vertex, trace::Tree};
+use std::io::Write;
+
+const ASPECT: f32 = 20. / 9.;
+const SIZE: [u32; 2] = [640, 288];
+
+fn fixture(red: bool) -> Tree {
+    let mut vertices = Vec::new();
+    let mut quad = |p: [Vec3; 4], n: Vec3, color: [f32; 3]| {
+        for i in [0, 1, 2, 0, 2, 3] {
+            vertices.push(Vertex {
+                position: p[i].to_array(),
+                normal: n.to_array(),
+                color,
+                material: 2,
+            });
+        }
+    };
+    quad(
+        [
+            vec3(-4., 0., -3.),
+            vec3(-4., 0., 3.),
+            vec3(4., 0., 3.),
+            vec3(4., 0., -3.),
+        ],
+        Vec3::Y,
+        [0.65; 3],
+    );
+    quad(
+        [
+            vec3(-2.2, 0., -0.8),
+            vec3(2.2, 0., -0.8),
+            vec3(2.2, 1.9, -0.8),
+            vec3(-2.2, 1.9, -0.8),
+        ],
+        Vec3::Z,
+        if red { [0.88, 0.12, 0.09] } else { [0.55; 3] },
+    );
+    quad(
+        [
+            vec3(1.05, 0., -0.7),
+            vec3(1.05, 0., 1.4),
+            vec3(1.05, 1.7, 1.4),
+            vec3(1.05, 1.7, -0.7),
+        ],
+        -Vec3::X,
+        [0.55; 3],
+    );
+    Tree::surfaces(&vertices)
+}
+
+fn view(gpu: &Probe) -> Pose {
+    let mut p = super::Player::new(&gpu.level, ASPECT).pose;
+    p.camera = vec3(0., 1.04, 1.30);
+    let direction = (vec3(0., 0.20, -0.38) - p.camera).normalize();
+    p.yaw = direction.x.atan2(direction.z);
+    p.pitch = direction.y.asin();
+    p
+}
+
+fn submit(gpu: &mut Probe, p: Pose, read: bool) -> Vec<u8> {
+    gpu.submit(
+        p,
+        p.camera,
+        p.projection(ASPECT),
+        Sun::default(),
+        Shadows::Off,
+        read,
+    )
+}
+
+fn raw(gpu: &Probe) -> (u32, [u32; 2], Vec<[f32; 8]>) {
+    gpu.graphics
+        .tracer
+        .as_ref()
+        .unwrap()
+        .diagnostics(&gpu.device)
+}
+
+fn mean(p: &[f32; 8], channel: usize) -> f64 {
+    f64::from(p[channel]) / f64::from(p[3].max(1.))
+}
+
+fn error(image: &[[f32; 8]], reference: &[[f32; 8]]) -> f64 {
+    let mut sum = 0.;
+    let mut n = 0;
+    for (p, r) in image.iter().zip(reference) {
+        if p[5] <= 0.95 || r[5] <= 0.95 {
+            continue;
+        }
+        for c in 0..3 {
+            sum += (mean(p, c) - mean(r, c)).abs();
+            n += 1;
+        }
+    }
+    assert!(n > 90, "floor fixture visible");
+    sum / f64::from(n)
+}
+
+fn export(name: &str, data: &[u8]) {
+    if let Some(dir) = std::env::var_os("ZR_CAPTURE_DIR") {
+        let path = std::path::PathBuf::from(dir).join(format!("{name}.raw"));
+        std::fs::File::create(path)
+            .unwrap()
+            .write_all(data)
+            .unwrap();
+    }
+}
+
+#[test]
+#[ignore = "PT Vulkan: независимые режимы, HDR, отражения и сброс"]
+fn gpu_path_integrator() {
+    let mut gpu = Probe::with_size(SIZE[0], SIZE[1]);
+    gpu.fixture = Some(fixture(true));
+    gpu.graphics.path = Options {
+        enabled: true,
+        bounces: 1,
+        ..Default::default()
+    };
+    let p = view(&gpu);
+    let hybrid = {
+        gpu.graphics.path.enabled = false;
+        let result = submit(&mut gpu, p, true);
+        gpu.graphics.path.enabled = true;
+        result
+    };
+
+    let first = submit(&mut gpu, p, true);
+    let (samples, pass, initial) = raw(&gpu);
+    assert_eq!((samples, pass), (1, [1, 0]));
+    let counts = gpu
+        .graphics
+        .tracer
+        .as_ref()
+        .unwrap()
+        .probe_counts(&gpu.device);
+    assert!(
+        counts[0] > 100 && counts[1] == 2,
+        "actual GPU rays {counts:?}"
+    );
+    let fresh = submit(&mut gpu, p, true);
+    assert_eq!((raw(&gpu).0, raw(&gpu).1), (1, [2, 0]));
+    assert_ne!(first, fresh);
+    export("pt-raw-1", &first);
+
+    gpu.graphics.path.denoise = true;
+    gpu.graphics.tracer.as_ref().unwrap().probe_seed(0);
+    let filtered = submit(&mut gpu, p, true);
+    let (samples, pass, same) = raw(&gpu);
+    assert_eq!((samples, pass), (1, [1, 1]));
+    assert_eq!(initial, same, "Denoise touches only its own buffer");
+    assert_ne!(filtered, first);
+
+    gpu.graphics.path.accumulate = true;
+    gpu.graphics.path.denoise = false;
+    gpu.graphics.path.limit = 1;
+    gpu.graphics.tracer.as_ref().unwrap().probe_seed(0);
+    let mut convergence = Vec::new();
+    for i in 1..=32 {
+        submit(&mut gpu, p, false);
+        if matches!(i, 1 | 8 | 32) {
+            convergence.push(raw(&gpu).2);
+        }
+    }
+    let raw32 = submit(&mut gpu, p, true);
+    let (samples, pass, image) = raw(&gpu);
+    assert_eq!((samples, pass), (32, [32, 0]));
+    export("pt-raw-32", &raw32);
+
+    gpu.graphics.path.denoise = true;
+    let clean32 = submit(&mut gpu, p, true);
+    assert_ne!(clean32, raw32);
+    assert_eq!(raw(&gpu), (32, [32, 1], image.clone()));
+    export("pt-filter-32", &clean32);
+    gpu.graphics.path.denoise = false;
+    assert_eq!(submit(&mut gpu, p, true), raw32);
+    gpu.graphics.path.pixels = true;
+    let one_to_one = submit(&mut gpu, p, true);
+    assert_ne!(one_to_one, raw32);
+    assert_eq!(raw(&gpu).2, image);
+    gpu.graphics.path.pixels = false;
+
+    gpu.graphics.path.limit = 2;
+    gpu.graphics.path.samples = 1;
+    gpu.graphics.tracer.as_ref().unwrap().probe_seed(444);
+    for _ in 0..32 {
+        submit(&mut gpu, p, false);
+    }
+    let reference = raw(&gpu).2;
+    let e: Vec<_> = convergence
+        .iter()
+        .map(|pixels| error(pixels, &reference))
+        .collect();
+    println!("PT convergence linear MAE 1/8/32={e:?}; actual 2-bounce ray counters {counts:?}");
+    assert!(e[2] < e[1] && e[1] < e[0]);
+
+    gpu.graphics.path.reset += 1;
+    submit(&mut gpu, p, false);
+    assert_eq!(raw(&gpu).0, 2);
+    submit(&mut gpu, p, false);
+    assert_eq!(raw(&gpu).0, 4);
+    let mut moved = p;
+    moved.camera.x += 0.1;
+    submit(&mut gpu, moved, false);
+    assert_eq!(raw(&gpu).0, 2);
+    submit(&mut gpu, moved, false);
+    assert_eq!(raw(&gpu).0, 4);
+    let shifted = Sun {
+        quarter: 1,
+        ..Sun::default()
+    };
+    gpu.submit(
+        moved,
+        moved.camera,
+        moved.projection(ASPECT),
+        shifted,
+        Shadows::Off,
+        false,
+    );
+    assert_eq!(raw(&gpu).0, 2, "изменение света сбрасывает накопление");
+    gpu.graphics.path.bounces = 0;
+    gpu.graphics.tracer.as_ref().unwrap().probe_seed(0);
+    for _ in 0..16 {
+        submit(&mut gpu, p, false);
+    }
+    let single = raw(&gpu).2;
+    let bounce_error = error(&single, &image);
+    assert!(bounce_error > 0.001, "two successive continuations");
+
+    gpu.fixture = Some(fixture(false));
+    submit(&mut gpu, p, false);
+    assert_eq!(raw(&gpu).0, 2, "geometry change invalidates history");
+    gpu.graphics.path.bounces = 1;
+    gpu.graphics.tracer.as_ref().unwrap().probe_seed(0);
+    for _ in 0..16 {
+        submit(&mut gpu, p, false);
+    }
+    let neutral = raw(&gpu).2;
+    let color = |img: &[[f32; 8]]| {
+        let v: Vec<_> = img
+            .iter()
+            .filter(|p| p[5] > 0.95)
+            .map(|p| mean(p, 0) - mean(p, 1))
+            .collect();
+        v.iter().sum::<f64>() / v.len() as f64
+    };
+    let red = color(&image) - color(&neutral);
+    println!("PT second bounce MAE {bounce_error:.5} / red transfer {red:.5}");
+    assert!(red > 0.001, "перенос цвета на пол");
+    gpu.graphics.path.enabled = false;
+    assert_eq!(submit(&mut gpu, p, true), hybrid);
+    assert!(gpu.graphics.tracer.is_none());
+}
+
+#[test]
+#[ignore = "PT Vulkan и текущая поза. p95 на POCO F3 при 2400×1080"]
+fn gpu_path_cost() {
+    use crate::{
+        gi_replay,
+        movement::{Animator, Options as MotionOptions},
+        replay::scenarios,
+    };
+    let mut gpu = Probe::with_size(2400, 1080);
+    gpu.with_workshop();
+    gpu.graphics.pbr = true;
+    gpu.graphics.atmosphere = crate::atmosphere::Atmosphere::default().control(0.125);
+    gpu.setup_profile();
+    gpu.inspect = true;
+    let position = gi_replay::pose(&gpu.level, ASPECT, 111.);
+    for (name, denoise, accumulate) in [
+        ("raw-A", false, false),
+        ("denoise-A", true, false),
+        ("denoise-B", true, false),
+        ("raw-B", false, false),
+        ("32 spp", false, true),
+    ] {
+        gpu.graphics.path = Options {
+            enabled: true,
+            denoise,
+            accumulate,
+            bounces: 1,
+            limit: 1,
+            reset: gpu.graphics.path.reset + 1,
+            ..Default::default()
+        };
+        // Исключаем компиляцию Vulkan и холодный старт из сравнения.
+        let paused = accumulate;
+        gpu.graphics.path.accumulate = false;
+        for _ in 0..8 {
+            submit(&mut gpu, position, false);
+        }
+        gpu.graphics.path.accumulate = paused;
+        gpu.graphics.path.reset += 1;
+        let mut times = [[0.; 32]; 2];
+        let start = std::time::Instant::now();
+        for i in 0..32 {
+            submit(&mut gpu, position, false);
+            times[0][i] = gpu.elapsed_gpu().unwrap().iter().sum::<f64>();
+            times[1][i] = gpu.prepare_movement.as_secs_f64() * 1000.;
+        }
+        let seconds = start.elapsed().as_secs_f64();
+        let capture = match name {
+            "raw-B" => Some("workshop-raw-1"),
+            "denoise-B" => Some("workshop-denoise-1"),
+            "32 spp" => Some("workshop-raw-32"),
+            _ => None,
+        };
+        if let Some(tag) = capture.filter(|_| std::env::var_os("ZR_CAPTURE_DIR").is_some()) {
+            export(tag, &submit(&mut gpu, position, true));
+        }
+        for t in &mut times {
+            t.sort_by(f64::total_cmp);
+        }
+        println!(
+            "PT_COST {name} GPU_p95={:.3} CPU_p95={:.3} seconds={seconds:.3} {}",
+            times[0][30],
+            times[1][30],
+            gpu.graphics.path_status()
+        );
+        let target = if accumulate { 32 } else { 1 };
+        assert_eq!(raw(&gpu).0, target);
+    }
+    gpu.inspect = false;
+    gpu.graphics.path.reset += 1;
+    let mut player = scenarios::spawn(&gpu.level, 5);
+    let mut animator = Animator::default();
+    for tick in 0..32 {
+        let before = player.pose;
+        let vy = player.velocity.y;
+        player.step(&gpu.level, scenarios::command(5, tick));
+        animator.step(&gpu.level, before, vy, &player, MotionOptions::ON, false);
+        gpu.movement = animator.sample(&gpu.level, player.pose, 1.);
+        gpu.submit(
+            player.pose,
+            position.camera,
+            position.projection(ASPECT),
+            Sun::default(),
+            Shadows::Off,
+            false,
+        );
+        if tick > 8 {
+            assert_eq!(raw(&gpu).0, 1, "движущаяся модель сбрасывает накопление");
+        }
+    }
+}

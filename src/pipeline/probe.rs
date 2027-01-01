@@ -15,6 +15,7 @@ mod gi;
 mod lighting;
 mod movement;
 mod particles;
+mod pt;
 mod reflections;
 mod rt;
 mod ui;
@@ -380,7 +381,9 @@ impl Probe {
             mode,
             sun,
         );
-        assert_eq!(g.shadow.is_some(), mode != Shadows::Off, "{}", g.status());
+        if g.tracer.is_none() {
+            assert_eq!(g.shadow.is_some(), mode != Shadows::Off, "{}", g.status());
+        }
         let prepare = std::time::Instant::now();
         let fixed = self.scene.static_count();
         self.scene.update_visual(
@@ -397,7 +400,7 @@ impl Probe {
         self.scene
             .add_particles(&self.particle_vertices, self.overlay.len());
         self.scene.add_overlay(&self.overlay);
-        if g.rays.enabled() {
+        if g.rays.enabled() || g.path.enabled {
             self.scene.prepare_ray_geometry(pose.feet);
         }
         let (data, nodes) = self.scene.data();
@@ -413,7 +416,15 @@ impl Probe {
         g.set_soles(&self.level, (!self.inspect).then_some(pose), self.movement);
         g.upload(d, data, nodes, self.ui_mode.unwrap_or(Mode::K3), fixed)
             .unwrap();
-        g.upload_rays(d, self.scene.ray_geometry()).unwrap();
+        let geometry = if g.path.enabled {
+            self.fixture.as_ref().map_or_else(
+                || self.scene.ray_geometry(),
+                |t| (t.nodes.as_slice(), t.fixed()),
+            )
+        } else {
+            self.scene.ray_geometry()
+        };
+        g.upload_rays(d, geometry).unwrap();
         self.prepare_movement = prepare.elapsed();
         unsafe {
             d.reset_fences(&[self.fence]).unwrap();

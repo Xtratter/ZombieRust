@@ -7,11 +7,21 @@ fn main() {
     println!("cargo:rerun-if-changed=shaders/materials.glsl");
     println!("cargo:rerun-if-changed=shaders/materials-rc1.glsl");
     println!("cargo:rerun-if-changed=shaders/materials-rc2.glsl");
-    for include in ["intersections", "rt", "rt_lighting"] {
+    for include in [
+        "intersections",
+        "rt",
+        "rt_lighting",
+        "pt_common",
+        "material_profiles",
+    ] {
         println!("cargo:rerun-if-changed=shaders/{include}.glsl");
     }
     atlas(&output);
     for (name, binary) in [
+        ("pt.comp", "pt.comp"),
+        ("pt_denoise.comp", "pt_denoise.comp"),
+        ("pt.vert", "pt.vert"),
+        ("pt_display.frag", "pt_display.frag"),
         ("rt.comp", "rt.comp"),
         ("rt_resolve.comp", "rt_resolve.comp"),
         ("rt_effect.frag", "rt_effect.frag"),

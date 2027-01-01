@@ -656,6 +656,13 @@ impl Game {
         }
     }
     fn back(&mut self) {
+        if !self.monitor.menu && self.monitor.path_tracing().enabled {
+            self.monitor.stop_path();
+            self.clear_input();
+            self.last_tick = None;
+            self.clock.pause();
+            return;
+        }
         if self.benchmark.is_some() {
             self.cancel_with("Back");
             self.enter_menu();
@@ -943,6 +950,15 @@ impl Game {
                 .as_nanos()
                 .div_ceil(1_000_000_000) as u64
         }));
+        let mut path = self.monitor.path_tracing();
+        path.enabled &=
+            mode == scene::Mode::K3 && self.benchmark.is_none() && self.monitor.rt_enabled();
+        let path_status = if path.enabled {
+            self.renderer.as_ref().unwrap().path_status()
+        } else {
+            String::new()
+        };
+        self.monitor.path_status(path_status);
         let particle_options = self.monitor.particles();
         let overlay = self.monitor.vertices(
             self.layout,
@@ -970,14 +986,18 @@ impl Game {
         } else {
             Default::default()
         };
-        if rays.enabled() {
+        if rays.enabled() || path.enabled {
             self.scene.prepare_ray_geometry(pose.feet);
         }
         let (vertices, nodes) = self.scene.data();
         let weather = self.monitor.atmosphere();
         let phase = self.wind.phase(
             Instant::now(),
-            weather.moving && !self.monitor.menu && mode == scene::Mode::K3 && weather.enabled,
+            weather.moving
+                && !self.monitor.menu
+                && (!path.enabled || !path.frozen)
+                && mode == scene::Mode::K3
+                && weather.enabled,
         );
         let renderer = self.renderer.as_mut().unwrap();
         renderer.atmosphere(if cubes {
@@ -989,6 +1009,7 @@ impl Game {
         });
         renderer.reflection(if cubes { 0 } else { self.monitor.reflection() });
         renderer.ray_effects(rays);
+        renderer.path_tracing(path);
         let strengths = if mode == scene::Mode::K3 && pbr && !cubes {
             self.monitor.indirect()
         } else {
@@ -1122,7 +1143,10 @@ impl Game {
         }
         self.trace.deadline = self.pacer.deadline(now, timing::clock());
         self.work_start.get_or_insert(now);
-        if !self.monitor.menu && self.benchmark.is_none() && self.inspection.is_none() {
+        if self.scene.mode == scene::Mode::K3 && self.monitor.path_tracing().frozen {
+            self.last_tick = None;
+            self.clock.pause();
+        } else if !self.monitor.menu && self.benchmark.is_none() && self.inspection.is_none() {
             self.advance(Instant::now());
         }
         let result = self.draw(app);
@@ -1985,4 +2009,41 @@ fn cube_replay_switches_to_fixed_route_without_changing_live_settings() {
     assert_eq!(b.mode(), sun::Shadows::Eco);
     assert_eq!(game.player.pose.feet, position);
     assert_eq!(game.monitor.ray_effects(), saved);
+}
+
+#[test]
+fn path_tracing_requires_confirmation_and_back_preserves_hybrid() {
+    let now = Instant::now();
+    let mut game = Game::with_ids(1, 1, 1);
+    game.change(Event::Window(true));
+    game.change(Event::Resume);
+    game.enter_menu();
+    game.tap_item(Choice::RayEnable, now);
+    assert!(game.monitor.rt_enabled());
+    let saved = (
+        game.monitor.shadows(),
+        game.monitor.ray_effects(),
+        game.monitor.materials(),
+    );
+    game.tap_item(Choice::PtOn, now);
+    assert!(game.monitor.path_tracing().enabled);
+    game.tap_item(Choice::PtFreeze, now);
+    assert!(game.monitor.path_tracing().frozen);
+    game.tap_item(Choice::PtAccumulate, now);
+    game.tap_item(Choice::PtDenoise, now);
+    assert!(game.monitor.path_tracing().accumulate);
+    assert!(game.monitor.path_tracing().denoise);
+    game.tap_item(Choice::PtReset, now);
+    assert_eq!(game.monitor.path_tracing().reset, 1);
+    game.tap_item(Choice::Close, now);
+    game.back();
+    assert!(!game.monitor.path_tracing().enabled && !game.monitor.path_tracing().frozen);
+    assert_eq!(
+        saved,
+        (
+            game.monitor.shadows(),
+            game.monitor.ray_effects(),
+            game.monitor.materials()
+        )
+    );
 }

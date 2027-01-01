@@ -43,6 +43,7 @@ pub struct Settings {
     pub raster_shadows: Shadows,
     pub ray_methods: [bool; 3],
     pub ray_quality: usize,
+    pub pt: crate::pipeline::pt::Options,
     pub intensity: u8,
     pub enabled: bool,
     pub mask: u16,
@@ -76,6 +77,7 @@ impl Default for Settings {
             raster_shadows: Shadows::Quality,
             ray_methods: [false; 3],
             ray_quality: 1,
+            pt: Default::default(),
             intensity: 4,
             enabled: true,
             mask: 0x1ff,
@@ -129,9 +131,10 @@ impl Settings {
     pub(super) fn parse(raw: &str) -> Option<Self> {
         let mut fields = raw.split_whitespace();
         let version = fields.next()?;
-        let with_gate = version == "v16";
-        let with_inertia = matches!(version, "v14" | "v15" | "v16");
-        let with_particles = matches!(version, "v15" | "v16");
+        let with_pt = version == "v17";
+        let with_gate = matches!(version, "v16" | "v17");
+        let with_inertia = matches!(version, "v14" | "v15" | "v16" | "v17");
+        let with_particles = matches!(version, "v15" | "v16" | "v17");
         let version = if with_inertia { "v13" } else { version };
         let enabled = match fields.next()? {
             "1" => true,
@@ -320,6 +323,20 @@ impl Settings {
                 },
             )
         };
+        let mut pt = crate::pipeline::pt::Options::default();
+        if with_pt {
+            let flags: u8 = fields.next()?.parse().ok()?;
+            pt.denoise = flags & 1 != 0;
+            pt.accumulate = flags & 2 != 0;
+            pt.pixels = flags & 4 != 0;
+            pt.resolution = fields.next()?.parse().ok()?;
+            pt.samples = fields.next()?.parse().ok()?;
+            pt.bounces = fields.next()?.parse().ok()?;
+            pt.limit = fields.next()?.parse().ok()?;
+            if flags > 7 || pt.resolution > 2 || pt.samples > 1 || pt.bounces > 2 || pt.limit > 2 {
+                return None;
+            }
+        }
         if ray_quality > 2
             || cursor_size > 2
             || cursor_labels > 2
@@ -347,6 +364,7 @@ impl Settings {
             raster_shadows,
             ray_methods,
             ray_quality,
+            pt,
             intensity,
             enabled,
             mask,
@@ -369,7 +387,7 @@ impl Settings {
         fs::write(
             &temp,
             format!(
-                "v16 {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+                "v17 {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
                 self.enabled as u8,
                 self.mask,
                 self.size,
@@ -418,7 +436,14 @@ impl Settings {
                 self.particles.dust_power,
                 self.particles.quality,
                 self.ray_enabled as u8,
-                self.raster_shadows as u32
+                self.raster_shadows as u32,
+                u8::from(self.pt.denoise)
+                    | (u8::from(self.pt.accumulate) << 1)
+                    | (u8::from(self.pt.pixels) << 2),
+                self.pt.resolution,
+                self.pt.samples,
+                self.pt.bounces,
+                self.pt.limit
             ),
         )?;
         fs::rename(temp, path)
@@ -650,13 +675,14 @@ fn particle_controls_and_v14_settings_round_trip() {
     let raw = fs::read_to_string(&output).unwrap();
     assert_eq!(Settings::load(&output), settings);
     let mut previous = raw.split_whitespace().collect::<Vec<_>>();
-    previous.truncate(previous.len() - 7);
+    previous.truncate(previous.len() - 12);
     previous[0] = "v14";
     let migrated = Settings::parse(&previous.join(" ")).unwrap();
     assert!(!migrated.inertia);
     assert_eq!(migrated.particles, crate::particles::Options::default());
     let mut invalid = raw.split_whitespace().collect::<Vec<_>>();
-    *invalid.last_mut().unwrap() = "9";
+    let quality = invalid.len() - 8;
+    invalid[quality] = "9";
     assert!(Settings::parse(&invalid.join(" ")).is_none());
     fs::remove_file(output).unwrap();
 }
@@ -674,6 +700,9 @@ fn old_rt_profile_migrates_without_activating_rays() {
     let raw = fs::read_to_string(&path).unwrap();
     assert_eq!(Settings::load(&path), settings);
     let mut old = raw.split_whitespace().collect::<Vec<_>>();
+    old.truncate(old.len() - 5);
+    old[0] = "v16";
+    assert_eq!(Settings::parse(&old.join(" ")).unwrap(), settings);
     old.truncate(old.len() - 2);
     old[0] = "v15";
     let migrated = Settings::parse(&old.join(" ")).unwrap();
@@ -682,4 +711,30 @@ fn old_rt_profile_migrates_without_activating_rays() {
     assert_eq!(migrated.ray_methods, settings.ray_methods);
     assert_eq!(migrated.raster_shadows, Shadows::Quality);
     fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn path_controls_persist_and_experimental_mode_requires_explicit_selection() {
+    let path = std::env::temp_dir().join(format!("zr-path-settings-{}.test", std::process::id()));
+    let mut s = Settings::default();
+    s.pt = crate::pipeline::pt::Options {
+        enabled: true,
+        frozen: true,
+        denoise: true,
+        accumulate: true,
+        pixels: true,
+        resolution: 2,
+        samples: 1,
+        bounces: 1,
+        limit: 2,
+        reset: 9,
+    };
+    s.save(&path).unwrap();
+    let saved = Settings::load(&path);
+    let mut expected = s.pt;
+    expected.enabled = false;
+    expected.frozen = false;
+    expected.reset = 0;
+    assert_eq!(saved.pt, expected);
+    std::fs::remove_file(path).unwrap();
 }

@@ -247,6 +247,7 @@ pub struct Renderer {
     images: Vec<Image>,
     pass: vk::RenderPass,
     graphics: Graphics,
+    compute: bool,
     shadows: Shadows,
     sun: Sun,
     pool: vk::CommandPool,
@@ -307,6 +308,11 @@ impl Renderer {
                 .get_physical_device_properties(gpu)
                 .limits
                 .timestamp_period as f64;
+            let compute = surface
+                .instance
+                .get_physical_device_queue_family_properties(gpu)[family as usize]
+                .queue_flags
+                .contains(vk::QueueFlags::COMPUTE);
             let mut renderer = Self {
                 surface,
                 gpu,
@@ -336,6 +342,7 @@ impl Renderer {
                 images: Vec::new(),
                 pass: vk::RenderPass::null(),
                 graphics: Graphics::default(),
+                compute,
                 shadows: Shadows::default(),
                 sun: Sun::default(),
                 pool: vk::CommandPool::null(),
@@ -571,6 +578,21 @@ impl Renderer {
 
     pub fn ray_effects(&mut self, options: crate::pipeline::rt::Options) {
         self.graphics.rays = options;
+    }
+
+    pub fn path_tracing(&mut self, mut options: crate::pipeline::pt::Options) {
+        if options.enabled && !self.compute {
+            options.enabled = false;
+        }
+        self.graphics.path = options;
+    }
+
+    pub fn path_status(&self) -> String {
+        if !self.compute {
+            "PT недоступен: очередь Vulkan без Compute".into()
+        } else {
+            self.graphics.path_status()
+        }
     }
 
     pub fn reflection(&mut self, value: u8) {

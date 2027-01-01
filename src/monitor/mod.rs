@@ -23,7 +23,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: &str = "0.3.13-K3 #018";
+const VERSION: &str = "0.3.14-K3 #019";
 
 #[derive(Default)]
 struct Rate {
@@ -95,6 +95,7 @@ fn format_reading(text: &mut String, settings: Settings, rate: &Rate, data: Read
 
 pub struct Monitor {
     settings: Settings,
+    pt_status: String,
     path: Option<PathBuf>,
     worker: Option<Worker>,
     reading: Reading,
@@ -134,6 +135,7 @@ impl Monitor {
             });
         Self {
             settings,
+            pt_status: String::new(),
             path,
             worker: None,
             reading: Reading::default(),
@@ -380,6 +382,10 @@ impl Monitor {
                     Choice::CursorSize => self.settings.cursor_size = value,
                     Choice::CursorLabels => self.settings.cursor_labels = value,
                     Choice::RayQuality => self.settings.ray_quality = value,
+                    Choice::PtResolution => self.settings.pt.resolution = value as u8,
+                    Choice::PtSamples => self.settings.pt.samples = value as u8,
+                    Choice::PtBounces => self.settings.pt.bounces = value as u8,
+                    Choice::PtLimit => self.settings.pt.limit = value as u8,
                     Choice::ParticleQuality => self.settings.particles.quality = value,
                     Choice::Setting(10) => self.settings.size = value,
                     Choice::Setting(11) => self.settings.opacity = value,
@@ -424,7 +430,19 @@ impl Monitor {
             Choice::Dust => self.settings.particles.dust ^= true,
             Choice::SmokePower => adjust(&mut self.settings.particles.smoke_power, 1, 4),
             Choice::DustPower => adjust(&mut self.settings.particles.dust_power, 1, 4),
-            Choice::RayEnable => self.settings.ray_enabled ^= true,
+            Choice::RayEnable => {
+                self.settings.ray_enabled ^= true;
+                if !self.settings.ray_enabled {
+                    self.stop_path();
+                }
+            }
+            Choice::PtOn => self.settings.pt.enabled = self.settings.ray_enabled,
+            Choice::PtExit => self.stop_path(),
+            Choice::PtDenoise => self.settings.pt.denoise ^= true,
+            Choice::PtAccumulate => self.settings.pt.accumulate ^= true,
+            Choice::PtPixels => self.settings.pt.pixels ^= true,
+            Choice::PtFreeze => self.settings.pt.frozen ^= true,
+            Choice::PtReset => self.settings.pt.reset = self.settings.pt.reset.wrapping_add(1),
             Choice::RayAo => {
                 self.settings.ray_methods[0] =
                     !(self.settings.ray_methods[0] && self.settings.contact.enabled);
@@ -506,6 +524,7 @@ impl Monitor {
             Local => reflection && !s.local,
             Bounce => gi && !s.bounce.enabled,
             RayPreview => !self.nav.ray_preview,
+            PtOn => !s.pt.enabled,
             _ => false,
         }
     }
@@ -559,7 +578,12 @@ impl Monitor {
                 self.dirty = true;
             }
         }
-        if !self.active && !self.menu && self.aim.is_none() && self.remaining.is_none() {
+        if !self.active
+            && !self.menu
+            && self.aim.is_none()
+            && self.remaining.is_none()
+            && self.pt_status.is_empty()
+        {
             return &[];
         }
         if self.menu && self.nav.advance(Instant::now()) {
@@ -593,8 +617,14 @@ impl Monitor {
                 } else {
                     self.text.push_str(" SUB");
                 }
-                self.font.render(layout, self.settings, &self.text);
-                if !self.active {
+                if !self.pt_status.is_empty() {
+                    let _ = write!(self.text, "\n{}", self.pt_status);
+                }
+                if self.active {
+                    self.font.render(layout, self.settings, &self.text);
+                } else if !self.pt_status.is_empty() {
+                    self.font.render(layout, self.settings, &self.pt_status);
+                } else {
                     self.font.vertices.clear();
                 }
                 let countdown = self
@@ -694,6 +724,24 @@ impl Monitor {
                 s.contact.strength()
             },
         ]
+    }
+
+    pub fn path_tracing(&self) -> crate::pipeline::pt::Options {
+        self.settings.pt
+    }
+
+    pub fn stop_path(&mut self) {
+        self.settings.pt.enabled = false;
+        self.settings.pt.frozen = false;
+        self.pt_status.clear();
+        self.dirty = true;
+    }
+
+    pub fn path_status(&mut self, status: String) {
+        if self.pt_status != status {
+            self.pt_status = status;
+            self.dirty = true;
+        }
     }
 
     pub fn ray_effects(&self) -> crate::pipeline::rt::Options {
@@ -984,6 +1032,10 @@ impl Monitor {
             RayReflection => (Page::Ray, Some(Page::RayReflections)),
             RayAo => (Page::Ray, Some(Page::RayContact)),
             RayGi => (Page::Ray, Some(Page::RayLight)),
+            PtOn | PtExit | PtDenoise | PtAccumulate | PtFreeze | PtReset | PtPixels
+            | PtResolution | PtSamples | PtBounces | PtLimit => {
+                (Page::Ray, Some(Page::RenderMethod))
+            }
             Min | Max | Pcss | Temporal | RayPreview => (Page::Ray, Some(Page::RayAdvanced)),
             Shadows | Azimuth | Radius | Elevation => (Page::Graphics, Some(Page::Shadows)),
             Materials | Normals | Effect(_) | Local | Intensity | ResetLocal => {
@@ -1026,7 +1078,7 @@ impl Monitor {
             }
             Target | Priority | Sensitivity | Shadows | Azimuth | Radius | Scale
             | Setting(10..=13) | CursorSize | CursorLabels | RayQuality | RayShadow
-            | ParticleQuality => {
+            | ParticleQuality | PtResolution | PtSamples | PtBounces | PtLimit => {
                 let state = self.state();
                 let index = (state.selected(key) + 1) % state.options(key).len();
                 path.push(Open(Page::Pick(key)));

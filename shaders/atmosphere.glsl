@@ -19,6 +19,7 @@ vec3 skyLight(vec3 ray) {
     return base+vec3(0.29,0.23,0.12)*glow;
 }
 
+#ifndef SKY_LIGHT_ONLY
 vec3 daylightSky(vec3 ray) {
     vec3 base=skyLight(ray);
     float mu=dot(ray,view.sun.xyz);
@@ -52,5 +53,7 @@ float airAmount(float distanceToEye) {
     float density=mod(floor((view.camera.w-2.0)*0.2),5.0)*0.25;
     return density*0.60*smoothstep(14.0,66.0,distanceToEye);
 }
+
+#endif
 
 float ambientStrength() {return 0.5+0.25*floor((view.camera.w-2.0)*0.04);}

@@ -87,6 +87,17 @@ pub enum Choice {
     RayGi,
     RayQuality,
     RayPreview,
+    PtOn,
+    PtExit,
+    PtDenoise,
+    PtAccumulate,
+    PtFreeze,
+    PtReset,
+    PtPixels,
+    PtResolution,
+    PtSamples,
+    PtBounces,
+    PtLimit,
     Scale,
     Last,
     Short,
@@ -114,6 +125,7 @@ pub(crate) enum Page {
     RayContact,
     RayLight,
     RayAdvanced,
+    RenderMethod,
     Particles,
     Hud,
     TestGroup(bool),
@@ -172,6 +184,7 @@ impl Page {
             Page::RayContact => "Контактное затенение",
             Page::RayLight => "Непрямой свет",
             Page::RayAdvanced => "Дополнительно",
+            Page::RenderMethod => "Метод рендера",
             Page::Hud => "Монитор",
             Page::Particles => "Дым и пыль",
             Page::TestGroup(false) => "Короткие проверки",
@@ -269,6 +282,17 @@ impl Choice {
             RayReflection => "Лучевые отражения",
             RayQuality => "Качество RT",
             RayPreview => "Предпросмотр RT",
+            PtOn => "Path Tracing · экспериментальный",
+            PtExit => "Гибридный RT",
+            PtDenoise => "Шумоподавление (Denoise)",
+            PtAccumulate => "Накопление выборок",
+            PtFreeze => "Заморозить симуляцию",
+            PtReset => "Сбросить выборки",
+            PtPixels => "Исходные пиксели 1:1",
+            PtResolution => "Разрешение PT",
+            PtSamples => "Выборки за кадр",
+            PtBounces => "Отражения пути",
+            PtLimit => "Лимит накопления",
             Scale => "Масштаб текста",
             Reset => "Сброс настроек",
             ResetUi => "Сброс интерфейса",
@@ -344,6 +368,17 @@ impl Choice {
                 | RayGi
                 | RayReflection
                 | RayPreview
+                | PtOn
+                | PtExit
+                | PtDenoise
+                | PtAccumulate
+                | PtFreeze
+                | PtReset
+                | PtPixels
+                | PtResolution
+                | PtSamples
+                | PtBounces
+                | PtLimit
                 | RayQuality
                 | Materials
                 | Normals
@@ -398,6 +433,10 @@ impl State {
             CursorSize => &["3 dp", "4 dp", "6 dp"],
             RayQuality => &["Экономичный 1/5", "Баланс 1/4", "Детальный 1/3"],
             CursorLabels => &["Выкл.", "Только образцы", "Все поверхности"],
+            PtResolution => &["1/16", "1/12", "1/8"],
+            PtSamples => &["1 spp", "2 spp"],
+            PtBounces => &["1", "2", "3"],
+            PtLimit => &["8 spp", "32 spp", "64 spp"],
             Setting(10) => &["12 sp", "13 sp", "14 sp"],
             Setting(11) => &["55%", "78%", "100%"],
             Setting(12) => &["Вверху", "Центр", "Внизу"],
@@ -451,6 +490,10 @@ impl State {
             CursorSize => s.cursor_size,
             ParticleQuality => s.particles.quality,
             RayQuality => s.ray_quality,
+            PtResolution => s.pt.resolution.into(),
+            PtSamples => s.pt.samples.into(),
+            PtBounces => s.pt.bounces.into(),
+            PtLimit => s.pt.limit.into(),
             CursorLabels => s.cursor_labels,
             _ => 0,
         }
@@ -461,6 +504,8 @@ impl State {
             RayReflection if !s.pbr || s.effects & 8 == 0 => Some("Нужны PBR и IBL"),
             RayAo | RayGi | RayPreview if !s.pbr => Some("Нужен PBR"),
             RayGi if !s.atmosphere.enabled => Some("Нужна атмосфера"),
+            PtOn if !s.ray_enabled => Some("Включите RT"),
+            PtFreeze | PtReset if !s.pt.enabled => Some("Нужен Path Tracing"),
             _ => None,
         }
     }
@@ -484,6 +529,12 @@ impl State {
             SmokePower => format!("{}%", s.particles.smoke_power * 25),
             DustPower => format!("{}%", s.particles.dust_power * 25),
             RayEnable => flag(s.ray_enabled).into(),
+            PtOn => flag(s.pt.enabled).into(),
+            PtExit => flag(!s.pt.enabled).into(),
+            PtDenoise => flag(s.pt.denoise).into(),
+            PtAccumulate => flag(s.pt.accumulate).into(),
+            PtFreeze => flag(s.pt.frozen).into(),
+            PtPixels => flag(s.pt.pixels).into(),
             RayAo | RayReflection | RayGi => {
                 let i = match c {
                     RayAo => 0,
@@ -887,6 +938,19 @@ impl Navigation {
             Page::RayContact => &[RayAo],
             Page::RayLight => &[RayGi],
             Page::RayAdvanced => &[Min, Max, Pcss, Temporal, RayPreview],
+            Page::RenderMethod => &[
+                PtExit,
+                PtOn,
+                PtResolution,
+                PtSamples,
+                PtBounces,
+                PtDenoise,
+                PtAccumulate,
+                PtLimit,
+                PtFreeze,
+                PtReset,
+                PtPixels,
+            ],
             Page::Particles => &[Smoke, Dust, ParticleQuality, SmokePower, DustPower],
             Page::Materials => &[
                 Materials,
@@ -936,11 +1000,17 @@ impl Navigation {
                 ));
             }
             Game => {
+                if state.settings.pt.enabled && state.mode == Mode::K3 {
+                    rows.push(Row::new("Гибридный RT", String::new(), Apply(PtExit)));
+                }
                 let mut row = Row::new("Движение", String::new(), Open(Movement));
                 row.enabled = state.mode == Mode::K3;
                 rows.push(row);
             }
             Sections => {
+                if state.settings.pt.enabled && state.mode == Mode::K3 {
+                    rows.push(Row::new("Гибридный RT", String::new(), Apply(PtExit)));
+                }
                 for root in ROOTS {
                     rows.push(Row::new(root.title(), String::new(), Open(root)))
                 }
@@ -996,6 +1066,18 @@ impl Navigation {
                     rows.push(row);
                 }
                 let s = state.settings;
+                let mut method = Row::new(
+                    Page::RenderMethod.title(),
+                    if s.pt.enabled {
+                        "Path Tracing"
+                    } else {
+                        "Гибридный RT"
+                    }
+                    .into(),
+                    Open(Page::RenderMethod),
+                );
+                method.enabled = state.mode == Mode::K3;
+                rows.push(method);
                 let active =
                     |selected: bool, available: bool| match (selected, available, s.ray_enabled) {
                         (_, false, _) => "Недоступно",
@@ -1088,10 +1170,12 @@ impl Navigation {
             }
             Confirm(c) => {
                 if self.warning == Some(c) {
-                    for line in wrap(
-                        "Высокая нагрузка на GPU. Возможны рывки и нагрев даже на профиле «Баланс». Замеры К3.015 доступны по удержанию.",
-                        columns,
-                    ) {
+                    let message = if c == PtOn {
+                        "Высокая нагрузка на GPU. Для начала используйте 1/16 и 1 spp. Системная кнопка Назад возвращает гибридный RT."
+                    } else {
+                        "Высокая нагрузка на GPU. Возможны рывки и нагрев даже на профиле «Баланс». Замеры К3.015 доступны по удержанию."
+                    };
+                    for line in wrap(message, columns) {
                         rows.push(Row::new(&line, String::new(), Ignore));
                     }
                 }
@@ -1189,9 +1273,8 @@ impl Navigation {
             let action = match c {
                 Reset | ResetSky | ResetUi | ResetLocal | ResetLight | Poco => Open(Confirm(c)),
                 Target | Priority | Sensitivity | Shadows | Azimuth | Radius | Setting(10..=13)
-                | Scale | CursorSize | CursorLabels | RayQuality | RayShadow | ParticleQuality => {
-                    Open(Pick(c))
-                }
+                | Scale | CursorSize | CursorLabels | RayQuality | RayShadow | ParticleQuality
+                | PtResolution | PtSamples | PtBounces | PtLimit => Open(Pick(c)),
                 _ => Apply(c),
             };
             let mut row = Row::new(c.name(), state.value(c), action);

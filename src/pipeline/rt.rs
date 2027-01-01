@@ -37,6 +37,83 @@ impl Options {
 }
 
 #[derive(Default)]
+pub(super) struct Geometry {
+    buffer: vk::Buffer,
+    memory: vk::DeviceMemory,
+    static_geometry: Option<(usize, usize)>,
+    pub ready: bool,
+    pub bytes: u64,
+}
+
+impl Geometry {
+    pub fn setup(
+        &mut self,
+        device: &Device,
+        types: &vk::PhysicalDeviceMemoryProperties,
+    ) -> Result<()> {
+        unsafe {
+            self.buffer = device.create_buffer(
+                &vk::BufferCreateInfo::default()
+                    .size(BUFFER)
+                    .usage(vk::BufferUsageFlags::STORAGE_BUFFER),
+                None,
+            )?;
+            let req = device.get_buffer_memory_requirements(self.buffer);
+            self.memory = allocate(
+                device,
+                &types,
+                req,
+                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+            )?;
+            device.bind_buffer_memory(self.buffer, self.memory, 0)?;
+            self.bytes = req.size;
+        }
+        Ok(())
+    }
+
+    pub fn info(&self) -> vk::DescriptorBufferInfo {
+        vk::DescriptorBufferInfo::default()
+            .buffer(self.buffer)
+            .range(BUFFER)
+    }
+
+    pub fn upload(&mut self, device: &Device, geometry: (&[Node], usize)) -> Result<()> {
+        let (nodes, fixed) = geometry;
+        self.ready = false;
+        if fixed == 0 || fixed > nodes.len() || nodes.len() > CAPACITY {
+            return Ok(());
+        }
+        let fingerprint = (nodes.as_ptr() as usize, fixed);
+        unsafe {
+            let ptr = device
+                .map_memory(self.memory, 0, BUFFER, vk::MemoryMapFlags::empty())?
+                .cast::<Node>();
+            if self.static_geometry != Some(fingerprint) {
+                std::ptr::copy_nonoverlapping(nodes.as_ptr(), ptr, fixed);
+                self.static_geometry = Some(fingerprint);
+            } else {
+                ptr.write(nodes[0]);
+            }
+            std::ptr::copy_nonoverlapping(
+                nodes[fixed..].as_ptr(),
+                ptr.add(fixed),
+                nodes.len() - fixed,
+            );
+            device.unmap_memory(self.memory);
+        }
+        self.ready = true;
+        Ok(())
+    }
+
+    pub fn destroy(&self, device: &Device) {
+        unsafe {
+            device.destroy_buffer(self.buffer, None);
+            device.free_memory(self.memory, None);
+        }
+    }
+}
+
+#[derive(Default)]
 pub(super) struct Rays {
     surfaces: [Target; 3],
     depth: Target,
@@ -47,13 +124,10 @@ pub(super) struct Rays {
     set: vk::DescriptorSet,
     set_layout: vk::DescriptorSetLayout,
     layout: vk::PipelineLayout,
-    buffer: vk::Buffer,
-    memory: vk::DeviceMemory,
+    geom: Geometry,
     pass: vk::RenderPass,
     frame: vk::Framebuffer,
     pipeline: vk::Pipeline,
-    static_geometry: Option<(usize, usize)>,
-    pub ready: bool,
     pub prepare: std::time::Duration,
     pub upload_time: std::time::Duration,
 }
@@ -94,21 +168,8 @@ impl Rays {
                 self.bytes += target.setup(device, &types, extent, true)?;
             }
             self.bytes += self.depth.setup(device, &types, extent, false)?;
-            self.buffer = device.create_buffer(
-                &vk::BufferCreateInfo::default()
-                    .size(BUFFER)
-                    .usage(vk::BufferUsageFlags::STORAGE_BUFFER),
-                None,
-            )?;
-            let req = device.get_buffer_memory_requirements(self.buffer);
-            self.memory = allocate(
-                device,
-                &types,
-                req,
-                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
-            )?;
-            device.bind_buffer_memory(self.buffer, self.memory, 0)?;
-            self.bytes += req.size;
+            self.geom.setup(device, &types)?;
+            self.bytes += self.geom.bytes;
             self.sampler = device.create_sampler(&vk::SamplerCreateInfo::default(), None)?;
             let bindings = [vk::DescriptorSetLayoutBinding::default()
                 .binding(0)
@@ -142,9 +203,7 @@ impl Rays {
                     .descriptor_pool(self.pool)
                     .set_layouts(&[self.set_layout]),
             )?[0];
-            let buffer = [vk::DescriptorBufferInfo::default()
-                .buffer(self.buffer)
-                .range(BUFFER)];
+            let buffer = [self.geom.info()];
             device.update_descriptor_sets(
                 &[vk::WriteDescriptorSet::default()
                     .dst_set(self.set)
@@ -171,32 +230,9 @@ impl Rays {
     }
 
     pub fn upload(&mut self, device: &Device, geometry: (&[Node], usize)) -> Result<()> {
-        let (nodes, fixed) = geometry;
-        self.ready = false;
-        if fixed == 0 || fixed > nodes.len() || nodes.len() > CAPACITY {
-            return Ok(());
-        }
-        let time = std::time::Instant::now();
-        let fingerprint = (nodes.as_ptr() as usize, fixed);
-        unsafe {
-            let ptr = device
-                .map_memory(self.memory, 0, BUFFER, vk::MemoryMapFlags::empty())?
-                .cast::<Node>();
-            if self.static_geometry != Some(fingerprint) {
-                std::ptr::copy_nonoverlapping(nodes.as_ptr(), ptr, fixed);
-                self.static_geometry = Some(fingerprint);
-            } else {
-                ptr.write(nodes[0]);
-            }
-            std::ptr::copy_nonoverlapping(
-                nodes[fixed..].as_ptr(),
-                ptr.add(fixed),
-                nodes.len() - fixed,
-            );
-            device.unmap_memory(self.memory);
-        }
-        self.upload_time = time.elapsed();
-        self.ready = true;
+        let start = std::time::Instant::now();
+        self.geom.upload(device, geometry)?;
+        self.upload_time = start.elapsed();
         Ok(())
     }
 
@@ -209,7 +245,7 @@ impl Rays {
         options: Options,
         feet_y: f32,
     ) {
-        if !self.ready {
+        if !self.geom.ready {
             return;
         }
         let mut view = *view;
@@ -262,8 +298,7 @@ impl Rays {
             device.destroy_descriptor_pool(self.pool, None);
             device.destroy_descriptor_set_layout(self.set_layout, None);
             device.destroy_sampler(self.sampler, None);
-            device.destroy_buffer(self.buffer, None);
-            device.free_memory(self.memory, None);
+            self.geom.destroy(device);
             for target in &self.surfaces {
                 target.destroy(device);
             }
