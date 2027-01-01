@@ -3,6 +3,7 @@ mod atmosphere;
 mod benchmark;
 mod dialog;
 mod gait_replay;
+mod gi_replay;
 mod input;
 mod level;
 mod metrics;
@@ -331,6 +332,7 @@ impl Game {
                     | Choice::Sequence
                     | Choice::Long60
                     | Choice::WallReplay
+                    | Choice::GiReplay
                     | Choice::GaitReplay),
                 ) if self.scene.mode == scene::Mode::K3 => {
                     let mut bench = benchmark::Benchmark::new(&self.level, self.player.aspect);
@@ -350,6 +352,9 @@ impl Game {
                             ),
                             self.monitor.shadows(),
                         );
+                        self.inspection = None;
+                    } else if key == Choice::GiReplay {
+                        bench.cubes(&self.level, self.player.aspect);
                         self.inspection = None;
                     } else if key == Choice::WallReplay {
                         bench.walls(&self.level, self.player.aspect, self.monitor.shadows());
@@ -871,7 +876,11 @@ impl Game {
             self.player.camera(&self.level);
             self.renderer = Some(renderer);
         }
-        let inspect = self.inspection.is_some() && self.benchmark.is_none();
+        let cubes = self
+            .benchmark
+            .as_ref()
+            .is_some_and(benchmark::Benchmark::is_cubes);
+        let inspect = cubes || (self.inspection.is_some() && self.benchmark.is_none());
         let now = Instant::now();
         let replay = self
             .benchmark
@@ -946,8 +955,17 @@ impl Game {
                 .add_particles(self.particles.build(pose, particle_options), overlay.len());
         }
         self.scene.add_overlay(overlay);
-        let (pbr, normals, effects) = self.material_selection();
-        let rays = if mode == scene::Mode::K3 && pbr && live_settings {
+        let (pbr, normals, effects) = if cubes {
+            (true, true, 15)
+        } else {
+            self.material_selection()
+        };
+        let rays = if cubes {
+            pipeline::rt::Options {
+                power: [4, 0, 4],
+                quality: 1,
+            }
+        } else if mode == scene::Mode::K3 && pbr && live_settings {
             self.monitor.ray_effects()
         } else {
             Default::default()
@@ -962,21 +980,30 @@ impl Game {
             weather.moving && !self.monitor.menu && mode == scene::Mode::K3 && weather.enabled,
         );
         let renderer = self.renderer.as_mut().unwrap();
-        renderer.atmosphere(if mode == scene::Mode::K3 {
+        renderer.atmosphere(if cubes {
+            atmosphere::Atmosphere::default().control(0.125)
+        } else if mode == scene::Mode::K3 {
             weather.control(phase)
         } else {
             None
         });
-        renderer.reflection(self.monitor.reflection());
+        renderer.reflection(if cubes { 0 } else { self.monitor.reflection() });
         renderer.ray_effects(rays);
-        let strengths = if mode == scene::Mode::K3 && pbr {
+        let strengths = if mode == scene::Mode::K3 && pbr && !cubes {
             self.monitor.indirect()
         } else {
             [0; 2]
         };
         renderer.indirect(strengths, &self.level, (!inspect).then_some(pose), rig);
         renderer.materials(mode == scene::Mode::K3 && pbr, normals, effects);
-        renderer.lighting(shadows, self.monitor.sun);
+        renderer.lighting(
+            shadows,
+            if cubes {
+                sun::Sun::default()
+            } else {
+                self.monitor.sun
+            },
+        );
         renderer.temporal(options.temporal && !reduced && !self.monitor.menu);
         let checking = self.benchmark.as_ref().is_some_and(|b| b.check.is_some());
         renderer.measure(checking);
@@ -1941,4 +1968,21 @@ fn gait_replay_starts_from_tests_and_preserves_live_player() {
     assert!(game.bench_result.contains(gait_replay::ID));
     assert_eq!(settings, game.monitor.movement());
     assert_eq!(pose, game.player.pose);
+}
+
+#[test]
+fn cube_replay_switches_to_fixed_route_without_changing_live_settings() {
+    let now = Instant::now();
+    let mut game = Game::with_ids(1, 1, 1);
+    game.change(Event::Window(true));
+    game.change(Event::Resume);
+    let saved = game.monitor.ray_effects();
+    let position = game.player.pose.feet;
+    game.enter_menu();
+    game.tap_item(Choice::GiReplay, now);
+    let b = game.benchmark.as_ref().unwrap();
+    assert!(b.is_cubes());
+    assert_eq!(b.mode(), sun::Shadows::Eco);
+    assert_eq!(game.player.pose.feet, position);
+    assert_eq!(game.monitor.ray_effects(), saved);
 }

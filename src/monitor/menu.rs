@@ -49,6 +49,7 @@ pub enum Choice {
     Inspect,
     Steel,
     Long60,
+    GiReplay,
     WallReplay,
     GaitReplay,
     Workshop,
@@ -141,7 +142,7 @@ const ROOTS: [Page; 6] = [
     Tests,
     Page::Diagnostics,
 ];
-pub(crate) const TESTS: [Choice; 9] = [
+pub(crate) const TESTS: [Choice; 10] = [
     Benchmark,
     MaterialTest,
     Verify,
@@ -149,6 +150,7 @@ pub(crate) const TESTS: [Choice; 9] = [
     Sequence,
     Endurance,
     Long60,
+    GiReplay,
     WallReplay,
     GaitReplay,
 ];
@@ -278,6 +280,7 @@ impl Choice {
             Sequence => "60 FPS и 10 мин",
             Endurance => "Адаптация",
             Long60 => "POCO F3 60 · 10 мин",
+            GiReplay => "GI у кубов",
             WallReplay => "Стены со старта",
             GaitReplay => "Походка",
             Last => "Последний тест",
@@ -303,6 +306,7 @@ impl Choice {
             Sequence => "test-sequence.txt",
             Endurance => "test-adaptive.txt",
             Long60 => "test-long.txt",
+            GiReplay => "test-gi-cubes.txt",
             WallReplay => "test-walls-start.txt",
             GaitReplay => "test-gait.txt",
             _ => unreachable!(),
@@ -316,7 +320,7 @@ impl Choice {
             Quick => "32 с",
             Sequence => "12 мин 13 с",
             Endurance | Long60 => "10 мин",
-            WallReplay | GaitReplay => "8 с",
+            WallReplay | GaitReplay | GiReplay => "8 с",
             _ => "",
         }
     }
@@ -1040,7 +1044,7 @@ impl Navigation {
                 }
             }
             Tests => {
-                for c in [WallReplay, GaitReplay] {
+                for c in [WallReplay, GaitReplay, GiReplay] {
                     let mut row = Row::new(c.name(), c.duration().into(), Apply(c));
                     row.enabled = state.mode == Mode::K3;
                     rows.push(row);
@@ -1052,7 +1056,8 @@ impl Navigation {
             }
             Page::TestGroup(long) => {
                 for (i, &c) in TESTS.iter().enumerate() {
-                    if matches!(c, WallReplay | GaitReplay) || long != Self::long_test(c) {
+                    if matches!(c, WallReplay | GaitReplay | GiReplay) || long != Self::long_test(c)
+                    {
                         continue;
                     }
                     let status = if self.summaries[i].is_empty() {

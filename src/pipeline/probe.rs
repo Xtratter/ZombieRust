@@ -11,6 +11,7 @@ use ash::{Device, Entry, Instance};
 use glam::{Mat4, Vec2, Vec3, vec2, vec3};
 pub(super) mod cluster;
 mod daylight;
+mod gi;
 mod lighting;
 mod movement;
 mod particles;

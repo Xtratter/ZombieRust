@@ -233,7 +233,9 @@ vec3 shadeMaterial(vec3 paint, vec3 normal, vec3 toEye, float visible, float fog
     vec4 rayDiffuse=vec4(0);
     vec4 rayReflection=vec4(0);
     if((effects&267911168u)!=0u) {
-        resolveRays(normal,rayDiffuse,rayReflection);
+        vec3 audit;
+        resolveRays(normal,rayDiffuse,rayReflection,audit);
+        if((effects&1610612736u)!=0u) return audit;
         ambient += (albedo*(1.0-metal))*rayDiffuse.rgb*(float((effects>>25u)&7u)*0.25);
         ambient *= 1.0-0.64*rayDiffuse.a*(float((effects>>19u)&7u)*0.25);
     }

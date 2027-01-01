@@ -41,8 +41,14 @@ pub struct Benchmark {
     stages: [Duration; 5],
     last_frame: Option<Instant>,
     raster_only: Option<Shadows>,
-    walls: bool,
+    fixed_replay: Option<FixedReplay>,
     gait: Option<crate::gait_replay::Tape>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FixedReplay {
+    Walls,
+    Cubes,
 }
 
 // Один и тот же 15-секундный маршрут на каждом режиме. Игровой персонаж
@@ -105,7 +111,7 @@ impl Benchmark {
             stages: [Duration::ZERO; 5],
             last_frame: None,
             raster_only: None,
-            walls: false,
+            fixed_replay: None,
             gait: None,
         }
     }
@@ -114,7 +120,7 @@ impl Benchmark {
         self.poses = (0..=crate::wall_replay::TICKS)
             .map(|t| crate::wall_replay::pose(level, aspect, t as f32))
             .collect();
-        self.walls = true;
+        self.fixed_replay = Some(FixedReplay::Walls);
         self.current = mode;
         self.duration = Duration::from_secs_f32(crate::wall_replay::TICKS as f32 / 60.);
         self.report = format!(
@@ -124,13 +130,31 @@ impl Benchmark {
         );
     }
 
+    pub fn cubes(&mut self, level: &Level, aspect: f32) {
+        use crate::gi_replay;
+        self.poses = (0..=gi_replay::TICKS)
+            .map(|t| gi_replay::pose(level, aspect, t as f32))
+            .collect();
+        self.fixed_replay = Some(FixedReplay::Cubes);
+        self.current = Shadows::Eco;
+        self.duration = Duration::from_secs_f32(gi_replay::TICKS as f32 / 60.);
+        self.report = format!(
+            "{} / PBR / fixed light / GI and AO Balance / fixed camera path\n",
+            gi_replay::ID
+        );
+    }
+
+    pub fn is_cubes(&self) -> bool {
+        self.fixed_replay == Some(FixedReplay::Cubes)
+    }
+
     #[cfg(test)]
     pub fn is_walls(&self) -> bool {
-        self.walls
+        self.fixed_replay == Some(FixedReplay::Walls)
     }
 
     pub fn is_replay(&self) -> bool {
-        self.walls || self.gait.is_some()
+        self.fixed_replay.is_some() || self.gait.is_some()
     }
 
     pub fn gait(&mut self, tape: crate::gait_replay::Tape, mode: Shadows) {
@@ -276,13 +300,11 @@ impl Benchmark {
         if let Some(tape) = &self.gait {
             return tape.pose(tick as f32);
         }
-        if self.walls {
-            let frame = tick.min(crate::wall_replay::TICKS as f64);
+        if self.fixed_replay.is_some() {
+            let last = self.poses.len() - 1;
+            let frame = tick.min(last as f64);
             let i = frame as usize;
-            return self.poses[i].interpolate(
-                self.poses[(i + 1).min(crate::wall_replay::TICKS)],
-                frame.fract() as f32,
-            );
+            return self.poses[i].interpolate(self.poses[(i + 1).min(last)], frame.fract() as f32);
         }
         let index = tick as usize % TICKS;
         if matches!(index, 119 | 359 | 479 | 659 | 779 | 899) {

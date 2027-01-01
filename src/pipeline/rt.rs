@@ -17,6 +17,10 @@ impl Options {
         self.power != [0; 3]
     }
     pub fn divider(self) -> u32 {
+        #[cfg(test)]
+        if self.quality == 3 {
+            return 1;
+        }
         [5, 4, 3][usize::from(self.quality.min(2))]
     }
     pub(super) fn shader_bits(self) -> u32 {

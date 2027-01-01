@@ -13,7 +13,8 @@ vec3 decodeOct(vec2 p) {
     return normalize(n);
 }
 
-void resolveRays(vec3 normal, out vec4 diffuse, out vec4 reflection) {
+void resolveRays(vec3 normal, out vec4 diffuse, out vec4 reflection, out vec3 audit) {
+    audit=vec3(0);
     diffuse=vec4(0);
     reflection=vec4(0);
     float depth=length(world-eye);
@@ -44,6 +45,28 @@ void resolveRays(vec3 normal, out vec4 diffuse, out vec4 reflection) {
             reflection+=vec4(value.rgb*value.a,value.a)*weight;
         }
         amount+=weight;
+    }
+    if(amount<0.00001 && useDiffuse) {
+        // Ближайший совместимый отсчёт за пределами исходной четвёрки.
+        // Сохраняем исходный свет, если на сходной поверхности ничего нет.
+        const ivec2 ring[8]=ivec2[8](
+            ivec2(-1,0),ivec2(-1,1),ivec2(2,0),ivec2(2,1),
+            ivec2(0,-1),ivec2(1,-1),ivec2(0,2),ivec2(1,2));
+        for(int i=0;i<8;i++) {
+            ivec2 p=clamp(base+ring[i],ivec2(0),size-1);
+            vec4 guide=texelFetch(rtGuide,p,0);
+            float w=bilateralWeight(0.25,normal,depth,surface,decodeOct(guide.yz),guide.x,uint(guide.w));
+            if(w<=0.0) continue;
+            diffuse+=texelFetch(rtDiffuse,p,0)*w;
+            amount+=w;
+        }
+    }
+    if((effects&1610612736u)!=0u) {
+        ivec2 nearest=clamp(ivec2(floor(position+0.5)),ivec2(0),size-1);
+        uint kind=(effects>>29u)&3u;
+        if(kind==1u) audit=texelFetch(rtDiffuse,nearest,0).rgb*5.0;
+        if(kind==2u) audit=vec3(amount, texelFetch(rtReflect,nearest,0).g, float(amount<0.00001));
+        if(kind==3u && amount>0.00001) audit=diffuse.rgb/amount*5.0;
     }
     if(amount>0.00001) {
         diffuse/=amount;

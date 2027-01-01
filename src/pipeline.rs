@@ -66,6 +66,12 @@ pub struct Graphics {
     audit_walls: bool,
     #[cfg(test)]
     freeze_ray_seed: bool,
+    #[cfg(test)]
+    audit_gi: u32,
+    #[cfg(test)]
+    gi_probe_samples: u32,
+    #[cfg(test)]
+    gi_probe_legacy: bool,
     pub reflection: u8,
     pub bounce: u8,
     pub contact: u8,
@@ -154,7 +160,11 @@ impl Graphics {
             0
         };
         #[cfg(test)]
-        let audit = if self.audit_walls { 1 << 31 } else { 0 };
+        let audit = if self.audit_walls {
+            1 << 31
+        } else {
+            self.audit_gi << 29
+        };
         #[cfg(not(test))]
         let audit = 0;
         audit
@@ -608,9 +618,13 @@ impl Graphics {
                 && let Some(rays) = &self.rt
             {
                 let mut rt_view = data;
+                rt_view.map[3] = 0.;
                 #[cfg(test)]
-                if self.freeze_ray_seed {
-                    rt_view.map[2] = -1.;
+                {
+                    rt_view.map[2] = -f32::from(
+                        u8::from(self.freeze_ray_seed) | (u8::from(self.gi_probe_legacy) << 1),
+                    );
+                    rt_view.map[3] = self.gi_probe_samples as f32;
                 }
                 if let Some(control) = self.atmosphere {
                     rt_view.camera[3] = control;
