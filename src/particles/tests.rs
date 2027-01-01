@@ -84,6 +84,9 @@ fn dust_contacts_respect_ground_speed_surface_and_pose() {
         knee_out: 0.13,
         hip_span: 0.115,
         lateral_guard: false,
+        upper: Default::default(),
+        pelvis_y: None,
+        follow: 0.,
     };
     let recent = pos - Vec3::Z * 0.06;
     fx.tick(

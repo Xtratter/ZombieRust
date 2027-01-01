@@ -23,7 +23,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: &str = "0.3.15-K3 #019C";
+const VERSION: &str = "0.3.16-K3 #020";
 
 #[derive(Default)]
 struct Rate {
@@ -405,6 +405,7 @@ impl Monitor {
                     Choice::PtSamples => self.settings.pt.samples = value as u8,
                     Choice::PtBounces => self.settings.pt.bounces = value as u8,
                     Choice::PtLimit => self.settings.pt.limit = value as u8,
+                    Choice::BodyPower => self.settings.movement.body_power = value as u8 + 1,
                     Choice::ParticleQuality => self.settings.particles.quality = value,
                     Choice::Setting(10) => self.settings.size = value,
                     Choice::Setting(11) => self.settings.opacity = value,
@@ -490,6 +491,7 @@ impl Monitor {
             Choice::Effect(bit) => self.settings.effects ^= bit,
             Choice::Gait => self.settings.movement.gait ^= true,
             Choice::FootPlacement => self.settings.movement.feet ^= true,
+            Choice::BodyMotion => self.settings.movement.body ^= true,
             Choice::Bounce => self.settings.bounce.enabled ^= true,
             Choice::Contact => self.settings.contact.enabled ^= true,
             Choice::BouncePower => adjust(&mut self.settings.bounce.power, 1, 4),
@@ -1049,7 +1051,7 @@ impl Monitor {
         use Choice::*;
         let (page, section) = match key {
             Close => return vec![Action::Close],
-            Gait | FootPlacement => (Page::Game, Some(Page::Movement)),
+            Gait | FootPlacement | BodyMotion | BodyPower => (Page::Game, Some(Page::Movement)),
             Cursor | CursorSize | CursorLabels => (Page::Interface, Some(Page::Aim)),
             View | Brake | Inspect | Steel | Workshop => (Page::Game, None),
             Setting(_) | Scale | Inertia | Reset | ResetUi => (Page::Interface, None),
@@ -1105,7 +1107,7 @@ impl Monitor {
             }
             Target | Priority | Sensitivity | Shadows | Azimuth | Radius | Scale
             | Setting(10..=13) | CursorSize | CursorLabels | RayQuality | RayShadow
-            | ParticleQuality | PtResolution | PtSamples | PtBounces | PtLimit => {
+            | ParticleQuality | PtResolution | PtSamples | PtBounces | PtLimit | BodyPower => {
                 let state = self.state();
                 let index = (state.selected(key) + 1) % state.options(key).len();
                 path.push(Open(Page::Pick(key)));

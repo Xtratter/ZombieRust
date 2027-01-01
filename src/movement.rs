@@ -4,8 +4,13 @@ use crate::{
     sim::{DT, Player, Pose, STAND},
 };
 #[cfg(test)]
+mod body_check;
+#[cfg(test)]
 mod check;
 mod parts;
+#[cfg(test)]
+pub(crate) mod route;
+pub(crate) mod upper;
 
 use glam::{Quat, Vec2, Vec3, Vec3Swizzles, vec3};
 
@@ -17,10 +22,23 @@ const LEG: f32 = 0.398;
 const UP: f32 = 0.18;
 const DOWN: f32 = 0.19;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Options {
     pub gait: bool,
     pub feet: bool,
+    pub body: bool,
+    pub body_power: u8,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            gait: false,
+            feet: false,
+            body: false,
+            body_power: 2,
+        }
+    }
 }
 
 impl Options {
@@ -28,9 +46,17 @@ impl Options {
     pub const ON: Self = Self {
         gait: true,
         feet: true,
+        body: false,
+        body_power: 2,
     };
+    #[cfg(test)]
+    pub(crate) const WITH_BODY: Self = Self {
+        body: true,
+        ..Self::ON
+    };
+
     pub fn enabled(self) -> bool {
-        self.gait || self.feet
+        self.gait || self.feet || self.body
     }
 }
 
@@ -66,6 +92,9 @@ pub struct Rig {
     pub knee_out: f32,
     pub hip_span: f32,
     pub lateral_guard: bool,
+    pub(crate) upper: upper::Upper,
+    pub(crate) pelvis_y: Option<f32>,
+    pub(crate) follow: f32,
 }
 
 fn sideways(yaw: f32) -> Vec3 {
@@ -235,6 +264,7 @@ pub struct Animator {
     options: Options,
     previous_speed: f32,
     visual_ground: Option<f32>,
+    body_velocity: Vec3,
 }
 
 impl Animator {
@@ -255,7 +285,7 @@ impl Animator {
         options: Options,
         reset: bool,
     ) {
-        if !options.enabled() {
+        if !options.enabled() && !self.body_fading() {
             if self.current.is_some() {
                 self.reset();
             }
@@ -263,7 +293,8 @@ impl Animator {
         }
         let mut pose = p.pose;
         let delta = pose.feet - old.feet;
-        if reset || options != self.options || delta.length_squared() > 0.6 * 0.6 {
+        let discontinuity = reset || delta.length_squared() > 0.6 * 0.6;
+        if discontinuity || options.gait != self.options.gait || options.feet != self.options.feet {
             self.reset();
         }
         self.options = options;
@@ -289,6 +320,9 @@ impl Animator {
             knee_out: if options.gait { 0.13 } else { 0. },
             hip_span: 0.115,
             lateral_guard: false,
+            upper: upper::Upper::default(),
+            pelvis_y: None,
+            follow: 0.,
         });
         self.previous = Some(rig);
         // Коллизия может присесть на один такт у ступени. Размеры меша
@@ -320,8 +354,35 @@ impl Animator {
             0.
         };
         rig.hip_drop += self.compression;
-        rig.knee_out += (0.13 * f32::from(options.gait) - rig.knee_out) * 0.16;
-        rig.hip_span += (0.115 - rig.hip_span) * 0.20;
+        let velocity = if discontinuity {
+            Vec3::ZERO
+        } else {
+            delta.with_y(0.) / DT
+        };
+        let cadence_blend =
+            ((velocity.length() - 2.5) / 4.2).clamp(0., 1.) * f32::from(options.gait);
+        if options.gait {
+            rig.follow += (cadence_blend * 0.52 - rig.follow) * 0.20;
+            rig.hip_drop += rig.follow * 0.13;
+            // Подготавливаем сгибание до спуска передней стопы с края.
+            if p.grounded && pose.feet.y > 0.075 && (0.18..2.5).contains(&velocity.length()) {
+                let ahead = pose.feet + velocity * 0.16;
+                if let Some((floor, _)) = top(level, ahead.xz(), pose.feet.y + UP) {
+                    rig.hip_drop += (pose.feet.y - floor).clamp(0., 0.17) * 0.40;
+                }
+            }
+            let target = pose.feet.y - rig.hip_drop;
+            let flight = if !p.grounded && p.velocity.y.abs() > 0.35 {
+                delta.y
+            } else {
+                0.
+            };
+            let last = rig.pelvis_y.map_or(target, |last| last + flight);
+            rig.pelvis_y = Some(last + (target - last).clamp(-0.043, 0.030));
+        }
+        let knee_target = (0.13 + 0.18 * cadence_blend) * f32::from(options.gait);
+        rig.knee_out += (knee_target - rig.knee_out) * 0.16;
+        rig.hip_span += (0.115 + 0.009 * cadence_blend - rig.hip_span) * 0.20;
         let mut planting = [false; 2];
         if !p.grounded {
             self.swing = [None; 2];
@@ -345,7 +406,7 @@ impl Animator {
                 planting = self.walk(level, pose, delta, (pose.yaw - old.yaw).abs(), &mut rig);
             }
         } else {
-            rig.feet = [0, 1].map(|i| rest(level, neutral(pose, i), pose.yaw, true));
+            rig.feet = [0, 1].map(|i| rest(level, neutral(pose, i), pose.yaw, options.feet));
         }
         let phase = self
             .swing
@@ -367,6 +428,33 @@ impl Animator {
                 }
             }
         }
+        if options.gait {
+            rig.pelvis_y = Some(rig.pelvis(pose).y);
+        }
+        let acceleration = if fresh {
+            Vec3::ZERO
+        } else {
+            (velocity - self.body_velocity) / DT
+        };
+        self.body_velocity = velocity;
+        let turn = if discontinuity {
+            0.
+        } else {
+            pose.yaw - old.yaw
+        };
+        let turn = turn.sin().atan2(turn.cos()).clamp(-0.26, 0.26);
+        let power = if options.body {
+            f32::from(options.body_power) * 0.25
+        } else {
+            0.
+        };
+        rig.upper = rig.upper.tick(
+            rig,
+            pose,
+            (velocity, acceleration, turn),
+            self.compression,
+            power,
+        );
         if fresh || reset {
             self.previous = Some(rig);
         }
@@ -524,7 +612,14 @@ impl Animator {
             if rig.lateral_guard && phase > 0.40 {
                 let axis = sideways(pose.yaw) * sign(i);
                 let separation = (goal - previous[1 - i].sole).dot(axis);
-                goal += axis * (0.228 - separation).max(0.) * ((phase - 0.40) / 0.28).min(1.);
+                // На диагонали часть поправки идёт вдоль пути, сохраняя
+                // минимальную ширину по корпусу без лишнего бокового выноса.
+                let along = direction * axis.dot(direction).signum();
+                let diagonal = (1. - local.x.abs() / speed.max(0.1)) * 1.5;
+                let correction = axis.lerp(along, diagonal.clamp(0., 0.53));
+                goal += correction
+                    * ((0.228 - separation).max(0.) / correction.dot(axis).max(0.45))
+                    * ((phase - 0.40) / 0.28).min(1.);
             }
             let target = contact(level, goal, pose.yaw, self.options.feet);
             if swing.elapsed <= DT {
@@ -554,6 +649,10 @@ impl Animator {
             let max_motion = 0.040 + 1.52 * speed * DT;
             let intended = (foot.sole - previous[i].sole).clamp_length_max(max_motion);
             foot.sole = previous[i].sole + intended;
+            if !gait.running && pose.feet.y > 0.075 {
+                let descent = 0.034 + speed * DT * 0.38;
+                foot.sole.y = foot.sole.y.max(previous[i].sole.y - descent);
+            }
             foot.rotation = previous[i].rotation.slerp(foot.rotation, 0.50);
             restrict_swing(&mut foot, pose, i, 0.027 + speed * DT * 0.55);
             clear_foot(level, &mut foot, pose.feet.y + UP);
@@ -588,6 +687,10 @@ impl Animator {
             rig.feet[i] = foot;
         }
         plant
+    }
+
+    pub fn body_fading(&self) -> bool {
+        self.current.is_some_and(|r| r.upper.weight > 0.)
     }
 
     pub fn sample(&self, level: &Level, pose: Pose, alpha: f32) -> Option<Rig> {
@@ -628,6 +731,12 @@ pub(crate) fn sample_pair(
         knee_out: old.knee_out + (now.knee_out - old.knee_out) * alpha,
         hip_span: old.hip_span + (now.hip_span - old.hip_span) * alpha,
         lateral_guard: old.lateral_guard && now.lateral_guard,
+        upper: old.upper.mix(now.upper, alpha),
+        pelvis_y: match (old.pelvis_y, now.pelvis_y) {
+            (Some(a), Some(b)) => Some(a + (b - a) * alpha),
+            (_, b) => b,
+        },
+        follow: old.follow + (now.follow - old.follow) * alpha,
     };
     if options.gait {
         if alpha < 0.999 {
@@ -742,6 +851,8 @@ impl Rig {
         let ankles = self.feet.map(|foot| foot.ankle(self.height));
         let mut center = (pose.feet + right * self.sway).xz();
         let centers = [ankles[0].xz() + hips.xz(), ankles[1].xz() - hips.xz()];
+        let midpoint = (centers[0] + centers[1]) * 0.5;
+        center += (midpoint - center).clamp_length_max(0.29) * self.follow;
         let limit = (2. * LEG - 0.025) * scale;
         let radius = limit * 0.82;
         // Выбираем центр в области досягаемости обеих опор. Горизонтальная
@@ -766,7 +877,7 @@ impl Rig {
             highest = highest.min(ankles[i].y + vertical);
             lowest = lowest.max(ankles[i].y - vertical);
         }
-        let wanted = pose.feet.y + HIP * scale - self.hip_drop;
+        let wanted = self.pelvis_y.unwrap_or(pose.feet.y - self.hip_drop) + HIP * scale;
         let y = wanted.min(highest).max(lowest.min(highest));
         vec3(center.x, y - HIP * scale, center.y)
     }
@@ -818,7 +929,11 @@ mod tests {
                 let mut peak_extension = 0.0_f32;
                 let mut knee_tick = 0;
                 let mut steps = 0;
-                for hz in [30, 60, 120] {
+                for (hz, options) in [30, 60, 120].into_iter().flat_map(|hz| {
+                    [Options::ON, Options::WITH_BODY]
+                        .into_iter()
+                        .map(move |options| (hz, options))
+                }) {
                     let mut motion = Animator::default();
                     let mut clock = Clock::default();
                     let mut p = scenarios::spawn(&level, case);
@@ -834,7 +949,7 @@ mod tests {
                             last_pose = p.pose;
                             let vy = p.velocity.y;
                             p.step(&level, scenarios::command(case, tick));
-                            motion.step(&level, last_pose, vy, &p, Options::ON, false);
+                            motion.step(&level, last_pose, vy, &p, options, false);
                             sum = scenarios::trace(sum, &p);
                             let rig = motion.sample(&level, p.pose, 1.).unwrap();
                             if !p.grounded {
@@ -846,7 +961,7 @@ mod tests {
                                         peak_slip =
                                             peak_slip.max(a.sole.xz().distance(b.sole.xz()));
                                     }
-                                    if !a.planted && b.planted && hz == 60 {
+                                    if !a.planted && b.planted && hz == 60 && !options.body {
                                         steps += 1;
                                     }
                                 }
@@ -888,6 +1003,7 @@ mod tests {
                     }
                     assert_eq!(clock.tick, 420);
                     assert_eq!(sum, trace, "{profile:?} {name} {hz}Hz");
+                    assert_eq!(last.unwrap().upper.weight > 0., options.body);
                 }
                 println!(
                     "{profile:?} {name}: trace {trace:016x} steps {steps} slip {:.3}mm ground {:.3}mm knee {:.3}mm tick {knee_tick} reach {:.3}mm",

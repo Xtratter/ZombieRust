@@ -50,8 +50,11 @@ pub(crate) struct Tape {
 }
 
 impl Tape {
-    pub fn build(level: &Level, aspect: f32, profile: Profile, feet: bool) -> Self {
-        let options = Options { gait: true, feet };
+    pub fn build(level: &Level, aspect: f32, profile: Profile, options: Options) -> Self {
+        let options = Options {
+            gait: true,
+            ..options
+        };
         let mut p = origin(level, aspect);
         p.profile = profile;
         let mut anim = Animator::default();
@@ -76,7 +79,7 @@ impl Tape {
         let status = format!(
             "{ID} / 60 Hz simulation / {} s\nПодстройка стоп {}\nДистанция {distance:.3} м / постановок {steps}\n",
             TICKS as f32 * DT,
-            if feet { "вкл." } else { "выкл." }
+            if options.feet { "вкл." } else { "выкл." }
         );
         Self {
             frames,

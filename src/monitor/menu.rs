@@ -76,6 +76,8 @@ pub enum Choice {
     Bounce,
     Gait,
     FootPlacement,
+    BodyMotion,
+    BodyPower,
     BouncePower,
     Contact,
     ContactPower,
@@ -271,6 +273,8 @@ impl Choice {
             Bounce => "Отражённый свет",
             Gait => "Походка",
             FootPlacement => "Подстройка стоп",
+            BodyMotion => "Корпус и руки",
+            BodyPower => "Амплитуда корпуса и рук",
             BouncePower => "Сила света",
             Contact => "Контактное затенение",
             ContactPower => "Сила контакта",
@@ -395,6 +399,8 @@ impl Choice {
                 | Bounce
                 | Gait
                 | FootPlacement
+                | BodyMotion
+                | BodyPower
                 | BouncePower
                 | Contact
                 | ContactPower
@@ -455,6 +461,7 @@ impl State {
             RayQuality => &["Экономичный 1/5", "Баланс 1/4", "Детальный 1/3"],
             CursorLabels => &["Выкл.", "Только образцы", "Все поверхности"],
             PtSamples => &["1 spp", "2 spp"],
+            BodyPower => &["25%", "50%", "75%", "100%"],
             PtBounces => &["1", "2", "3"],
             PtLimit => &["8 spp", "32 spp", "64 spp"],
             Setting(10) => &["12 sp", "13 sp", "14 sp"],
@@ -512,6 +519,7 @@ impl State {
             RayQuality => s.ray_quality,
             PtResolution => s.pt.resolution.into(),
             PtSamples => s.pt.samples.into(),
+            BodyPower => usize::from(s.movement.body_power.saturating_sub(1)),
             PtBounces => s.pt.bounces.into(),
             PtLimit => s.pt.limit.into(),
             CursorLabels => s.cursor_labels,
@@ -586,6 +594,7 @@ impl State {
             Bounce => flag(s.bounce.enabled).into(),
             Gait => flag(s.movement.gait).into(),
             FootPlacement => flag(s.movement.feet).into(),
+            BodyMotion => flag(s.movement.body).into(),
             Contact => flag(s.contact.enabled).into(),
             BouncePower => format!("{}%", s.bounce.power * 25),
             ContactPower => format!("{}%", s.contact.power * 25),
@@ -989,7 +998,7 @@ impl Navigation {
             ],
             Sky => &[Atmosphere, Clouds, Wind, Haze, Ambient, ResetSky],
             Lighting => &[Bounce, BouncePower, Contact, ContactPower, ResetLight],
-            Movement => &[Gait, FootPlacement],
+            Movement => &[Gait, FootPlacement, BodyMotion, BodyPower],
             Interface => &[Scale, Inertia, ResetUi, Reset],
             Page::Hud => &[
                 Setting(0),
@@ -1319,7 +1328,7 @@ impl Navigation {
                 Reset | ResetSky | ResetUi | ResetLocal | ResetLight | Poco => Open(Confirm(c)),
                 Target | Priority | Sensitivity | Shadows | Azimuth | Radius | Setting(10..=13)
                 | Scale | CursorSize | CursorLabels | RayQuality | RayShadow | ParticleQuality
-                | PtResolution | PtSamples | PtBounces | PtLimit => Open(Pick(c)),
+                | PtResolution | PtSamples | PtBounces | PtLimit | BodyPower => Open(Pick(c)),
                 _ => Apply(c),
             };
             let mut row = Row::new(c.name(), state.value(c), action);

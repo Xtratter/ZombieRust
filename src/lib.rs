@@ -348,7 +348,7 @@ impl Game {
                                 &self.level,
                                 self.player.aspect,
                                 self.player.profile,
-                                self.monitor.movement().feet,
+                                self.monitor.movement(),
                             ),
                             self.monitor.shadows(),
                         );
@@ -910,7 +910,7 @@ impl Game {
         } else if mode == scene::Mode::K3
             && !inspect
             && self.benchmark.is_none()
-            && self.monitor.movement().enabled()
+            && (self.monitor.movement().enabled() || self.motion.body_fading())
         {
             self.motion.sample(&self.level, pose, self.clock.alpha())
         } else {

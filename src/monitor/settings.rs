@@ -131,10 +131,11 @@ impl Settings {
     pub(super) fn parse(raw: &str) -> Option<Self> {
         let mut fields = raw.split_whitespace();
         let version = fields.next()?;
-        let with_pt = version == "v17";
-        let with_gate = matches!(version, "v16" | "v17");
-        let with_inertia = matches!(version, "v14" | "v15" | "v16" | "v17");
-        let with_particles = matches!(version, "v15" | "v16" | "v17");
+        let with_body = version == "v18";
+        let with_pt = matches!(version, "v17" | "v18");
+        let with_gate = matches!(version, "v16" | "v17" | "v18");
+        let with_inertia = matches!(version, "v14" | "v15" | "v16" | "v17" | "v18");
+        let with_particles = matches!(version, "v15" | "v16" | "v17" | "v18");
         let version = if with_inertia { "v13" } else { version };
         let enabled = match fields.next()? {
             "1" => true,
@@ -251,10 +252,11 @@ impl Settings {
         };
         let bounce = light()?;
         let contact = light()?;
-        let movement = if matches!(version, "v11" | "v12" | "v13") {
+        let mut movement = if matches!(version, "v11" | "v12" | "v13") {
             crate::movement::Options {
                 gait: boolean(fields.next()?)?,
                 feet: boolean(fields.next()?)?,
+                ..Default::default()
             }
         } else {
             Self::default().movement
@@ -342,6 +344,13 @@ impl Settings {
                 return None;
             }
         }
+        if with_body {
+            movement.body = boolean(fields.next()?)?;
+            movement.body_power = fields.next()?.parse().ok()?;
+            if !(1..=4).contains(&movement.body_power) {
+                return None;
+            }
+        }
         if ray_quality > 2
             || cursor_size > 2
             || cursor_labels > 2
@@ -392,7 +401,7 @@ impl Settings {
         fs::write(
             &temp,
             format!(
-                "v17 {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+                "v18 {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
                 self.enabled as u8,
                 self.mask,
                 self.size,
@@ -448,7 +457,9 @@ impl Settings {
                 self.pt.resolution,
                 self.pt.samples,
                 self.pt.bounces,
-                self.pt.limit
+                self.pt.limit,
+                u8::from(self.movement.body),
+                self.movement.body_power
             ),
         )?;
         fs::rename(temp, path)
@@ -680,13 +691,13 @@ fn particle_controls_and_v14_settings_round_trip() {
     let raw = fs::read_to_string(&output).unwrap();
     assert_eq!(Settings::load(&output), settings);
     let mut previous = raw.split_whitespace().collect::<Vec<_>>();
-    previous.truncate(previous.len() - 12);
+    previous.truncate(previous.len() - 14);
     previous[0] = "v14";
     let migrated = Settings::parse(&previous.join(" ")).unwrap();
     assert!(!migrated.inertia);
     assert_eq!(migrated.particles, crate::particles::Options::default());
     let mut invalid = raw.split_whitespace().collect::<Vec<_>>();
-    let quality = invalid.len() - 8;
+    let quality = invalid.len() - 10;
     invalid[quality] = "9";
     assert!(Settings::parse(&invalid.join(" ")).is_none());
     fs::remove_file(output).unwrap();
@@ -705,7 +716,7 @@ fn old_rt_profile_migrates_without_activating_rays() {
     let raw = fs::read_to_string(&path).unwrap();
     assert_eq!(Settings::load(&path), settings);
     let mut old = raw.split_whitespace().collect::<Vec<_>>();
-    old.truncate(old.len() - 5);
+    old.truncate(old.len() - 7);
     old[0] = "v16";
     assert_eq!(Settings::parse(&old.join(" ")).unwrap(), settings);
     old.truncate(old.len() - 2);
@@ -742,4 +753,22 @@ fn path_controls_persist_and_experimental_mode_requires_explicit_selection() {
     expected.reset = 0;
     assert_eq!(saved.pt, expected);
     std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn body_preferences_round_trip_and_keep_v17_migration() {
+    let path = std::env::temp_dir().join(format!("zr-body-{}.prefs", std::process::id()));
+    let mut s = Settings::default();
+    s.movement.body = true;
+    s.movement.body_power = 4;
+    s.movement.gait = true;
+    s.save(&path).unwrap();
+    assert_eq!(Settings::load(&path), s);
+    let raw = fs::read_to_string(&path).unwrap();
+    let mut old: Vec<_> = raw.split_whitespace().collect();
+    old.truncate(old.len() - 2);
+    old[0] = "v17";
+    let r = Settings::parse(&old.join(" ")).unwrap();
+    assert!(r.movement.gait && !r.movement.feet && !r.movement.body && r.movement.body_power == 2);
+    fs::remove_file(path).unwrap();
 }

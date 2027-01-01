@@ -498,3 +498,35 @@ fn gpu_path_resolution_cost() {
         instant.elapsed().as_secs_f64() * 1000.
     );
 }
+
+#[test]
+#[ignore = "Накопление Vulkan не сбрасывается при неизменной позе К3.020"]
+fn gpu_path_frozen_body() {
+    use crate::movement::{Animator, Options as MotionOptions, route::Route};
+    let mut gpu = Probe::with_size(320, 144);
+    gpu.with_workshop();
+    let route = Route::Sprint;
+    let mut p = route.spawn(&gpu.level);
+    let mut anim = Animator::default();
+    for t in 0..60 {
+        let old = p.pose;
+        let y = p.velocity.y;
+        p.step(&gpu.level, route.command(t));
+        anim.step(&gpu.level, old, y, &p, MotionOptions::WITH_BODY, false);
+    }
+    anim.sync();
+    gpu.graphics.path = Options {
+        enabled: true,
+        accumulate: true,
+        frozen: true,
+        ..Default::default()
+    };
+    for expected in 1..=8 {
+        gpu.movement = anim.sample(&gpu.level, p.pose, 0.);
+        submit(&mut gpu, p.pose, false);
+        assert_eq!(
+            gpu.graphics.tracer.as_ref().unwrap().probe_progress().1,
+            expected
+        );
+    }
+}

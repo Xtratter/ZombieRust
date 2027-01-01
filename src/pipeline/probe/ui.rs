@@ -344,3 +344,28 @@ fn gpu_path_resolution_menu() {
     gpu.overlay = m.vertices(layout, Mode::K3, Profile::B, true).to_vec();
     capture(&mut gpu, "resolution-menu-last");
 }
+
+#[test]
+#[ignore = "Меню движения К3.020 из Vulkan"]
+fn gpu_body_menu() {
+    use crate::{
+        input::Touch,
+        monitor::{Action, Choice, Page},
+    };
+    let (mut gpu, layout) = setup();
+    let mut m = Monitor::new(None);
+    m.vertices(layout, Mode::K3, Profile::B, true);
+    m.open();
+    let mut press = |a| {
+        let p = m.center(layout, a);
+        m.touch(layout, Touch::Down, 1, p);
+        m.touch(layout, Touch::Up, 1, p);
+    };
+    press(Action::Open(Page::Game));
+    press(Action::Open(Page::Movement));
+    press(Action::Apply(Choice::Gait));
+    press(Action::Apply(Choice::BodyMotion));
+    assert!(m.movement().body && m.movement().gait && !m.movement().feet);
+    gpu.overlay = m.vertices(layout, Mode::K3, Profile::B, true).to_vec();
+    capture(&mut gpu, "body-menu");
+}

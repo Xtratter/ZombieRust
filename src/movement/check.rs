@@ -8,7 +8,7 @@ use crate::{
 pub(crate) const TOLERANCE: f32 = 0.001;
 const NAMES: [&str; 3] = ["бедро", "голень", "ботинок"];
 
-fn span(a: Part, b: Part) -> f32 {
+pub(super) fn span(a: Part, b: Part) -> f32 {
     let ax = a.axes();
     let bx = b.axes();
     let between = b.center - a.center;
@@ -100,7 +100,11 @@ fn run(
     let mut last_lift = [None::<usize>; 2];
     let mut old_support = [false; 2];
     let mut animator = Animator::default();
-    let options = Options { gait: true, feet };
+    let options = Options {
+        gait: true,
+        feet,
+        ..Options::ON
+    };
     game.profile = Profile::B;
     for t in 0..steps {
         let past = game.pose;

@@ -342,10 +342,14 @@ impl Scene {
 
     fn animated_mannequin(&mut self, pose: Pose, rig: crate::movement::Rig) {
         let heading = Quat::from_rotation_y(pose.yaw);
-        let torso = heading * Quat::from_rotation_y(-0.45 * rig.twist);
+        let torso = rig.upper.rotation(heading, rig.twist);
         let h = rig.height / crate::sim::STAND;
         let scale = vec3(1., h, 1.);
         let pelvis = rig.pelvis(pose);
+        let pivot = Vec3::Y * (0.88 * h);
+        let body_at = |origin: Vec3| pelvis + pivot + torso * (origin * scale - pivot);
+        let neck = vec3(0., 1.62, 0.);
+        let head_shift = (body_at(neck) - (pelvis + heading * (neck * scale))) * rig.upper.weight;
         let jacket = vec3(0.13, 0.76, 0.70);
         let mut part = |origin: Vec3, rotation: Quat, size: Vec3, color: Vec3| {
             let half = size * 0.5;
@@ -366,14 +370,10 @@ impl Scene {
                 part(limb.center, limb.rotation, limb.half * 2., color);
             }
             let sign = i as f32 * 2. - 1.;
-            let swing = torso * Quat::from_rotation_x(rig.arm_swing * sign);
-            let shoulder = pelvis + torso * (vec3(sign * 0.32, 1.39, 0.) * scale);
-            part(
-                shoulder - swing * Vec3::Y * (0.29 * h),
-                swing,
-                vec3(0.15, 0.62 * h, 0.21),
-                jacket,
-            );
+            let shoulder = body_at(vec3(sign * 0.32, 1.39, 0.));
+            for limb in rig.arm_parts(torso, shoulder, i).into_iter().flatten() {
+                part(limb.center, limb.rotation, limb.half * 2., jacket);
+            }
         }
         for (origin, size, color) in [
             (vec3(0., 1.15, 0.), vec3(0.48, 0.64, 0.29), jacket),
@@ -385,13 +385,12 @@ impl Scene {
             ),
             (vec3(0., 1.66, 0.16), vec3(0.30, 0.10, 0.06), DARK),
         ] {
-            let rotation = if origin.y > 1.5 { heading } else { torso };
-            part(
-                pelvis + rotation * (origin * scale),
-                rotation,
-                size * scale,
-                color,
-            );
+            let (at, rotation) = if origin.y > 1.5 {
+                (pelvis + heading * (origin * scale) + head_shift, heading)
+            } else {
+                (body_at(origin), torso)
+            };
+            part(at, rotation, size * scale, color);
         }
         if pose.hide_head {
             for v in self.vertices.iter_mut().rev().take(72) {
