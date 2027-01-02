@@ -928,6 +928,12 @@ impl Game {
         let presentation = self.monitor.presentation(self.renderer.as_ref().unwrap());
         let look = presentation.map_or(live_look, |(_, look)| look);
         if let Some((view, _)) = presentation.filter(|(view, _)| view.capture.is_none()) {
+            let state = self.renderer.as_ref().and_then(Renderer::path_state);
+            self.monitor.path_status(if live_look.settings.pt.enabled {
+                state
+            } else {
+                None
+            });
             let overlay = self.monitor.vertices(
                 self.layout,
                 self.scene.mode,
@@ -961,6 +967,13 @@ impl Game {
             || self.sample_view.is_some()
             || (self.inspection.is_some() && self.benchmark.is_none());
         let now = Instant::now();
+        let static_path_pose =
+            look.settings.pt.enabled && self.player.at_rest() && self.benchmark.is_none();
+        let alpha = if static_path_pose {
+            1.
+        } else {
+            self.clock.alpha()
+        };
         let replay = self
             .benchmark
             .as_ref()
@@ -975,9 +988,10 @@ impl Game {
             scene::workshop::sample_view(&self.level, self.player.aspect, sample)
         } else if let Some(steel) = self.inspection {
             scene::workshop::inspect(&self.level, self.player.aspect, steel)
+        } else if static_path_pose {
+            self.player.pose
         } else {
-            self.previous
-                .interpolate(self.player.pose, self.clock.alpha())
+            self.previous.interpolate(self.player.pose, alpha)
         };
         let mode = self.scene.mode;
         let static_count = self.scene.static_count();
@@ -988,7 +1002,7 @@ impl Game {
             && self.benchmark.is_none()
             && (self.monitor.movement().enabled() || self.motion.body_fading())
         {
-            self.motion.sample(&self.level, pose, self.clock.alpha())
+            self.motion.sample(&self.level, pose, alpha)
         } else {
             None
         };
@@ -1037,6 +1051,7 @@ impl Game {
         path.enabled &= mode == scene::Mode::K3 && self.benchmark.is_none();
         if self.monitor.menu {
             path.frozen = true;
+            path.paused = false;
             if presentation.is_some_and(|(display, _)| {
                 display
                     .capture
@@ -1048,9 +1063,9 @@ impl Game {
         let surface = self.renderer.as_ref().unwrap().path_surface();
         self.monitor.path_surface(surface.width, surface.height);
         let path_status = if path.enabled {
-            self.renderer.as_ref().unwrap().path_status()
+            self.renderer.as_ref().unwrap().path_state()
         } else {
-            String::new()
+            None
         };
         self.monitor.path_status(path_status);
         let particle_options = look.settings.particles;
@@ -1165,16 +1180,25 @@ impl Game {
                 self.monitor.comparison.failed = Some(format!("Снимок недоступен · {error}"));
             }
             if path.enabled {
-                let status = renderer.path_status();
-                let validation = renderer
-                    .path_error()
-                    .map_or(Ok(()), |_| Err(status.as_str()));
+                let error = renderer.path_error();
                 if self.monitor.comparison.open {
-                    if validation.is_err() {
-                        self.monitor.comparison.failed = Some(status);
+                    if error.is_some() {
+                        self.monitor.comparison.failed = Some(renderer.path_status());
                     }
                 } else if look == live_look {
-                    self.monitor.path_candidate_result(validation);
+                    let message = |error| match error {
+                        ash::vk::Result::ERROR_OUT_OF_DEVICE_MEMORY
+                        | ash::vk::Result::ERROR_OUT_OF_HOST_MEMORY => {
+                            "Недостаточно памяти для сетки PT".into()
+                        }
+                        ash::vk::Result::ERROR_FEATURE_NOT_PRESENT => {
+                            "Выбранная сетка PT недоступна на Vulkan".into()
+                        }
+                        error => format!("PT недоступен · {error}"),
+                    };
+                    let reason: Option<String> = error.map(message);
+                    self.monitor
+                        .path_candidate_result(reason.as_deref().map_or(Ok(()), Err));
                 }
             }
         }
@@ -1274,7 +1298,10 @@ impl Game {
         }
         self.trace.deadline = self.pacer.deadline(now, timing::clock());
         self.work_start.get_or_insert(now);
-        if self.scene.mode == scene::Mode::K3 && self.monitor.path_tracing().frozen {
+        if self.scene.mode == scene::Mode::K3
+            && self.monitor.path_tracing().enabled
+            && self.monitor.path_tracing().frozen
+        {
             self.last_tick = None;
             self.clock.pause();
         } else if !self.monitor.menu && self.benchmark.is_none() && self.inspection.is_none() {

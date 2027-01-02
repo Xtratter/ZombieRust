@@ -118,6 +118,7 @@ fn gpu_path_integrator() {
         bounces: 1,
         ..Default::default()
     };
+    gpu.graphics.path.preview.enabled = false;
     let p = view(&gpu);
     let hybrid = {
         gpu.graphics.path.enabled = false;
@@ -139,6 +140,10 @@ fn gpu_path_integrator() {
         counts[0] > 100 && counts[1] == 2,
         "actual GPU rays {counts:?}"
     );
+    let cached = submit(&mut gpu, p, true);
+    assert_eq!((raw(&gpu).0, raw(&gpu).1), (1, [1, 0]));
+    assert_eq!(first, cached);
+    gpu.graphics.path.reset += 1;
     let fresh = submit(&mut gpu, p, true);
     assert_eq!((raw(&gpu).0, raw(&gpu).1), (1, [2, 0]));
     assert_ne!(first, fresh);
@@ -295,6 +300,9 @@ fn gpu_path_cost() {
         let mut times = [[0.; 32]; 2];
         let start = std::time::Instant::now();
         for i in 0..32 {
+            if !accumulate {
+                gpu.graphics.path.reset += 1;
+            }
             submit(&mut gpu, position, false);
             times[0][i] = gpu.elapsed_gpu().unwrap().iter().sum::<f64>();
             times[1][i] = gpu.prepare_movement.as_secs_f64() * 1000.;
@@ -455,7 +463,7 @@ fn gpu_path_resolution_cost() {
         let updates = complete(&mut gpu, p, resolution, 1);
         let first = start.elapsed();
         let capture_at = std::time::Instant::now();
-        if matches!(resolution, 2 | 4 | 6 | 9) && std::env::var_os("ZR_CAPTURE_DIR").is_some() {
+        if matches!(resolution, 0 | 4 | 6 | 9) && std::env::var_os("ZR_CAPTURE_DIR").is_some() {
             export(&format!("resolution-{resolution}"), &gpu.capture_current());
         }
         let capture = capture_at.elapsed();
@@ -529,4 +537,93 @@ fn gpu_path_frozen_body() {
             expected
         );
     }
+}
+
+#[test]
+#[ignore = "Vulkan: независимый предпросмотр, остановка камеры и цельный нативный кадр в движении"]
+fn gpu_path_preview_rc3() {
+    use crate::pipeline::pt::Phase;
+    let extent = ash::vk::Extent2D {
+        width: 768,
+        height: 344,
+    };
+    let mut gpu = Probe::with_size(extent.width, extent.height);
+    gpu.fixture = Some(fixture(true));
+    let p = view(&gpu);
+    let mut settings = Options {
+        enabled: true,
+        resolution: 9,
+        ..Default::default()
+    };
+    settings.preview.resolution = 4;
+    settings.preview.samples = 1;
+    settings.preview.settle = 3;
+    gpu.graphics.path = settings;
+    let mut moved = p;
+    submit(&mut gpu, moved, false);
+    moved.camera.x += 0.10;
+    for _ in 0..12 {
+        submit(&mut gpu, moved, false);
+        if gpu.graphics.path_state().unwrap().displayed_preview {
+            break;
+        }
+    }
+    let check = gpu.graphics.path_state().unwrap();
+    assert_eq!(check.phase, Phase::Preview);
+    assert_eq!(
+        check.displayed.map(|(e, spp)| (e.width, e.height, spp)),
+        Some((192, 86, 2))
+    );
+    assert!(!check.busy);
+    std::thread::sleep(std::time::Duration::from_millis(520));
+    let frames = complete(&mut gpu, moved, 9, 1);
+    let status = gpu.graphics.path_state().unwrap();
+    assert_eq!(status.phase, Phase::Complete);
+    assert!(!status.busy);
+    println!("PREVIEW 192x86 2 spp -> 768x344 1 spp, проход после остановки: {frames} порций");
+
+    // Перед началом нового большого кадра переключаемся на вариант без предпросмотра.
+    settings.preview.enabled = false;
+    settings.paused = false;
+    settings.reset += 1;
+    gpu.graphics.path = settings;
+    gpu.graphics.tracer.as_ref().unwrap().probe_seed(0);
+    gpu.fixture = Some(fixture(true));
+    submit(&mut gpu, p, false);
+    let midway = gpu.graphics.path_state().unwrap();
+    assert_eq!(midway.phase, Phase::Tracing);
+    assert!(midway.busy && !midway.displayed_preview);
+    gpu.graphics.path.paused = true;
+    submit(&mut gpu, moved, false);
+    let paused = gpu.graphics.path_state().unwrap();
+    assert_eq!(paused.phase, Phase::Paused);
+    assert_eq!(paused.progress, midway.progress);
+    gpu.graphics.path.paused = false;
+    let mut changed = p;
+    for i in 0..128 {
+        changed.camera.x = p.camera.x + (i + 1) as f32 * 0.035;
+        gpu.fixture = Some(fixture(false));
+        submit(&mut gpu, changed, false);
+        if gpu.graphics.path_state().unwrap().displayed.is_some() {
+            break;
+        }
+    }
+    let full = gpu.graphics.path_state().unwrap();
+    assert_eq!(
+        full.displayed.map(|(e, spp)| (e.width, e.height, spp)),
+        Some((768, 344, 1))
+    );
+    assert!(!full.displayed_preview);
+    let captured = raw(&gpu).2;
+
+    let mut reference = Probe::with_size(extent.width, extent.height);
+    reference.fixture = Some(fixture(true));
+    reference.graphics.path = settings;
+    complete(&mut reference, p, 9, 1);
+    assert_eq!(
+        captured,
+        raw(&reference).2,
+        "один полный проход использует исходную камеру и BVH"
+    );
+    println!("FORCE 768x344 1 spp с движением: все HDR-пиксели совпали с первым снимком геометрии");
 }

@@ -427,7 +427,11 @@ impl Probe {
         } else {
             self.scene.ray_geometry()
         };
-        g.upload_rays(d, geometry).unwrap();
+        let view_camera = camera
+            .extend(if self.use_pose_pitch { pose.pitch } else { 0. })
+            .to_array();
+        g.upload_rays(d, geometry, matrix, [1., 0.], view_camera)
+            .unwrap();
         self.prepare_movement = prepare.elapsed();
         unsafe {
             d.reset_fences(&[self.fence]).unwrap();
@@ -460,9 +464,7 @@ impl Probe {
                 cmd,
                 matrix,
                 [1., 0.],
-                camera
-                    .extend(if self.use_pose_pitch { pose.pitch } else { 0. })
-                    .to_array(),
+                view_camera,
                 world_count as u32,
                 &pass,
             );

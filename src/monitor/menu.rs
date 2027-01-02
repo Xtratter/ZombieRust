@@ -103,6 +103,13 @@ pub enum Choice {
     PtDenoise,
     PtAccumulate,
     PtFreeze,
+    PtPaused,
+    PtStats,
+    PtPreviewOn,
+    PtPreviewResolution,
+    PtPreviewSamples,
+    PtPreviewAuto,
+    PtPreviewDelay,
     PtReset,
     PtPixels,
     PtResolution,
@@ -149,6 +156,7 @@ pub(crate) enum Page {
     RayAdvanced,
     RenderMethod,
     PtAdvanced,
+    PtPreview,
     LightingAdvanced,
     Particles,
     Hud,
@@ -212,6 +220,7 @@ impl Page {
             Page::RayLight => "Непрямой свет",
             Page::RayAdvanced => "Дополнительно",
             Page::RenderMethod => "Path Tracing",
+            Page::PtPreview => "Предпросмотр PT",
             Page::PtAdvanced | Page::LightingAdvanced => "Дополнительно",
             Page::Hud => "Монитор",
             Page::Particles => "Дым и пыль",
@@ -321,9 +330,16 @@ impl Choice {
             PtDenoise => "Шумоподавление (Denoise)",
             PtAccumulate => "Накопление выборок",
             PtFreeze => "Заморозить симуляцию",
+            PtPaused => "Приостановить расчёт",
+            PtStats => "Телеметрия PT",
+            PtPreviewOn => "Предпросмотр при движении",
+            PtPreviewResolution => "Сетка предпросмотра",
+            PtPreviewSamples => "Выборки предпросмотра",
+            PtPreviewAuto => "Возврат к основной сетке",
+            PtPreviewDelay => "Задержка после остановки",
             PtReset => "Сбросить выборки",
             PtPixels => "Пиксель в пиксель (1:1)",
-            PtResolution => "Разрешение трассировки",
+            PtResolution => "Основная сетка PT",
             PtSamples => "Выборки за кадр",
             PtBounces => "Отражения пути",
             PtLimit => "Лимит накопления",
@@ -468,7 +484,13 @@ impl State {
             return ["Низкое", "Среднее", "Высокое"].map(String::from).to_vec();
         }
         let options = self.settings.options;
-        if c == PtResolution {
+        if c == PtPreviewDelay {
+            return crate::pipeline::pt::SETTLE_MS
+                .iter()
+                .map(|ms| format!("{ms} мс"))
+                .collect();
+        }
+        if matches!(c, PtResolution | PtPreviewResolution) {
             use crate::pipeline::pt::{Options, SCALES};
             return SCALES
                 .iter()
@@ -507,6 +529,7 @@ impl State {
             RayQuality => &["Экономичный 1/5", "Баланс 1/4", "Детальный 1/3"],
             CursorLabels => &["Выкл.", "Только образцы", "Все поверхности"],
             PtSamples => &["1 spp", "2 spp"],
+            PtPreviewSamples => &["1 spp", "2 spp", "4 spp"],
             BodyPower => &["25%", "50%", "75%", "100%"],
             PtBounces => &["1", "2", "3"],
             PtLimit => &["8 spp", "32 spp", "64 spp"],
@@ -574,6 +597,9 @@ impl State {
             CursorSize => s.cursor_size,
             ParticleQuality => s.particles.quality,
             RayQuality => s.ray_quality,
+            PtPreviewResolution => usize::from(s.pt.preview.resolution),
+            PtPreviewSamples => usize::from(s.pt.preview.samples),
+            PtPreviewDelay => usize::from(s.pt.preview.settle),
             PtResolution => s.pt.resolution.into(),
             PtSamples => s.pt.samples.into(),
             BodyPower => usize::from(s.movement.body_power.saturating_sub(1)),
@@ -624,6 +650,10 @@ impl State {
             PtDenoise => flag(s.pt.denoise).into(),
             PtAccumulate => flag(s.pt.accumulate).into(),
             PtFreeze => flag(s.pt.frozen).into(),
+            PtPaused => flag(s.pt.paused).into(),
+            PtStats => flag(s.pt_stats).into(),
+            PtPreviewOn => flag(s.pt.preview.enabled).into(),
+            PtPreviewAuto => flag(s.pt.preview.auto).into(),
             PtPixels => flag(s.pt.pixels).into(),
             RayAo | RayReflection | RayGi => {
                 let i = match c {
@@ -760,6 +790,7 @@ pub(super) struct Navigation {
     pub raster_restore: Option<crate::sun::Shadows>,
     pub pt_warning: Option<u8>,
     pub render_notice: String,
+    pub path_details: String,
     pub thermal_status: Option<&'static str>,
     pub active_method: Option<RenderMethod>,
     stack: Vec<Page>,

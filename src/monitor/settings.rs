@@ -44,7 +44,7 @@ impl RenderMethod {
 }
 
 #[cfg(test)]
-const V19_FIELDS: usize = 7;
+const FIELDS_AFTER_V18: usize = 8;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Appearance {
@@ -67,6 +67,7 @@ impl Default for Appearance {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Settings {
+    pub pt_stats: bool,
     pub hud_layout: crate::input::HudPreset,
     pub path_return_hybrid: bool,
     pub ui: Appearance,
@@ -104,6 +105,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            pt_stats: true,
             hud_layout: Default::default(),
             path_return_hybrid: false,
             ui: Appearance::default(),
@@ -196,7 +198,8 @@ impl Settings {
     pub(super) fn parse(raw: &str) -> Option<Self> {
         let mut fields = raw.split_whitespace();
         let version = fields.next()?;
-        let with_ui = version == "v19";
+        let with_preview = version == "v20";
+        let with_ui = with_preview || version == "v19";
         let version = if with_ui { "v18" } else { version };
         let with_body = version == "v18";
         let with_pt = matches!(version, "v17" | "v18");
@@ -454,6 +457,27 @@ impl Settings {
         } else {
             Default::default()
         };
+        let pt_stats = if with_preview {
+            let mut fields = fields.next()?.split(',');
+            let flags = fields.next()?.parse::<u8>().ok()?;
+            pt.preview.enabled = flags & 1 != 0;
+            pt.preview.auto = flags & 2 != 0;
+            pt.paused = flags & 4 != 0;
+            pt.preview.resolution = fields.next()?.parse().ok()?;
+            pt.preview.samples = fields.next()?.parse().ok()?;
+            pt.preview.settle = fields.next()?.parse().ok()?;
+            if flags > 15
+                || pt.preview.resolution >= crate::pipeline::pt::SCALES.len() as u8
+                || pt.preview.samples > 2
+                || pt.preview.settle >= crate::pipeline::pt::SETTLE_MS.len() as u8
+                || fields.next().is_some()
+            {
+                return None;
+            }
+            flags & 8 != 0
+        } else {
+            true
+        };
         if ray_quality > 2
             || cursor_size > 2
             || cursor_labels > 2
@@ -467,6 +491,7 @@ impl Settings {
             return None;
         }
         Some(Self {
+            pt_stats,
             hud_layout,
             path_return_hybrid,
             ui,
@@ -507,7 +532,7 @@ impl Settings {
         fs::write(
             &temp,
             format!(
-                "v19 {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+                "v20 {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {},{},{},{}\n",
                 self.enabled as u8,
                 self.mask,
                 self.size,
@@ -573,7 +598,14 @@ impl Settings {
                 self.method() as u8,
                 u8::from(self.path_return_hybrid)
                     | (u8::from(self.ray_enabled && self.pt.frozen) << 1),
-                self.hud_layout.encode()
+                self.hud_layout.encode(),
+                u8::from(self.pt.preview.enabled)
+                    | (u8::from(self.pt.preview.auto) << 1)
+                    | (u8::from(self.pt.paused) << 2)
+                    | (u8::from(self.pt_stats) << 3),
+                self.pt.preview.resolution,
+                self.pt.preview.samples,
+                self.pt.preview.settle,
             ),
         )?;
         fs::rename(temp, path)
@@ -809,13 +841,13 @@ fn particle_controls_and_v14_settings_round_trip() {
     let raw = fs::read_to_string(&output).unwrap();
     assert_eq!(Settings::load(&output), settings);
     let mut previous = raw.split_whitespace().collect::<Vec<_>>();
-    previous.truncate(previous.len() - 14 - V19_FIELDS);
+    previous.truncate(previous.len() - 14 - FIELDS_AFTER_V18);
     previous[0] = "v14";
     let migrated = Settings::parse(&previous.join(" ")).unwrap();
     assert!(!migrated.inertia);
     assert_eq!(migrated.particles, crate::particles::Options::default());
     let mut invalid = raw.split_whitespace().collect::<Vec<_>>();
-    let quality = invalid.len() - 10 - V19_FIELDS;
+    let quality = invalid.len() - 10 - FIELDS_AFTER_V18;
     invalid[quality] = "9";
     assert!(Settings::parse(&invalid.join(" ")).is_none());
     fs::remove_file(output).unwrap();
@@ -834,7 +866,7 @@ fn old_rt_profile_migrates_without_activating_rays() {
     let raw = fs::read_to_string(&path).unwrap();
     assert_eq!(Settings::load(&path), settings);
     let mut old = raw.split_whitespace().collect::<Vec<_>>();
-    old.truncate(old.len() - 7 - V19_FIELDS);
+    old.truncate(old.len() - 7 - FIELDS_AFTER_V18);
     old[0] = "v16";
     assert_eq!(Settings::parse(&old.join(" ")).unwrap(), settings);
     old.truncate(old.len() - 2);
@@ -862,6 +894,7 @@ fn path_controls_persist_and_experimental_mode_requires_explicit_selection() {
         bounces: 1,
         limit: 2,
         reset: 9,
+        ..Default::default()
     };
     s.save(&path).unwrap();
     let saved = Settings::load(&path);
@@ -884,7 +917,7 @@ fn body_preferences_round_trip_and_keep_v17_migration() {
     assert_eq!(Settings::load(&path), s);
     let raw = fs::read_to_string(&path).unwrap();
     let mut old: Vec<_> = raw.split_whitespace().collect();
-    old.truncate(old.len() - 2 - V19_FIELDS);
+    old.truncate(old.len() - 2 - FIELDS_AFTER_V18);
     old[0] = "v17";
     let r = Settings::parse(&old.join(" ")).unwrap();
     assert!(r.movement.gait && !r.movement.feet && !r.movement.body && r.movement.body_power == 2);
@@ -907,12 +940,49 @@ fn v18_preserves_movement_and_never_activates_saved_pt() {
     settings.save(&path).unwrap();
     let raw = fs::read_to_string(&path).unwrap();
     let mut fields = raw.split_whitespace().collect::<Vec<_>>();
-    fields.truncate(fields.len() - V19_FIELDS);
+    fields.truncate(fields.len() - FIELDS_AFTER_V18);
     fields[0] = "v18";
     let old = Settings::parse(&fields.join(" ")).unwrap();
     assert_eq!(old.movement, settings.movement);
     assert_eq!(old.pt.resolution, 9);
     assert_eq!(old.method(), RenderMethod::Hybrid);
     assert_eq!(Settings::load(&path).method(), RenderMethod::Path);
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn path_preview_v20_round_trip_and_v19_keeps_main_grid() {
+    use crate::pipeline::pt::Preview;
+    let path = std::env::temp_dir().join(format!("zr-preview-{}.prefs", std::process::id()));
+    let mut settings = Settings::default();
+    settings.use_method(RenderMethod::Path);
+    settings.pt.resolution = 9;
+    settings.pt.preview = Preview {
+        enabled: false,
+        resolution: 4,
+        samples: 2,
+        auto: false,
+        settle: 4,
+    };
+    settings.pt.accumulate = true;
+    settings.pt.denoise = true;
+    settings.pt.limit = 2;
+    settings.pt.paused = true;
+    settings.pt.frozen = true;
+    settings.pt_stats = false;
+    settings.save(&path).unwrap();
+    let prefs = fs::read_to_string(&path).unwrap();
+    let mut expected = settings;
+    expected.pt.reset = 0;
+    assert_eq!(Settings::load(&path), expected);
+    let mut fields = prefs.split_whitespace().collect::<Vec<_>>();
+    fields.pop();
+    fields[0] = "v19";
+    let old = Settings::parse(&fields.join(" ")).unwrap();
+    assert_eq!(old.pt.resolution, 9);
+    assert_eq!(old.pt.preview, Preview::default());
+    assert_eq!(old.method(), RenderMethod::Path);
+    assert!(old.pt.frozen && old.pt.accumulate && old.pt.denoise);
+    assert!(!old.pt.paused && old.pt_stats);
     fs::remove_file(path).unwrap();
 }

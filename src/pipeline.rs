@@ -217,10 +217,9 @@ impl Graphics {
             self.pt_failure = None;
             return;
         }
-        if self
-            .pt_failure
-            .is_some_and(|(p, e, res, _)| (p, e, res) == (pass, extent, self.path.resolution))
-        {
+        if self.pt_failure.is_some_and(|(p, e, res, _)| {
+            (p, e, res) == (pass, extent, self.path.capacity_resolution())
+        }) {
             return;
         }
 
@@ -268,7 +267,7 @@ impl Graphics {
                 Some(next)
             }
             Err(error) => {
-                self.pt_failure = Some((pass, extent, self.path.resolution, error));
+                self.pt_failure = Some((pass, extent, self.path.capacity_resolution(), error));
                 // Совместимый предыдущий набор остаётся рабочим при отказе.
                 if self
                     .tracer
@@ -277,10 +276,14 @@ impl Graphics {
                 {
                     return;
                 }
-                (self.path.resolution != 0)
+                (self.path.capacity_resolution() != 0)
                     .then(|| {
                         attempt(pt::Options {
                             resolution: 0,
+                            preview: pt::Preview {
+                                resolution: 0,
+                                ..self.path.preview
+                            },
                             ..self.path
                         })
                         .ok()
@@ -300,6 +303,10 @@ impl Graphics {
         self.pt_failure.map(|(_, _, _, error)| error)
     }
 
+    pub fn path_state(&self) -> Option<pt::Status> {
+        self.tracer.as_ref().map(|pt| pt.status(self.path))
+    }
+
     pub fn path_status(&self) -> String {
         if !self.path.enabled {
             return String::new();
@@ -307,7 +314,7 @@ impl Graphics {
         let status = self
             .tracer
             .as_ref()
-            .map_or_else(String::new, |pt| pt.status(self.path));
+            .map_or_else(String::new, |pt| pt.diagnostic(self.path));
         let Some((_, extent, _, error)) = self.pt_failure else {
             return status;
         };
@@ -376,9 +383,20 @@ impl Graphics {
         &mut self,
         device: &Device,
         geometry: (&[crate::trace::Node], usize),
+        matrix: Mat4,
+        rotation: [f32; 2],
+        camera: [f32; 4],
     ) -> Result<()> {
-        if let Some(pt) = &mut self.tracer {
-            return pt.upload(device, geometry);
+        if self.tracer.is_some() {
+            let mut view = self.view(matrix, rotation, camera);
+            if let Some(control) = self.atmosphere {
+                view.camera[3] = control;
+            }
+            return self
+                .tracer
+                .as_mut()
+                .unwrap()
+                .upload(device, geometry, view, self.path);
         }
         if self.rays.enabled()
             && self.rt_failure.is_none()
@@ -758,6 +776,17 @@ impl Graphics {
         );
     }
 
+    fn view(&self, matrix: Mat4, rotation: [f32; 2], camera: [f32; 4]) -> View {
+        View {
+            matrix: matrix.to_cols_array(),
+            rotation,
+            focus: self.focus,
+            camera,
+            sun: self.sun.direction().extend(1. / DEPTH).to_array(),
+            map: [0., 0., 0., 1. / WIDTH],
+        }
+    }
+
     pub fn record_scene(
         &self,
         device: &Device,
@@ -770,14 +799,7 @@ impl Graphics {
         output: ScenePass,
     ) {
         let overlay = output == ScenePass::Game;
-        let data = View {
-            matrix: matrix.to_cols_array(),
-            rotation,
-            focus: self.focus,
-            camera,
-            sun: self.sun.direction().extend(1. / DEPTH).to_array(),
-            map: [0., 0., 0., 1. / WIDTH],
-        };
+        let data = self.view(matrix, rotation, camera);
         // View содержит только плотно упакованные f32. Вершины уже загружены.
         unsafe {
             let mut data = data;
@@ -794,10 +816,7 @@ impl Graphics {
                 device.cmd_write_timestamp(cmd, vk::PipelineStageFlags::TOP_OF_PIPE, pool, 4);
             }
             if let Some(pt) = self.tracer.as_ref().filter(|pt| pt.ready()) {
-                if let Some(control) = self.atmosphere {
-                    data.camera[3] = control;
-                }
-                let view = pt.record(device, cmd, &data, self.path);
+                let view = pt.record(device, cmd);
                 if let Some(pool) = self.timing {
                     #[cfg(test)]
                     device.cmd_write_timestamp(

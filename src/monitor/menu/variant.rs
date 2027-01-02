@@ -600,20 +600,54 @@ impl Navigation {
                 item(PtAccumulate),
                 Row::new(PtLimit.name(), state.value(PtLimit), Open(Pick(PtLimit))),
             ],
-            Page::PtAdvanced => vec![
+            Page::PtAdvanced => {
+                let mut rows = vec![
+                    tile(
+                        Page::PtPreview,
+                        "Сетка, spp и возврат к полному качеству".into(),
+                    ),
+                    Row::new(
+                        PtSamples.name(),
+                        state.value(PtSamples),
+                        Open(Pick(PtSamples)),
+                    ),
+                    Row::new(
+                        PtBounces.name(),
+                        state.value(PtBounces),
+                        Open(Pick(PtBounces)),
+                    ),
+                    item(PtStats),
+                    item(PtPixels),
+                    item(PtFreeze),
+                    item(PtPaused),
+                    item(PtReset),
+                ];
+                rows.extend(
+                    self.path_details
+                        .lines()
+                        .flat_map(|line| wrap(line, 54))
+                        .map(|line| Row::new(&line, String::new(), Ignore)),
+                );
+                rows
+            }
+            Page::PtPreview => vec![
+                item(PtPreviewOn),
                 Row::new(
-                    PtSamples.name(),
-                    state.value(PtSamples),
-                    Open(Pick(PtSamples)),
+                    PtPreviewResolution.name(),
+                    state.value(PtPreviewResolution),
+                    Open(Pick(PtPreviewResolution)),
                 ),
                 Row::new(
-                    PtBounces.name(),
-                    state.value(PtBounces),
-                    Open(Pick(PtBounces)),
+                    PtPreviewSamples.name(),
+                    state.value(PtPreviewSamples),
+                    Open(Pick(PtPreviewSamples)),
                 ),
-                item(PtPixels),
-                item(PtFreeze),
-                item(PtReset),
+                item(PtPreviewAuto),
+                Row::new(
+                    PtPreviewDelay.name(),
+                    state.value(PtPreviewDelay),
+                    Open(Pick(PtPreviewDelay)),
+                ),
             ],
             Page::Particles => {
                 let mut rows = [Smoke, Dust, SmokePower, DustPower]

@@ -28,7 +28,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: &str = "0.3.17-K3 #021 RC2";
+const VERSION: &str = "0.3.17-K3 #021 RC3";
 
 #[derive(Default)]
 struct Rate {
@@ -100,8 +100,9 @@ fn format_reading(text: &mut String, settings: Settings, rate: &Rate, data: Read
 
 pub struct Monitor {
     settings: Settings,
-    pt_status: String,
-    path_candidate: Option<(RenderMethod, u8)>,
+    pt_status: Option<crate::pipeline::pt::Status>,
+    pt_feedback: Option<(Instant, String)>,
+    path_candidate: Option<(RenderMethod, crate::pipeline::pt::Options)>,
     pub(crate) comparison: comparison::Comparison,
     editor: Option<editor::Editor>,
     pt_surface: Option<[u32; 2]>,
@@ -144,7 +145,8 @@ impl Monitor {
             });
         Self {
             settings,
-            pt_status: String::new(),
+            pt_status: None,
+            pt_feedback: None,
             path_candidate: None,
             comparison: comparison::Comparison::default(),
             editor: None,
@@ -445,6 +447,14 @@ impl Monitor {
             Action::Select(key, value) => {
                 let from_list = self.nav.page() == Page::Pick(key);
                 let method = self.settings.method();
+                if (key == Choice::PtPreviewResolution
+                    && value != usize::from(self.settings.pt.preview.resolution))
+                    || (key == Choice::PtResolution
+                        && !self.nav.legacy()
+                        && value != usize::from(self.settings.pt.resolution))
+                {
+                    self.stage_path_allocation();
+                }
                 let options = &mut self.settings.options;
                 match key {
                     Choice::QualityPreset => {
@@ -503,16 +513,14 @@ impl Monitor {
                             self.nav.go(Page::Confirm(key));
                             return None;
                         }
-                        if !self.nav.legacy() && scale != self.settings.pt.resolution {
-                            self.path_candidate.get_or_insert((
-                                self.settings.method(),
-                                self.settings.pt.resolution,
-                            ));
-                            self.nav.render_notice = "Подготовка сетки Path Tracing".into();
-                        }
                         self.settings.pt.resolution = scale;
                     }
                     Choice::PtSamples => self.settings.pt.samples = value as u8,
+                    Choice::PtPreviewResolution => {
+                        self.settings.pt.preview.resolution = value as u8
+                    }
+                    Choice::PtPreviewSamples => self.settings.pt.preview.samples = value as u8,
+                    Choice::PtPreviewDelay => self.settings.pt.preview.settle = value as u8,
                     Choice::PtBounces => self.settings.pt.bounces = value as u8,
                     Choice::PtLimit => self.settings.pt.limit = value as u8,
                     Choice::BodyPower => self.settings.movement.body_power = value as u8 + 1,
@@ -531,6 +539,9 @@ impl Monitor {
             }
             Action::Dismiss | Action::Ignore => return None,
         };
+        if key == Choice::PtPreviewOn {
+            self.stage_path_allocation();
+        }
         let options = &mut self.settings.options;
         let adjust = |value: &mut u8, min: u8, max: u8| {
             *value = (*value as i8 + step).clamp(min as i8, max as i8) as u8
@@ -590,6 +601,10 @@ impl Monitor {
             Choice::PtAccumulate => self.settings.pt.accumulate ^= true,
             Choice::PtPixels => self.settings.pt.pixels ^= true,
             Choice::PtFreeze => self.settings.pt.frozen ^= true,
+            Choice::PtPaused => self.settings.pt.paused ^= true,
+            Choice::PtStats => self.settings.pt_stats ^= true,
+            Choice::PtPreviewOn => self.settings.pt.preview.enabled ^= true,
+            Choice::PtPreviewAuto => self.settings.pt.preview.auto ^= true,
             Choice::PtReset => self.settings.pt.reset = self.settings.pt.reset.wrapping_add(1),
             Choice::RayAo => {
                 self.settings.ray_methods[0] =
@@ -679,9 +694,9 @@ impl Monitor {
     }
     fn save(&mut self) {
         let mut settings = self.settings;
-        if let Some((method, resolution)) = self.path_candidate {
+        if let Some((method, previous)) = self.path_candidate {
             settings.use_method(method);
-            settings.pt.resolution = resolution;
+            settings.pt = previous;
         }
         self.save_error = self
             .path
@@ -737,7 +752,8 @@ impl Monitor {
             && !self.menu
             && self.aim.is_none()
             && self.remaining.is_none()
-            && self.pt_status.is_empty()
+            && self.pt_status.is_none()
+            && self.pt_feedback.is_none()
         {
             return &[];
         }
@@ -750,6 +766,14 @@ impl Monitor {
                 self.dirty = false;
             }
             return &self.font.vertices;
+        }
+        if self
+            .pt_feedback
+            .as_ref()
+            .is_some_and(|(deadline, _)| Instant::now() >= *deadline)
+        {
+            self.pt_feedback = None;
+            self.dirty = true;
         }
         if self.comparison.open {
             if self.dirty {
@@ -767,16 +791,41 @@ impl Monitor {
                 if let Some(Some(label)) = self.aim {
                     let _ = write!(self.text, "\n{label}");
                 }
-                if self.active || self.aim.is_some_and(|label| label.is_some()) {
+                let compact_pt = self
+                    .pt_status
+                    .filter(|s| self.settings.pt_stats || s.slow());
+                if let Some(status) = compact_pt {
+                    let _ = writeln!(self.text, "\nPT · {}", status.label());
+                    if let Some(elapsed) = status.elapsed {
+                        let time = elapsed.as_secs_f64();
+                        if let Some(interval) = status.refresh {
+                            let _ = writeln!(
+                                self.text,
+                                "Кадр {:.2} с · PT {:.1} Гц",
+                                time,
+                                1. / interval.as_secs_f64().max(0.000001)
+                            );
+                        } else {
+                            let _ = writeln!(self.text, "Кадр {:.2} с", time);
+                        }
+                    }
+                    if status.slow() {
+                        self.text.push_str("Медленное обновление PT\n");
+                    } else if status.frozen {
+                        self.text.push_str("Симуляция заморожена\n");
+                    }
+                }
+                if self.active
+                    || self.aim.is_some_and(|label| label.is_some())
+                    || compact_pt.is_some()
+                {
                     self.font.render(layout, self.settings, self.text.trim());
                 } else {
                     self.font.vertices.clear();
                 }
-                if !self.pt_status.is_empty() {
+                if let Some(status) = self.pt_status.filter(|status| status.busy) {
                     let (a, b) = self.pt_box(layout);
-                    let status = self.pt_status.lines().next().unwrap_or_default();
-                    let progress = self.pt_status.lines().nth(1).unwrap_or_default();
-                    let text = format!("{status} · {progress} · Отмена");
+                    let text = format!("{} · {}% · Отмена", status.phase.label(), status.progress);
                     let sp = (14. * layout.dp).min(
                         (b.x - a.x - 12. * layout.dp) / (0.6 * text.chars().count().max(1) as f32),
                     );
@@ -791,17 +840,34 @@ impl Monitor {
                         false,
                         1.,
                     );
-                    let fraction = progress
-                        .split_whitespace()
-                        .find_map(|s| s.strip_suffix('%').and_then(|p| p.parse::<f32>().ok()))
-                        .unwrap_or(0.)
-                        * 0.01;
+                    let fraction = status.progress as f32 * 0.01;
                     self.font.rect(
                         layout,
                         vec2(a.x, b.y - 2. * layout.dp),
                         vec2(a.x + (b.x - a.x) * fraction.clamp(0., 1.), b.y),
                         glam::vec3(1., 0.70, 0.24),
                         0.,
+                        1.,
+                    );
+                }
+                if let Some((_, notice)) = &self.pt_feedback {
+                    let (mut a, mut b) = self.pt_box(layout);
+                    let shift = vec2(0., 52. * layout.dp);
+                    a += shift;
+                    b += shift;
+                    let sp = (14. * layout.dp).min(
+                        (b.x - a.x - 12. * layout.dp)
+                            / (0.6 * notice.chars().count().max(1) as f32),
+                    );
+                    self.font
+                        .rect(layout, a, b, font::PANEL, 5. * layout.dp, 0.90);
+                    self.font.text(
+                        layout,
+                        vec2(a.x + 6. * layout.dp, (a.y + b.y) * 0.5),
+                        sp,
+                        notice,
+                        font::INK,
+                        false,
                         1.,
                     );
                 }
@@ -863,7 +929,10 @@ impl Monitor {
     }
 
     pub fn pt_cancel_hit(&self, layout: Layout, pos: Vec2) -> bool {
-        if self.menu || self.pt_status.is_empty() || !self.path_tracing().enabled {
+        if self.menu
+            || !self.pt_status.is_some_and(|status| status.busy)
+            || !self.path_tracing().enabled
+        {
             return false;
         }
         let (a, b) = self.pt_box(layout);
@@ -995,7 +1064,7 @@ impl Monitor {
         self.nav.active_method = None;
         self.nav.render_notice.clear();
         if method == RenderMethod::Path {
-            self.path_candidate = Some((old, self.settings.pt.resolution));
+            self.path_candidate = Some((old, self.settings.pt));
             self.nav.active_method = Some(old);
             self.nav.render_notice = "Подготовка Path Tracing".into();
         } else {
@@ -1006,24 +1075,43 @@ impl Monitor {
         self.save();
     }
 
+    fn stage_path_allocation(&mut self) {
+        let method = self.settings.method();
+        if method == RenderMethod::Path {
+            self.path_candidate
+                .get_or_insert((method, self.settings.pt));
+            self.nav.render_notice = "Подготовка сетки Path Tracing".into();
+        }
+    }
+
     pub fn path_candidate_result(&mut self, status: Result<(), &str>) {
-        if let Some((method, resolution)) = self.path_candidate.take() {
+        if let Some((method, previous)) = self.path_candidate.take() {
             if let Err(message) = status {
                 self.settings.use_method(method);
-                self.settings.pt.resolution = resolution;
-                self.nav.render_notice = message.into();
+                self.settings.pt = previous;
+                self.path_restore_notice(message);
             } else {
                 self.nav.render_notice.clear();
             }
             self.nav.active_method = None;
             self.dirty = true;
             self.save();
-        } else if let Err(message) = status {
-            if !self.nav.legacy() && self.settings.method() == RenderMethod::Path {
-                self.stop_path();
-                self.nav.render_notice = message.into();
-            }
+        } else if let Err(message) = status
+            && !self.nav.legacy()
+            && self.settings.method() == RenderMethod::Path
+        {
+            self.stop_path();
+            self.path_restore_notice(message);
         }
+    }
+
+    fn path_restore_notice(&mut self, message: &str) {
+        self.nav.render_notice = format!("{message} · рабочий режим восстановлен");
+        self.pt_feedback = Some((
+            Instant::now() + Duration::from_secs(8),
+            self.nav.render_notice.clone(),
+        ));
+        self.dirty = true;
     }
 
     pub fn stop_path(&mut self) {
@@ -1042,7 +1130,7 @@ impl Monitor {
             self.nav.render_notice.clear();
             self.save();
         }
-        self.pt_status.clear();
+        self.pt_status = None;
         self.dirty = true;
     }
 
@@ -1054,10 +1142,29 @@ impl Monitor {
         }
     }
 
-    pub fn path_status(&mut self, status: String) {
+    pub fn path_status(&mut self, status: Option<crate::pipeline::pt::Status>) {
         if self.pt_status != status {
             self.pt_status = status;
             self.dirty = true;
+        }
+        if self.menu && self.nav.page() == Page::PtAdvanced {
+            self.nav.path_details = status.map_or_else(String::new, |s| {
+                let preview = s
+                    .preview_requested
+                    .map_or_else(|| "Выкл.".into(), |e| format!("{}×{}", e.width, e.height));
+                format!(
+                    "{}\nОсновная {}×{} · расчёт {}×{}\nПредпросмотр {}\nБуфер {}×{} / {:.1} МиБ",
+                    s.label(),
+                    s.requested.width,
+                    s.requested.height,
+                    s.working.width,
+                    s.working.height,
+                    preview,
+                    s.capacity.width,
+                    s.capacity.height,
+                    s.bytes as f64 / 1048576.
+                )
+            });
         }
     }
 
@@ -1671,4 +1778,106 @@ fn variant_method_transitions_visibility_and_failed_allocation() {
     assert_eq!(m.settings.method(), RenderMethod::Rasterization);
     assert_eq!(Settings::load(&path).method(), RenderMethod::Rasterization);
     std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn completed_preview_hides_cancel_and_failed_grid_restores_preferences() {
+    use crate::pipeline::pt::{Phase, Status};
+    let mut monitor = Monitor::new(None);
+    monitor.select_method(RenderMethod::Path);
+    monitor.path_candidate_result(Ok(()));
+    monitor.settings.pt.resolution = 6;
+    let l = Layout::new(vec2(2400., 1080.), Vec2::ZERO, Vec2::ZERO);
+    let (a, b) = monitor.pt_box(l);
+    let tap = (a + b) * 0.5;
+    let status = Status {
+        phase: Phase::Preview,
+        busy: false,
+        progress: 100,
+        requested: ash::vk::Extent2D {
+            width: 1200,
+            height: 540,
+        },
+        preview_requested: Some(ash::vk::Extent2D {
+            width: 150,
+            height: 68,
+        }),
+        working: ash::vk::Extent2D {
+            width: 150,
+            height: 68,
+        },
+        capacity: ash::vk::Extent2D {
+            width: 1200,
+            height: 540,
+        },
+        displayed: Some((
+            ash::vk::Extent2D {
+                width: 150,
+                height: 68,
+            },
+            1,
+        )),
+        displayed_preview: true,
+        elapsed: Some(Duration::from_millis(32)),
+        refresh: None,
+        frozen: false,
+        bytes: 42_000_000,
+    };
+    monitor.path_status(Some(status));
+    assert!(!monitor.pt_cancel_hit(l, tap));
+    monitor.path_status(Some(Status {
+        phase: Phase::Tracing,
+        busy: true,
+        progress: 30,
+        ..status
+    }));
+    assert!(monitor.pt_cancel_hit(l, tap));
+    let before = monitor.settings.pt;
+    monitor.stage_path_allocation();
+    monitor.settings.pt.preview.resolution = 9;
+    monitor.path_candidate_result(Err("Недостаточно памяти"));
+    assert_eq!(monitor.settings.pt, before);
+    assert_eq!(monitor.settings.method(), RenderMethod::Path);
+    assert!(monitor.pt_feedback.is_some());
+}
+
+#[test]
+fn variant_pt_preview_controls_change_only_the_preview() {
+    let l = Layout::new(vec2(2400., 1080.), Vec2::ZERO, Vec2::ZERO).density(2.75);
+    let mut m = Monitor::new(None);
+    m.path_surface(2400, 1080);
+    m.open();
+    let tap = |m: &mut Monitor, action| {
+        let p = m.center(l, action);
+        m.touch(l, Touch::Down, 1, p);
+        m.touch(l, Touch::Up, 1, p)
+    };
+    tap(&mut m, Action::Open(Page::Graphics));
+    tap(&mut m, Action::Select(Choice::RenderChoice, 2));
+    m.path_candidate_result(Ok(()));
+    tap(&mut m, Action::Open(Page::RenderMethod));
+    tap(&mut m, Action::Open(Page::Pick(Choice::PtResolution)));
+    tap(&mut m, Action::Select(Choice::PtResolution, 9));
+    m.path_candidate_result(Ok(()));
+    tap(&mut m, Action::Open(Page::PtAdvanced));
+    tap(&mut m, Action::Open(Page::PtPreview));
+    tap(
+        &mut m,
+        Action::Open(Page::Pick(Choice::PtPreviewResolution)),
+    );
+    tap(&mut m, Action::Select(Choice::PtPreviewResolution, 4));
+    m.path_candidate_result(Ok(()));
+    tap(&mut m, Action::Select(Choice::PtPreviewSamples, 2));
+    tap(&mut m, Action::Apply(Choice::PtPreviewAuto));
+    tap(&mut m, Action::Open(Page::Pick(Choice::PtPreviewDelay)));
+    tap(&mut m, Action::Select(Choice::PtPreviewDelay, 4));
+    tap(&mut m, Action::Apply(Choice::PtPreviewOn));
+    m.path_candidate_result(Ok(()));
+    let path = m.path_tracing();
+    assert_eq!(path.resolution, 9);
+    assert_eq!(path.samples, 0);
+    assert_eq!(path.preview.resolution, 4);
+    assert_eq!(path.preview.samples, 2);
+    assert_eq!(path.preview.settle, 4);
+    assert!(!path.preview.enabled && !path.preview.auto);
 }

@@ -731,6 +731,10 @@ impl Renderer {
         }
     }
 
+    pub fn path_state(&self) -> Option<crate::pipeline::pt::Status> {
+        self.graphics.path_state()
+    }
+
     pub fn path_status(&self) -> String {
         if !self.compute {
             "PT недоступен: очередь Vulkan без Compute".into()
@@ -1058,7 +1062,13 @@ impl Renderer {
                 }
             } else if let Some(mut presenter) = self.presenter.take() {
                 presenter.destroy(&self.device);
-                self.capture_start = None;
+                if self
+                    .capture_start
+                    .take()
+                    .is_some_and(|(slot, _, _)| slot != presenter::PAUSE)
+                {
+                    self.graphics.release_comparison_path(&self.device);
+                }
             }
             let render_scene = display.is_none_or(|plan| plan.capture.is_some());
             if !self.measuring_next
@@ -1091,7 +1101,13 @@ impl Renderer {
             if render_scene {
                 self.graphics
                     .upload(&self.device, vertices, nodes, mode, static_count)?;
-                self.graphics.upload_rays(&self.device, secondary)?;
+                self.graphics.upload_rays(
+                    &self.device,
+                    secondary,
+                    matrix,
+                    self.rotation,
+                    camera,
+                )?;
             }
             let hud = if display.is_some() {
                 let overlay = &vertices[vertices.len().saturating_sub(self.hud_count)..];

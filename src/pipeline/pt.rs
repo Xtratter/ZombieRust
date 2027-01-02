@@ -1,10 +1,14 @@
 use super::{Device, Kind, Result, View, allocate, create_pipeline, rt, shader, vk};
 use crate::trace::Node;
 use glam::Mat4;
-use std::{cell::Cell, mem::size_of, time::Instant};
+use std::{
+    cell::Cell,
+    mem::size_of,
+    time::{Duration, Instant},
+};
 
 mod schedule;
-use schedule::{Batch, History};
+use schedule::{Batch, History, Motion, MotionSample};
 
 const STAGES: vk::ShaderStageFlags = vk::ShaderStageFlags::from_raw(
     vk::ShaderStageFlags::COMPUTE.as_raw() | vk::ShaderStageFlags::FRAGMENT.as_raw(),
@@ -24,6 +28,35 @@ pub const SCALES: [(&str, u64, u64); 10] = [
     ("1×", 1, 1),
 ];
 
+pub const SETTLE_MS: [u64; 6] = [0, 100, 250, 500, 1000, 2000];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Preview {
+    pub enabled: bool,
+    pub resolution: u8,
+    pub samples: u8,
+    pub auto: bool,
+    pub settle: u8,
+}
+
+impl Default for Preview {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            resolution: 0,
+            samples: 0,
+            auto: true,
+            settle: 2,
+        }
+    }
+}
+
+impl Preview {
+    pub fn delay(self) -> std::time::Duration {
+        std::time::Duration::from_millis(SETTLE_MS[usize::from(self.settle.min(5))])
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Options {
     pub enabled: bool,
@@ -36,11 +69,13 @@ pub struct Options {
     pub bounces: u8,
     pub limit: u8,
     pub reset: u32,
+    pub preview: Preview,
+    pub paused: bool,
 }
 
 impl Options {
     pub fn spp(self) -> u32 {
-        1 << self.samples.min(1)
+        1 << self.samples.min(2)
     }
 
     pub fn depth(self) -> u32 {
@@ -57,6 +92,41 @@ impl Options {
         vk::Extent2D {
             width: scale(full.width),
             height: scale(full.height),
+        }
+    }
+
+    pub fn capacity_resolution(self) -> u8 {
+        if self.preview.enabled {
+            self.resolution.max(self.preview.resolution)
+        } else {
+            self.resolution
+        }
+    }
+
+    pub fn preview_extent(self, full: vk::Extent2D) -> vk::Extent2D {
+        Self {
+            resolution: self.preview.resolution,
+            ..self
+        }
+        .extent(full)
+    }
+
+    fn work(self, preview: bool, available: u8) -> Self {
+        let resolution = if preview {
+            self.preview.resolution
+        } else {
+            self.resolution
+        };
+        let samples = if preview {
+            self.preview.samples
+        } else {
+            self.samples
+        };
+        Self {
+            resolution: resolution.min(available),
+            samples,
+            accumulate: self.accumulate && !preview,
+            ..self
         }
     }
 
@@ -127,10 +197,80 @@ impl Buffer {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Snapshot {
+    view: View,
+    options: Options,
+    signature: u64,
+    preview: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    Preview,
+    Tracing,
+    Accumulating,
+    Complete,
+    Paused,
+}
+
+impl Phase {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Preview => "Предпросмотр",
+            Self::Tracing => "Трассировка",
+            Self::Accumulating => "Накопление",
+            Self::Complete => "Завершено",
+            Self::Paused => "Приостановлено",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Status {
+    pub phase: Phase,
+    pub busy: bool,
+    pub progress: u32,
+    pub requested: vk::Extent2D,
+    pub preview_requested: Option<vk::Extent2D>,
+    pub working: vk::Extent2D,
+    pub capacity: vk::Extent2D,
+    pub displayed: Option<(vk::Extent2D, u32)>,
+    pub displayed_preview: bool,
+    pub elapsed: Option<Duration>,
+    pub refresh: Option<Duration>,
+    pub frozen: bool,
+    pub bytes: u64,
+}
+
+impl Status {
+    pub fn label(self) -> String {
+        let (extent, spp) = self.displayed.unwrap_or((self.working, 0));
+        let mode = if self.displayed_preview
+            && matches!(self.phase, Phase::Tracing | Phase::Accumulating)
+        {
+            "Предпросмотр на экране"
+        } else {
+            self.phase.label()
+        };
+        format!("{mode} {}×{} / {spp} spp", extent.width, extent.height)
+    }
+
+    pub fn slow(self) -> bool {
+        self.phase != Phase::Paused
+            && (self
+                .refresh
+                .or(self.elapsed)
+                .is_some_and(|time| time >= Duration::from_millis(120)))
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Tracer {
     capacity: vk::Extent2D,
     capacity_scale: u8,
+    motion: Motion,
+    snapshot: Option<Snapshot>,
     geom: rt::Geometry,
     raw: Buffer,
     output: Buffer,
@@ -160,7 +300,7 @@ impl Tracer {
     }
 
     pub fn fits(&self, pass: vk::RenderPass, full: vk::Extent2D, options: Options) -> bool {
-        self.compatible(pass, full) && self.capacity_scale >= options.resolution
+        self.compatible(pass, full) && self.capacity_scale >= options.capacity_resolution()
     }
 
     pub fn supported(&self) -> u8 {
@@ -172,7 +312,11 @@ impl Tracer {
     }
 
     pub fn estimate(full: vk::Extent2D, options: Options) -> (u64, u64) {
-        let extent = options.extent(full);
+        let extent = Options {
+            resolution: options.capacity_resolution(),
+            ..options
+        }
+        .extent(full);
         let pixels = u64::from(extent.width) * u64::from(extent.height);
         // Запас покрывает округление аллокаций и небольшой буфер счётчиков.
         (
@@ -191,8 +335,12 @@ impl Tracer {
     ) -> Result<()> {
         self.pass = pass;
         self.full = full;
-        self.capacity = options.extent(full);
-        self.capacity_scale = options.resolution;
+        self.capacity_scale = options.capacity_resolution();
+        self.capacity = Options {
+            resolution: self.capacity_scale,
+            ..options
+        }
+        .extent(full);
         let pixels = u64::from(self.capacity.width) * u64::from(self.capacity.height);
         let storage = vk::BufferUsageFlags::STORAGE_BUFFER;
         self.geom.setup(device, types)?;
@@ -320,9 +468,58 @@ impl Tracer {
         }
     }
 
-    pub fn upload(&mut self, device: &Device, geometry: (&[Node], usize)) -> Result<()> {
+    pub fn upload(
+        &mut self,
+        device: &Device,
+        geometry: (&[Node], usize),
+        mut view: View,
+        options: Options,
+    ) -> Result<()> {
+        let now = Instant::now();
         let mut history = self.history.get();
-        history.acknowledge(Instant::now());
+        history.acknowledge(now);
+        // Дробная фаза неба относится к растеризации. Для PT она постоянна.
+        if view.camera[3] >= 2. {
+            view.camera[3] = view.camera[3].floor();
+        }
+        let m = Mat4::from_cols_array(&view.matrix);
+        let sample = MotionSample {
+            eye: glam::vec3(view.camera[0], view.camera[1], view.camera[2]),
+            forward: glam::vec3(m.x_axis.w, m.y_axis.w, m.z_axis.w).normalize_or_zero(),
+            right: glam::vec3(m.x_axis.x, m.y_axis.x, m.z_axis.x).normalize_or_zero(),
+        };
+        let preview = self.motion.preview(sample, options, now);
+        let work = options.work(preview, self.capacity_scale);
+        let matches = self.snapshot.is_some_and(|s| {
+            s.preview == preview
+                && s.options.resolution == work.resolution
+                && s.options.integrator() == work.integrator()
+        });
+        if matches && (history.busy() || work.paused) {
+            // Камера и BVH закреплены до завершения прохода.
+            // Разрешено сменить только режим фильтрации или временно остановить расчёт.
+            self.snapshot.as_mut().unwrap().options = work;
+        } else {
+            if !matches {
+                history.interrupt();
+                history.last_publish = None;
+                history.interval = None;
+            }
+            self.geom.upload(device, geometry)?;
+            if self.geom.ready {
+                self.geometry_key = geometry_signature(geometry);
+            }
+            self.snapshot = Some(Snapshot {
+                signature: integrator_signature(
+                    view_signature(&view, self.geometry_key),
+                    work,
+                    preview,
+                ),
+                view,
+                options: work,
+                preview,
+            });
+        }
         self.history.set(history);
         if history.extent.width != 0 {
             unsafe {
@@ -332,10 +529,6 @@ impl Tracer {
                 device.unmap_memory(self.counters.memory);
             }
         }
-        self.geom.upload(device, geometry)?;
-        if self.geom.ready {
-            self.geometry_key = geometry_signature(geometry);
-        }
         Ok(())
     }
 
@@ -343,31 +536,75 @@ impl Tracer {
         self.geom.ready
     }
 
-    pub fn status(&self, options: Options) -> String {
+    pub fn status(&self, options: Options) -> Status {
         let h = self.history.get();
-        let wanted = options.extent(self.full);
-        let (phase, percent) = h.progress();
-        let seconds = h
-            .started
-            .map(|at| at.elapsed())
-            .or(h.finished)
-            .unwrap_or_default()
-            .as_secs_f32();
-        let working = Options {
-            resolution: options.resolution.min(self.capacity_scale),
-            ..options
-        }
-        .extent(self.full);
-        let label = if h.extent.width != 0 && h.extent != working {
-            "Предпросмотр"
+        let preview = self.snapshot.is_some_and(|s| s.preview);
+        let working = self.snapshot.map_or_else(
+            || options.extent(self.full),
+            |s| s.options.extent(self.full),
+        );
+        let active = self.snapshot.map_or(options, |s| s.options);
+        let displayed_current = h.published.filter(|p| p.signature == h.signature);
+        let accumulating =
+            active.accumulate && displayed_current.is_some_and(|p| p.spp < active.cap());
+        let phase = if options.paused {
+            Phase::Paused
+        } else if preview {
+            Phase::Preview
+        } else if accumulating {
+            Phase::Accumulating
+        } else if h.progress() == 100 {
+            Phase::Complete
         } else {
-            "PT"
+            Phase::Tracing
         };
+        let progress = if phase == Phase::Accumulating {
+            displayed_current.map_or(0, |p| p.spp * 100 / active.cap())
+        } else {
+            h.progress()
+        };
+        Status {
+            phase,
+            busy: (h.busy() || accumulating) && !options.paused,
+            progress,
+            requested: options.extent(self.full),
+            preview_requested: options
+                .preview
+                .enabled
+                .then(|| options.preview_extent(self.full)),
+            working,
+            capacity: self.capacity,
+            displayed: h.published.map(|p| (p.extent, p.spp)),
+            displayed_preview: h.published.is_some_and(|p| p.preview),
+            elapsed: h.finished,
+            refresh: h.interval.filter(|interval| {
+                h.last_publish.is_some_and(|last| {
+                    last.elapsed() <= (*interval * 3).max(Duration::from_secs(2))
+                })
+            }),
+            frozen: options.frozen,
+            bytes: self.bytes(),
+        }
+    }
+
+    pub fn diagnostic(&self, options: Options) -> String {
+        let h = self.history.get();
+        let status = self.status(options);
+        let time = status
+            .elapsed
+            .map_or_else(|| "—".into(), |d| format!("{:.3} с", d.as_secs_f64()));
         let mut text = format!(
-            "{label} {}×{} / {} spp\n{phase} {percent}% / {seconds:.2} с\nОтражения {}/{} / лучей {}\n{} КиБ / проходы {}/{}",
-            h.extent.width,
-            h.extent.height,
-            h.spp,
+            "{}\n{} {}% / {}\nОсновная {}×{} · расчёт {}×{} · ёмкость {}×{}\nОтражения {}/{} / лучей {}\n{} КиБ / проходы {}/{}",
+            status.label(),
+            status.phase.label(),
+            status.progress,
+            time,
+            status.requested.width,
+            status.requested.height,
+            status.working.width,
+            status.working.height,
+            status.capacity.width,
+            status.capacity.height,
             self.last_counts[1],
             options.depth(),
             self.last_counts[0],
@@ -375,29 +612,38 @@ impl Tracer {
             h.passes[0],
             h.passes[1]
         );
-        if h.extent != wanted {
-            use std::fmt::Write;
-            let _ = write!(text, "\nВыбрано {}×{}", wanted.width, wanted.height);
-        }
-        if let Some(frame) = h
-            .published
-            .filter(|p| p.extent != h.extent || p.spp != h.spp)
-        {
+        if let Some(size) = status.preview_requested {
             use std::fmt::Write;
             let _ = write!(
                 text,
-                "\nНа экране {}×{} / {} spp",
-                frame.extent.width, frame.extent.height, frame.spp
+                "\nПредпросмотр {}×{} / {} spp",
+                size.width,
+                size.height,
+                1 << options.preview.samples.min(2)
+            );
+        }
+        if let Some(rate) = status.refresh {
+            use std::fmt::Write;
+            let _ = write!(
+                text,
+                "\nОбновление PT {:.1} Гц",
+                1. / rate.as_secs_f64().max(0.000001)
             );
         }
         text
     }
 
     pub fn published(&self) -> Option<(vk::Extent2D, u32)> {
-        self.history
-            .get()
+        let work = self.snapshot?;
+        let history = self.history.get();
+        history
             .published
-            .map(|frame| (frame.extent, frame.spp))
+            .filter(|p| {
+                p.signature == work.signature
+                    && !p.preview
+                    && history.filter_ready(work.options.denoise)
+            })
+            .map(|p| (p.extent, p.spp))
     }
 
     #[cfg(test)]
@@ -455,24 +701,18 @@ impl Tracer {
         (history.spp, history.passes, pixels)
     }
 
-    pub fn record(
-        &self,
-        device: &Device,
-        cmd: vk::CommandBuffer,
-        view: &View,
-        mut options: Options,
-    ) -> View {
+    pub fn record(&self, device: &Device, cmd: vk::CommandBuffer) -> View {
+        let work = self.snapshot.expect("поза PT загружена перед записью");
         let mut history = self.history.get();
-        options.resolution = options.resolution.min(self.capacity_scale);
-        let mut data = *view;
-        // Текущий PT использует интенсивность неба. Дробная фаза ветра
-        // применяется только в гибридной атмосфере и не меняет интеграл PT.
-        if data.camera[3] >= 2. {
-            data.camera[3] = data.camera[3].floor();
-        }
-        let scene = view_signature(&data, self.geometry_key);
-        let signature = integrator_signature(scene, options);
-        let plan = history.plan(scene, signature, options, self.full, Instant::now());
+        let options = work.options;
+        let mut data = work.view;
+        let plan = history.plan(
+            work.signature,
+            options,
+            self.full,
+            work.preview,
+            Instant::now(),
+        );
         self.history.set(history);
 
         data.transform_for_pt();
@@ -666,12 +906,13 @@ fn view_signature(view: &View, geometry: u64) -> u64 {
     hasher.finish()
 }
 
-fn integrator_signature(scene: u64, options: Options) -> u64 {
+fn integrator_signature(scene: u64, options: Options, preview: bool) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     scene.hash(&mut h);
     options.integrator().hash(&mut h);
     options.resolution.hash(&mut h);
+    preview.hash(&mut h);
     h.finish()
 }
 
@@ -713,4 +954,43 @@ fn all_resolution_steps_include_the_exact_surface() {
         .extent(odd)
             == odd
     );
+}
+
+#[test]
+fn rc2_idle_interpolation_changed_exact_view_hash_without_camera_motion() {
+    let level = crate::level::Level::with_workshop();
+    let pose = crate::scene::workshop::comparison_view(&level, 20. / 9.);
+    let mut keys = std::collections::BTreeSet::new();
+    let mut motion = Motion::default();
+    let now = Instant::now();
+    for i in 0..127 {
+        let jitter = pose.interpolate(pose, i as f32 / 127.);
+        let matrix = jitter.projection(20. / 9.);
+        let view = View {
+            matrix: matrix.to_cols_array(),
+            rotation: [1., 0.],
+            focus: [0.; 2],
+            camera: jitter.camera.extend(3.).to_array(),
+            sun: [0., 1., 0., 0.],
+            map: [0.; 4],
+        };
+        keys.insert(view_signature(&view, 23));
+        let sample = MotionSample {
+            eye: jitter.camera,
+            forward: glam::vec3(matrix.x_axis.w, matrix.y_axis.w, matrix.z_axis.w)
+                .normalize_or_zero(),
+            right: glam::vec3(matrix.x_axis.x, matrix.y_axis.x, matrix.z_axis.x)
+                .normalize_or_zero(),
+        };
+        assert!(!motion.preview(
+            sample,
+            Options::default(),
+            now + Duration::from_millis(i * 16)
+        ));
+    }
+    println!(
+        "RC2: {} точных сигнатур из 127 интерполяций одной позы",
+        keys.len()
+    );
+    assert!(keys.len() > 1, "RC2 различал одинаковые для игрока позы");
 }
