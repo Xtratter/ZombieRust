@@ -218,6 +218,7 @@ fn raw(gpu: &Probe, p: &Presenter, slot: usize) -> Vec<u8> {
 #[ignore = "Сравнение Rasterization, Hybrid RT и PT, альфа, Blur и зерно Vulkan"]
 fn gpu_menu_comparison() {
     let mut gpu = Probe::with_size(1200, 540);
+    gpu.with_workshop();
     let pose = crate::scene::workshop::comparison_view(&gpu.level, 20. / 9.);
     gpu.inspect = true;
     let sun = Sun::default();
@@ -286,6 +287,9 @@ fn gpu_menu_comparison() {
     );
     capture(&gpu, &mut presenter, pose, AFTER);
     let images = [PAUSE, BEFORE, AFTER].map(|slot| raw(&gpu, &presenter, slot));
+    if let Some(output) = std::env::var_os("ZR_COMPARISON_CAPTURE") {
+        std::fs::write(output, &images[BEFORE]).unwrap();
+    }
     for (first, second) in [(PAUSE, BEFORE), (BEFORE, AFTER), (PAUSE, AFTER)] {
         let diff = |a: &[u8], b: &[u8]| {
             (0..3)
@@ -414,6 +418,13 @@ fn gpu_menu_comparison() {
         grain_frame: 17,
         ..paused
     };
+    if let Some(output) = std::env::var_os("ZR_CAMERA_MENU_CAPTURE") {
+        tap(&mut menu, Action::Open(Page::Camera));
+        let overlay = menu.vertices(level, Mode::K3, crate::sim::Profile::B, true);
+        let frame = display(&gpu, &mut presenter, frosted, overlay, None, true).0;
+        std::fs::write(output, &frame).unwrap();
+        tap(&mut menu, Action::Open(Page::Game));
+    }
     still(&mut menu, &mut presenter, "game", frosted);
     tap(&mut menu, Action::Open(Page::Interface));
     still(&mut menu, &mut presenter, "interface", frosted);

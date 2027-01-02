@@ -65,7 +65,7 @@ fn thermal_label(code: i32) -> Option<&'static str> {
     .copied()
 }
 
-fn cpu_clock() -> Option<(Instant, Duration, u32)> {
+pub(crate) fn cpu_clock() -> Option<(Instant, Duration, u32)> {
     let mut time = ndk::timespec {
         tv_sec: 0,
         tv_nsec: 0,
@@ -83,7 +83,10 @@ fn cpu_clock() -> Option<(Instant, Duration, u32)> {
     ))
 }
 
-fn cpu_share(old: (Instant, Duration, u32), new: (Instant, Duration, u32)) -> Option<f64> {
+pub(crate) fn cpu_share(
+    old: (Instant, Duration, u32),
+    new: (Instant, Duration, u32),
+) -> Option<f64> {
     if old.2 != new.2 || new.2 == 0 {
         return None;
     }
@@ -103,7 +106,7 @@ fn gpu_share(raw: &str) -> Option<f64> {
     Some(100. * busy as f64 / total as f64)
 }
 
-fn rss(raw: &str) -> Option<f64> {
+pub(crate) fn rss(raw: &str) -> Option<f64> {
     let mut tokens = raw
         .lines()
         .find_map(|s| s.strip_prefix("VmRSS:"))?

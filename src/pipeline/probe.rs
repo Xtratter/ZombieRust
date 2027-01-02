@@ -9,6 +9,7 @@ use crate::{
 };
 use ash::{Device, Entry, Instance};
 use glam::{Mat4, Vec2, Vec3, vec2, vec3};
+mod camera;
 pub(super) mod cluster;
 mod daylight;
 mod gi;
@@ -49,6 +50,7 @@ struct Probe {
     fixture: Option<crate::trace::Tree>,
     inspect: bool,
     movement: Option<crate::movement::Rig>,
+    first_body: Option<crate::scene::FirstBody>,
     prepare_movement: std::time::Duration,
     use_pose_pitch: bool,
     ui_mode: Option<Mode>,
@@ -241,6 +243,7 @@ impl Probe {
                 fixture: None,
                 inspect: false,
                 movement: None,
+                first_body: None,
                 prepare_movement: std::time::Duration::ZERO,
                 use_pose_pitch: false,
                 ui_mode: None,
@@ -389,7 +392,7 @@ impl Probe {
         }
         let prepare = std::time::Instant::now();
         let fixed = self.scene.static_count();
-        self.scene.update_visual(
+        self.scene.update_camera(
             pose,
             &Input::default(),
             Layout::new(
@@ -399,6 +402,7 @@ impl Probe {
             ),
             self.inspect,
             self.movement,
+            self.first_body,
         );
         self.scene
             .add_particles(&self.particle_vertices, self.overlay.len());
