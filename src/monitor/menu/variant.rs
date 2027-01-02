@@ -8,6 +8,10 @@ const TABS: [(Page, &str); 4] = [
 ];
 const ROOTS: [Page; 4] = [Game, Graphics, Interface, Page::Tools];
 
+pub(super) const SELECTED: glam::Vec3 = glam::vec3(0.236, 0.187, 0.115);
+const TRACK: glam::Vec3 = glam::vec3(0.043, 0.051, 0.063);
+const RULE: glam::Vec3 = glam::vec3(0.276, 0.301, 0.328);
+
 impl Navigation {
     pub(in crate::monitor) fn legacy(&self) -> bool {
         #[cfg(test)]
@@ -30,6 +34,264 @@ impl Navigation {
         }
     }
 
+    pub(super) fn variant_shell(
+        &mut self,
+        f: &mut Font,
+        l: Layout,
+        state: State,
+        sp: f32,
+    ) -> (Vec2, Vec2) {
+        let dp = l.dp;
+        let outer = l.safe_min + vec2(5., 6.) * dp;
+        let end = l.safe_max - vec2(5., 6.) * dp;
+        let gap = 14. * dp;
+        let pad = 13. * dp;
+        f.rect(l, Vec2::ZERO, l.screen, BG, 0., 0.19);
+        let mut x = outer.x;
+        if !self.small {
+            let width = ((end.x - outer.x) * 0.207).clamp(128. * dp, 205. * dp);
+            let panel = vec2(outer.x + width, end.y);
+            self.surface(f, l, outer, panel);
+            let px = outer.x + pad;
+            let separator = |f: &mut Font, y| {
+                f.rect(l, vec2(px, y), vec2(panel.x - pad, y + dp), RULE, 0., 0.55)
+            };
+            let brand_sp = (sp * 1.16).min((width - 2. * pad) / 6.);
+            f.text(
+                l,
+                vec2(px, outer.y + 24. * dp),
+                brand_sp,
+                "ZOMBIE",
+                INK,
+                true,
+                1.,
+            );
+            f.text(
+                l,
+                vec2(px + 3.6 * brand_sp, outer.y + 24. * dp),
+                brand_sp,
+                "RUST",
+                TEAL,
+                true,
+                1.,
+            );
+            separator(f, outer.y + 46. * dp);
+            let tab_top = outer.y + 54. * dp;
+            let available = (end.y - tab_top - 62. * dp) / ROOTS.len() as f32;
+            let stride = available.clamp(48. * dp, 57. * dp);
+            let tab_sp = sp.min((width - 32. * dp) / 8.6);
+            for (i, &page) in ROOTS.iter().enumerate() {
+                let top = tab_top + i as f32 * stride;
+                let touch_a = vec2(outer.x + 7. * dp, top);
+                let touch_b = vec2(panel.x - 7. * dp, top + 48. * dp);
+                let action = Open(page);
+                let active = self.stack.first() == Some(&page);
+                let pressed = self
+                    .press
+                    .is_some_and(|p| p.action == action && !p.drag && !p.blocked);
+                if active || pressed {
+                    f.rect(
+                        l,
+                        touch_a + Vec2::Y * 4. * dp,
+                        touch_b - Vec2::Y * 4. * dp,
+                        SELECTED,
+                        5. * dp,
+                        1.,
+                    );
+                    if active {
+                        f.rect(
+                            l,
+                            touch_a + vec2(1., 9.) * dp,
+                            vec2(touch_a.x + 3. * dp, touch_b.y - 9. * dp),
+                            TEAL,
+                            dp,
+                            1.,
+                        );
+                    }
+                }
+                let fg = if active { TEAL } else { INK };
+                let y = top + 24. * dp;
+                let number = ["01", "02", "03", "04"][i];
+                f.text(
+                    l,
+                    vec2(px + 4. * dp, y),
+                    tab_sp * 0.75,
+                    number,
+                    if active { TEAL } else { MUTED },
+                    false,
+                    1.,
+                );
+                f.text(
+                    l,
+                    vec2(px + 30. * dp, y),
+                    tab_sp,
+                    page.title(),
+                    fg,
+                    true,
+                    1.,
+                );
+                self.add_hit(
+                    f,
+                    Hit {
+                        a: touch_a,
+                        b: touch_b,
+                        action,
+                    },
+                    true,
+                );
+            }
+            if end.y - tab_top >= (4. * 48. + 55.) * dp {
+                separator(f, end.y - 60. * dp);
+                f.text(
+                    l,
+                    vec2(px, end.y - 43. * dp),
+                    tab_sp * 0.82,
+                    "Активный режим",
+                    MUTED,
+                    false,
+                    1.,
+                );
+                let mode = if state.mode == Mode::K2 {
+                    RenderMethod::Rasterization
+                } else {
+                    self.active_method
+                        .unwrap_or_else(|| state.settings.method())
+                };
+                let label = mode.label();
+                let mode_sp = sp.min((width - 2. * pad) / (label.len() as f32 * 0.6));
+                f.text(
+                    l,
+                    vec2(px, end.y - 22. * dp),
+                    mode_sp,
+                    label,
+                    TEAL,
+                    true,
+                    1.,
+                );
+            }
+            x = panel.x + gap;
+        }
+        let origin = vec2(x, outer.y);
+        self.surface(f, l, origin, end);
+        (origin + vec2(pad, 4. * dp), end - vec2(pad, 12. * dp))
+    }
+
+    fn surface(&self, f: &mut Font, l: Layout, a: Vec2, b: Vec2) {
+        f.rect(l, a, b, RULE, 7. * l.dp, 0.58);
+        f.rect(
+            l,
+            a + Vec2::splat(l.dp),
+            b - Vec2::splat(l.dp),
+            BG,
+            6. * l.dp,
+            0.96,
+        );
+    }
+
+    pub(super) fn slim_button(
+        &mut self,
+        f: &mut Font,
+        l: Layout,
+        a: Vec2,
+        b: Vec2,
+        label: &str,
+        action: Action,
+        active: bool,
+        sp: f32,
+    ) {
+        let pressed = self
+            .press
+            .is_some_and(|p| p.action == action && !p.drag && !p.blocked);
+        let tint = if active {
+            TEAL
+        } else if pressed {
+            SELECTED
+        } else {
+            PANEL
+        };
+        let inset = Vec2::Y * ((b.y - a.y - 34. * l.dp) * 0.5).max(0.);
+        f.rect(l, a + inset, b - inset, tint, 5. * l.dp, 1.);
+        let width = sp * 0.6 * label.chars().count() as f32;
+        f.text(
+            l,
+            vec2((a.x + b.x - width) * 0.5, (a.y + b.y) * 0.5),
+            sp,
+            label,
+            if active { BG } else { INK },
+            true,
+            1.,
+        );
+        self.add_hit(f, Hit { a, b, action }, true);
+    }
+
+    pub(super) fn breadcrumb(
+        &self,
+        f: &mut Font,
+        l: Layout,
+        at: Vec2,
+        right: f32,
+        sp: f32,
+        error: bool,
+    ) {
+        let page = self.page();
+        let root = self.stack.iter().copied().find(|p| ROOTS.contains(p));
+        let current = if error {
+            "Ошибка записи"
+        } else if page == Graphics {
+            "Категории"
+        } else {
+            page.title()
+        };
+        let prefix = root.filter(|_| !error && (page == Graphics || Some(page) != root));
+        let total = current.chars().count() + prefix.map_or(0, |p| p.title().chars().count() + 5);
+        let available = (right - at.x).max(1.);
+        let size = sp.min(available / (0.6 * total.max(1) as f32));
+        let mut x = at.x;
+        if let Some(root) = prefix.filter(|_| size >= 11. * l.dp) {
+            let label = root.title();
+            f.text(l, at, size, label, MUTED, true, 1.);
+            x += label.chars().count() as f32 * 0.6 * size + 8. * l.dp;
+            f.text(
+                l,
+                vec2(x, at.y),
+                size,
+                if page == Graphics { "·" } else { "›" },
+                TEAL,
+                true,
+                1.,
+            );
+            x += 16. * l.dp;
+        }
+        let size = sp.min((right - x).max(1.) / (0.6 * current.chars().count().max(1) as f32));
+        if size >= 9. * l.dp {
+            f.text(
+                l,
+                vec2(x, at.y),
+                size,
+                current,
+                if error { TEAL } else { INK },
+                true,
+                1.,
+            );
+        }
+    }
+
+    pub(super) fn tile_slots(rows: &[Row], columns: usize) -> Vec<(usize, usize, usize)> {
+        let (mut line, mut col) = (0, 0);
+        rows.iter()
+            .map(|row| {
+                let span = if row.wide { columns } else { 1 };
+                if col + span > columns {
+                    line += 1;
+                    col = 0;
+                }
+                let slot = (line, col, span);
+                col += span;
+                slot
+            })
+            .collect()
+    }
+
     pub(super) fn variant_header(
         &mut self,
         font: &mut Font,
@@ -40,7 +302,7 @@ impl Navigation {
         top: f32,
         sp: f32,
     ) -> f32 {
-        if self.stack.iter().all(|p| *p != Graphics) {
+        if self.page() != Graphics {
             return top;
         }
         let h = 48. * l.dp;
@@ -49,13 +311,21 @@ impl Navigation {
         let selected = self
             .active_method
             .unwrap_or_else(|| state.settings.method());
+        font.rect(
+            l,
+            vec2(left, top),
+            vec2(right, top + h),
+            TRACK,
+            6. * l.dp,
+            0.95,
+        );
         if state.mode == Mode::K3 {
             for method in RenderMethod::ALL {
                 let i = method as usize;
                 let x = left + i as f32 * (width + gap);
                 let label = method.label();
                 let text = sp.min((width - gap) / (label.len() as f32 * 0.6));
-                self.button(
+                self.slim_button(
                     font,
                     l,
                     vec2(x, top),
@@ -93,6 +363,57 @@ impl Navigation {
             y += 22. * l.dp;
         }
         y
+    }
+
+    pub(super) fn category_footer(
+        &mut self,
+        f: &mut Font,
+        l: Layout,
+        top: Vec2,
+        corner: Vec2,
+        page: Page,
+        sp: f32,
+    ) -> f32 {
+        let dp = l.dp;
+        let width = corner.x - top.x;
+        let sp = sp.min(width * 0.48 / 10.2);
+        let y = corner.y - 48. * dp;
+        let separator = y - 3. * dp;
+        f.rect(
+            l,
+            vec2(top.x, separator),
+            vec2(corner.x, separator + dp),
+            RULE,
+            0.,
+            0.5,
+        );
+        let right = if page == Lighting {
+            Page::LightingAdvanced
+        } else {
+            Page::PtAdvanced
+        };
+        let w = (sp * 12. + 12. * dp).min(width * 0.49);
+        self.slim_button(
+            f,
+            l,
+            vec2(top.x, y),
+            vec2(top.x + w, corner.y),
+            "‹  К категориям",
+            Action::Back,
+            false,
+            sp,
+        );
+        self.slim_button(
+            f,
+            l,
+            vec2(corner.x - w, y),
+            corner,
+            "+  Дополнительно",
+            Open(right),
+            false,
+            sp,
+        );
+        separator - 4. * dp
     }
 
     pub(super) fn draw_segments(
@@ -145,6 +466,10 @@ impl Navigation {
     pub(super) fn variant_rows(&self, state: State) -> Option<Vec<Row>> {
         let s = state.settings;
         let tile = |page: Page, detail: String| Row::new(page.title(), detail, Open(page));
+        let span = |mut row: Row| {
+            row.wide = true;
+            row
+        };
         let item = |c: Choice| Row::new(c.name(), state.value(c), Apply(c));
         Some(match self.page() {
             Game => vec![
@@ -164,31 +489,52 @@ impl Navigation {
                 },
             ],
             Graphics => {
+                let mode = if state.mode == Mode::K2 {
+                    RenderMethod::Rasterization
+                } else {
+                    self.active_method.unwrap_or_else(|| s.method())
+                };
+                let mut materials = tile(
+                    Page::Materials,
+                    if mode == RenderMethod::Path {
+                        "Параметры поверхностей PT".into()
+                    } else {
+                        format!("{} · Normal Maps · IBL", state.value(Materials))
+                    },
+                );
+                materials.name = "Материалы".into();
                 let mut rows = vec![
-                    tile(Quality, state.value(Target)),
-                    tile(Lighting, format!("Shadows · {}", state.value(Shadows))),
-                    tile(Page::Materials, state.value(Materials)),
                     tile(
+                        Quality,
+                        format!("{} / {}", state.value(QualityPreset), state.value(Target)),
+                    ),
+                    tile(Lighting, "Shadows, Sky, Sun".into()),
+                ];
+                if mode == RenderMethod::Path {
+                    rows.push(span(materials));
+                } else {
+                    rows.push(materials);
+                    rows.push(tile(
                         Page::Particles,
                         match (s.particles.smoke, s.particles.dust) {
-                            (true, true) => "Дым и пыль",
-                            (true, false) => "Дым",
-                            (false, true) => "Пыль",
-                            (false, false) => "Выкл.",
+                            (true, true) => "Дым и пыль · частицы",
+                            (true, false) => "Дым · частицы",
+                            (false, true) => "Пыль · частицы",
+                            (false, false) => "Частицы и разрешение слоя",
                         }
                         .into(),
-                    ),
-                ];
-                if state.mode == Mode::K3 {
-                    match self.active_method.unwrap_or_else(|| s.method()) {
-                        RenderMethod::Rasterization => {}
-                        RenderMethod::Hybrid => {
-                            rows.push(tile(Page::Ray, "Shadows, Reflections, AO, GI".into()))
-                        }
-                        RenderMethod::Path => {
-                            rows.push(tile(Page::RenderMethod, state.value(PtResolution)))
-                        }
-                    }
+                    ));
+                }
+                match mode {
+                    RenderMethod::Rasterization => {}
+                    RenderMethod::Hybrid => rows.push(span(tile(
+                        Page::Ray,
+                        "Качество RT, Shadows, Reflections, AO и GI".into(),
+                    ))),
+                    RenderMethod::Path => rows.push(span(tile(
+                        Page::RenderMethod,
+                        "Разрешение, выборки и Denoise".into(),
+                    ))),
                 }
                 rows
             }
@@ -244,14 +590,31 @@ impl Navigation {
                 rows.push(tile(Page::RayAdvanced, "PCSS, пределы, история".into()));
                 rows
             }
-            Page::RenderMethod => {
-                let mut rows = [PtResolution, PtSamples, PtBounces, PtLimit]
-                    .into_iter()
-                    .map(|c| Row::new(c.name(), state.value(c), Open(Pick(c))))
-                    .collect::<Vec<_>>();
-                rows.extend([PtDenoise, PtAccumulate, PtPixels, PtFreeze, PtReset].map(item));
-                rows
-            }
+            Page::RenderMethod => vec![
+                Row::new(
+                    PtResolution.name(),
+                    state.value(PtResolution),
+                    Open(Pick(PtResolution)),
+                ),
+                Row::new("Denoise", state.value(PtDenoise), Apply(PtDenoise)),
+                item(PtAccumulate),
+                Row::new(PtLimit.name(), state.value(PtLimit), Open(Pick(PtLimit))),
+            ],
+            Page::PtAdvanced => vec![
+                Row::new(
+                    PtSamples.name(),
+                    state.value(PtSamples),
+                    Open(Pick(PtSamples)),
+                ),
+                Row::new(
+                    PtBounces.name(),
+                    state.value(PtBounces),
+                    Open(Pick(PtBounces)),
+                ),
+                item(PtPixels),
+                item(PtFreeze),
+                item(PtReset),
+            ],
             Page::Particles => {
                 let mut rows = [Smoke, Dust, SmokePower, DustPower]
                     .into_iter()
@@ -278,15 +641,15 @@ impl Navigation {
                 tile(Page::Diagnostics, "Рендер и экран".into()),
             ],
             Lighting => vec![
-                Row::new("Shadows", state.value(Shadows), Open(Pick(Shadows))),
-                item(Atmosphere),
-                Row::new("Положение солнца", String::new(), Open(Page::Shadows)),
-                tile(Sky, "Дополнительные параметры неба".into()),
+                item(RasterShadowSwitch),
+                Row::new("Sky", state.value(Atmosphere), Apply(Atmosphere)),
+                Row::new("Sun", state.value(Elevation), Apply(Elevation)),
+                Row::new("Sun Azimuth", state.value(Azimuth), Open(Pick(Azimuth))),
             ],
-            Page::Shadows => vec![
-                Row::new(Azimuth.name(), state.value(Azimuth), Open(Pick(Azimuth))),
+            Page::LightingAdvanced => vec![
+                Row::new("Профиль Shadows", state.value(Shadows), Open(Pick(Shadows))),
                 Row::new(Radius.name(), state.value(Radius), Open(Pick(Radius))),
-                item(Elevation),
+                tile(Sky, "Облака, ветер, дымка и рассеянный свет".into()),
             ],
             Page::Appearance => {
                 let mut rows = vec![Row::new(
@@ -340,7 +703,7 @@ impl Navigation {
         active: bool,
     ) {
         let fg = if active {
-            BG
+            TEAL
         } else if row.enabled {
             INK
         } else {
@@ -348,19 +711,49 @@ impl Navigation {
         };
         let x = a.x + 12. * l.dp;
         let center = (a.y + b.y) * 0.5;
-        let columns = ((b.x - x - 8. * l.dp) / (sp * 0.6)).floor().max(1.) as usize;
+        let leading = x + 5. * l.dp;
+        let width = b.x - leading - if row.wide { 105. * l.dp } else { 27. * l.dp };
+        let title_size = sp * 0.94;
+        let columns = (width / (title_size * 0.6)).floor().max(1.) as usize;
         let title = wrap(&row.name, columns);
-        f.text(l, vec2(x, center - 10. * l.dp), sp, &title[0], fg, true, 1.);
+        f.text(
+            l,
+            vec2(leading, center - 10. * l.dp),
+            title_size,
+            &title[0],
+            fg,
+            true,
+            1.,
+        );
         if !row.value.is_empty() {
-            let columns = ((b.x - x - 8. * l.dp) / (small * 0.6)).floor().max(1.) as usize;
+            let size = small * 0.92;
+            let columns = (width / (size * 0.6)).floor().max(1.) as usize;
             let subtitle = wrap(&row.value, columns);
             f.text(
                 l,
-                vec2(x, center + 11. * l.dp),
-                small,
+                vec2(leading, center + 10. * l.dp),
+                size,
                 &subtitle[0],
-                if active { BG } else { MUTED },
+                MUTED,
                 false,
+                1.,
+            );
+        }
+        if matches!(row.action, Open(_)) {
+            let label = if row.wide && matches!(row.action, Open(Page::Ray | Page::RenderMethod)) {
+                "Настроить  ›"
+            } else {
+                "›"
+            };
+            let size = small * 0.94;
+            let w = size * 0.6 * label.chars().count() as f32;
+            f.text(
+                l,
+                vec2(b.x - w - 12. * l.dp, center),
+                size,
+                label,
+                if row.enabled { TEAL } else { MUTED },
+                true,
                 1.,
             );
         }
@@ -396,7 +789,7 @@ impl Navigation {
     ) {
         let y = (a.y + b.y) * 0.5;
         let x = b.x - 12. * l.dp;
-        let w = 44. * l.dp;
+        let w = 43. * l.dp;
         let h = 22. * l.dp;
         let radius = h / 2.;
         let text_x = a.x + 13. * l.dp;
@@ -436,9 +829,9 @@ impl Navigation {
             l,
             vec2(x - w, y - radius),
             vec2(x, y + radius),
-            if on { TEAL } else { MUTED },
+            if on { TEAL } else { RULE },
             radius,
-            0.78,
+            1.,
         );
         let state = self.switch_position(row.action, on);
         let x = x - (w - radius) + state * (w - 2. * radius);
@@ -447,7 +840,7 @@ impl Navigation {
             l,
             vec2(x - knob, y - knob),
             vec2(x + knob, y + knob),
-            BG,
+            if on { BG } else { INK },
             knob,
             1.,
         );
@@ -639,5 +1032,94 @@ fn variant_b_categories_and_scale() {
         assert!(nav.center(Apply(BodyMotion)).is_some());
         assert!(nav.center(Action::Slide(BodyPower, 2)).is_some());
         assert_eq!(nav.tile_columns, 1);
+    }
+}
+
+#[test]
+fn variant_rc2_full_width_tiles_touch_and_inertia_at_two_scales() {
+    let l = Layout::new(vec2(2400., 1080.), vec2(95., 40.), vec2(2270., 1040.)).density(2.75);
+    let mut font = Font::default();
+    for scale in [0, 2] {
+        let mut settings = Settings {
+            scale,
+            ..Default::default()
+        };
+        settings.use_method(RenderMethod::Hybrid);
+        let mut state = State {
+            settings,
+            mode: Mode::K3,
+            profile: Profile::B,
+            resting: true,
+            error: false,
+            pt_surface: Some([2400, 1080]),
+            sun: Sun::default(),
+        };
+        let mut nav = Navigation::default();
+        nav.open(l);
+        nav.go(Graphics);
+        nav.render(&mut font, l, state);
+        let ray = nav
+            .hits
+            .iter()
+            .find(|h| h.action == Open(Page::Ray))
+            .unwrap();
+        let tile = nav.hits.iter().find(|h| h.action == Open(Quality)).unwrap();
+        assert!(ray.b.x - ray.a.x > 1.9 * (tile.b.x - tile.a.x));
+        for h in &nav.hits {
+            let size = (h.b - h.a) / l.dp;
+            assert!(size.y >= 48. - 0.1, "{:?}: {size:?}", h.action);
+        }
+        state.settings.use_method(RenderMethod::Path);
+        nav.render(&mut font, l, state);
+        let path = nav
+            .hits
+            .iter()
+            .find(|h| h.action == Open(Page::RenderMethod))
+            .unwrap();
+        assert!((path.b.x - path.a.x) / l.dp > 430.);
+        nav.go(Page::RenderMethod);
+        nav.go(Pick(PtResolution));
+        nav.render(&mut font, l, state);
+        assert!(nav.max > 1.);
+        let from = nav.region.0 + vec2(55., 215.);
+        let now = Instant::now();
+        nav.touch_at(l, Touch::Down, 1, from, now, true);
+        nav.touch_at(
+            l,
+            Touch::Move,
+            1,
+            from - vec2(0., 110.),
+            now + Duration::from_millis(48),
+            true,
+        );
+        nav.touch_at(
+            l,
+            Touch::Up,
+            1,
+            from - vec2(0., 170.),
+            now + Duration::from_millis(68),
+            true,
+        );
+        let offset = nav.offset();
+        nav.advance(now + Duration::from_millis(120));
+        assert!(nav.offset() > offset && nav.offset() <= nav.max);
+        nav.cancel();
+        nav.scroll(0.);
+        nav.render(&mut font, l, state);
+        let target = nav.center(Select(PtResolution, 0)).unwrap();
+        nav.touch_at(l, Touch::Down, 3, target, now, true);
+        assert!(nav.hold_on_release(l, 3, target, now + Duration::from_millis(451)));
+        assert!(nav.help.is_some());
+        assert_eq!(
+            nav.touch_at(
+                l,
+                Touch::Up,
+                3,
+                target,
+                now + Duration::from_millis(475),
+                true
+            ),
+            None
+        );
     }
 }

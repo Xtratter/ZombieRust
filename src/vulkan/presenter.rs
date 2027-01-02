@@ -305,7 +305,13 @@ impl Presenter {
                 self.small,
                 [1., 0.],
                 [PAUSE; 2],
-                [0., 0., 1., f32::from(display.blur) * 2.5],
+                [
+                    0.,
+                    0.,
+                    1.,
+                    f32::from(display.blur)
+                        * (self.small.width.max(self.small.height) as f32 / 96.).max(2.),
+                ],
             );
             unsafe {
                 device.cmd_end_render_pass(cmd);
@@ -332,7 +338,7 @@ impl Presenter {
             rotation,
             [display.first, display.second],
             [
-                f32::from(display.grain) * 0.020,
+                f32::from(display.grain) * 0.024,
                 (display.grain_frame % 2048) as f32,
                 display.divider,
                 0.,

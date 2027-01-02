@@ -3,6 +3,10 @@
 #include "light.glsl"
 #include "pt_common.glsl"
 layout(location=0) out vec4 pixel;
+vec4 pixelAt(ivec2 p, ivec2 extent) {
+    int index=ptIndex(clamp(p,ivec2(0),extent-1));
+    return unpackUnorm4x8(frames[ptFrameIndex(index)]);
+}
 void main() {
     if((ptFlags()&8u)==0u) {
         pixel=vec4(0.026,0.032,0.041,1.0);
@@ -20,6 +24,13 @@ void main() {
     } else {
         p*=vec2(internal)/full;
     }
-    int index=ptIndex(clamp(ivec2(p),ivec2(0),internal-1));
-    pixel=unpackUnorm4x8(frames[ptFrameIndex(index)]);
+    if ((ptFlags() & 18u) == 16u) {
+        vec2 center=p-0.5;
+        ivec2 base=ivec2(floor(center));
+        vec2 delta=fract(center);
+        pixel=mix(mix(pixelAt(base,internal),pixelAt(base+ivec2(1,0),internal),delta.x),
+                  mix(pixelAt(base+ivec2(0,1),internal),pixelAt(base+ivec2(1,1),internal),delta.x),delta.y);
+    } else {
+        pixel=pixelAt(ivec2(p),internal);
+    }
 }

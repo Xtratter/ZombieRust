@@ -101,6 +101,18 @@ pub fn sample_view(level: &Level, aspect: f32, index: usize) -> Pose {
     view
 }
 
+pub fn comparison_view(level: &Level, aspect: f32) -> Pose {
+    let mut view = overview(level, aspect);
+    let eye = vec3(10.75, 1.42, -24.1);
+    let aim = vec3(9.55, 0.72, -28.12);
+    let direction = (aim - eye).normalize();
+    view.camera = eye;
+    view.yaw = direction.x.atan2(direction.z);
+    view.pitch = direction.y.asin();
+    view.hide_head = true;
+    view
+}
+
 pub fn overview(level: &Level, aspect: f32) -> Pose {
     pose(level, aspect, vec3(8.7, 0., -23.), PI, -0.18)
 }

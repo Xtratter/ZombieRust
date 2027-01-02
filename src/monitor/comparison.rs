@@ -132,13 +132,14 @@ pub struct Shot {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Control {
+pub(crate) enum Control {
     Hold,
     Split,
     Perf,
     Anchor,
     Retry,
     Mode,
+    Scene,
     Back,
     Divider,
 }
@@ -151,6 +152,7 @@ pub struct Comparison {
     reference: Option<RenderMethod>,
     serial: u64,
     split: bool,
+    pub demo: bool,
     divider: f32,
     perf: bool,
     press: Option<(i32, Control)>,
@@ -172,6 +174,7 @@ impl Default for Comparison {
             reference: None,
             serial: 0,
             split: false,
+            demo: false,
             divider: 0.5,
             perf: true,
             press: None,
@@ -237,6 +240,9 @@ impl Comparison {
     }
 
     pub fn end(&mut self) {
+        if self.demo {
+            self.toggle_demo();
+        }
         self.open = false;
         self.cancel();
     }
@@ -316,28 +322,61 @@ impl Comparison {
         self.progress = progress;
     }
 
-    fn controls(l: Layout) -> [(Control, Vec2, Vec2); 7] {
-        let h = 50. * l.dp;
-        let gap = 6. * l.dp;
-        let width = (l.safe_max.x - l.safe_min.x - 3. * gap) / 4.;
-        let rect = |c, col: usize, bottom| {
-            let x = l.safe_min.x + col as f32 * (width + gap);
-            let y = if bottom {
-                l.safe_max.y - h
-            } else {
-                l.safe_min.y
-            };
-            (c, vec2(x, y), vec2(x + width, y + h))
-        };
+    fn controls(l: Layout) -> [(Control, Vec2, Vec2); 8] {
+        let dp = l.dp;
+        let h = 48. * dp;
+        let width = l.safe_max.x - l.safe_min.x;
+        let columns = if width >= 432. * dp { 8 } else { 4 };
+        let cell = width / columns as f32;
         [
-            rect(Control::Back, 0, false),
-            rect(Control::Mode, 1, false),
-            rect(Control::Anchor, 2, false),
-            rect(Control::Retry, 3, false),
-            rect(Control::Hold, 0, true),
-            rect(Control::Split, 1, true),
-            rect(Control::Perf, 3, true),
+            Control::Hold,
+            Control::Split,
+            Control::Scene,
+            Control::Mode,
+            Control::Perf,
+            Control::Anchor,
+            Control::Retry,
+            Control::Back,
         ]
+        .map(|key| {
+            let i = match key {
+                Control::Hold => 0,
+                Control::Split => 1,
+                Control::Scene => 2,
+                Control::Mode => 3,
+                Control::Perf => 4,
+                Control::Anchor => 5,
+                Control::Retry => 6,
+                Control::Back => 7,
+                Control::Divider => unreachable!(),
+            };
+            let x = l.safe_min.x + (i % columns) as f32 * cell;
+            let y = l.safe_max.y - (8 / columns - i / columns) as f32 * h;
+            (key, vec2(x, y), vec2(x + cell, y + h))
+        })
+    }
+
+    pub(crate) fn toggle_demo(&mut self) {
+        self.demo ^= true;
+        self.ready = false;
+        self.failed = None;
+        self.pause = None;
+        if let Some(base) = self.base {
+            self.base = Some(self.shot(BEFORE, base.look));
+        }
+        if let Some(after) = self.after {
+            self.after = Some(self.shot(AFTER, after.look));
+        }
+        self.stats = [CaptureInfo::default(); 2];
+    }
+
+    #[cfg(test)]
+    pub(crate) fn control_center(l: Layout, control: Control) -> Vec2 {
+        let (_, a, b) = Self::controls(l)
+            .into_iter()
+            .find(|&(key, _, _)| key == control)
+            .unwrap();
+        (a + b) * 0.5
     }
 
     pub fn touch(&mut self, l: Layout, event: Touch, id: i32, pos: Vec2, look: Look) {
@@ -383,6 +422,7 @@ impl Comparison {
                         }
                         self.begin(look);
                     }
+                    Control::Scene => self.toggle_demo(),
                     Control::Mode => {
                         let after = look.method();
                         let selected = self
@@ -406,42 +446,111 @@ impl Comparison {
         font.vertices.clear();
         let dp = l.dp;
         let accent = vec3(1., 0.70, 0.24);
-        for (key, a, b) in Self::controls(l) {
+        let controls = Self::controls(l);
+        let footer_top = controls[0].1.y;
+        font.rect(
+            l,
+            vec2(l.safe_min.x, footer_top + 6. * dp),
+            vec2(l.safe_max.x, l.safe_max.y - 6. * dp),
+            BG,
+            6. * dp,
+            0.93,
+        );
+        for (key, a, b) in controls {
             let text = match key {
                 Control::Back if self.ready || self.failed.is_some() => "К настройкам",
-                Control::Back => "Отменить / назад",
-                Control::Mode => "Эталон: метод",
+                Control::Back => "Отмена",
+                Control::Mode => "Эталон",
+                Control::Scene if self.demo => "Мастерская",
+                Control::Scene => "Сцена",
                 Control::Anchor => "Взять за исходное",
                 Control::Retry => "Повторить",
                 Control::Hold => "Удерживать «До»",
                 Control::Split => "Граница",
-                Control::Perf => "Производительность",
+                Control::Perf => "Замеры",
                 Control::Divider => unreachable!(),
             };
-            let on = matches!(key, Control::Split) && self.split
-                || matches!(key, Control::Hold) && self.held;
-            font.rect(l, a, b, if on { accent } else { BG }, 6. * dp, 0.90);
-            let sp = (14. * dp).min((b.x - a.x - 12. * dp) / (text.chars().count() as f32 * 0.6));
+            let on = key == Control::Split && self.split
+                || key == Control::Hold && self.held
+                || key == Control::Perf && self.perf
+                || key == Control::Scene && self.demo;
+            let inset = vec2(3.5, 9.) * dp;
+            if on || key == Control::Back {
+                font.rect(
+                    l,
+                    a + inset,
+                    b - inset,
+                    if key == Control::Back {
+                        accent
+                    } else {
+                        vec3(0.24, 0.187, 0.115)
+                    },
+                    4. * dp,
+                    0.96,
+                );
+            }
+            let sp = (13.5 * dp).min((b.x - a.x - 12. * dp) / (text.chars().count() as f32 * 0.6));
+            let x = (a.x + b.x - text.chars().count() as f32 * sp * 0.6) * 0.5;
             font.text(
                 l,
-                a + vec2(6. * dp, 25. * dp),
+                vec2(x, (a.y + b.y) * 0.5),
                 sp,
                 text,
-                if on { BG } else { INK },
+                if key == Control::Back {
+                    BG
+                } else if on {
+                    accent
+                } else {
+                    INK
+                },
                 true,
                 1.,
             );
         }
-        let a = l.safe_min + vec2(0., 54.) * dp;
-        let width = (l.safe_max.x - l.safe_min.x).min(490. * dp);
-        let mut status = Vec::new();
+
         if let Some([before, after]) = self.pair() {
-            status.push(format!(
-                "До · {}  /  После · {}",
-                before.look.method().label(),
-                after.look.method().label()
-            ));
+            let method = |shot: Shot| {
+                if before.look.method() == after.look.method()
+                    && before.look.settings.shadows != after.look.settings.shadows
+                {
+                    if shot.look.settings.shadows == Shadows::Off {
+                        "Shadows OFF"
+                    } else {
+                        "Shadows ON"
+                    }
+                } else {
+                    shot.look.method().label()
+                }
+            };
+            for (shot, left, label, active) in [
+                (before, true, "ДО", self.held),
+                (after, false, "ПОСЛЕ", !self.held),
+            ] {
+                let text = format!("{label}   /   {}", method(shot));
+                let sp = (13.5 * dp).min(
+                    (l.safe_max.x - l.safe_min.x) * 0.48 / (text.chars().count() as f32 * 0.6),
+                );
+                let width = text.chars().count() as f32 * sp * 0.6 + 21. * dp;
+                let x = if left {
+                    l.safe_min.x
+                } else {
+                    l.safe_max.x - width
+                };
+                let a = vec2(x, l.safe_min.y + 3. * dp);
+                font.rect(l, a, a + vec2(width, 31. * dp), BG, 4. * dp, 0.96);
+                font.text(
+                    l,
+                    a + vec2(10., 15.5) * dp,
+                    sp,
+                    &text,
+                    if active || self.split { INK } else { MUTED },
+                    true,
+                    1.,
+                );
+            }
         }
+
+        let mut status = Vec::new();
         if let Some(error) = &self.failed {
             status.extend(error.lines().take(2).map(str::to_string));
         } else if !self.different() {
@@ -461,7 +570,7 @@ impl Comparison {
                 let mem = sample.bytes.map_or("Нет данных".into(), |value| {
                     format!("{:.1} МиБ буферов", value as f64 / 1048576.)
                 });
-                status.push(format!("{name}: GPU {gpu} · {mem}"));
+                status.push(format!("{name} · GPU {gpu} · {mem}"));
                 if let Some((size, spp)) = sample.pt {
                     let seconds = |value: Option<std::time::Duration>| {
                         value.map_or("Нет данных".into(), |x| {
@@ -480,24 +589,20 @@ impl Comparison {
             status.push("FPS · Нет замера".into());
         }
         if !status.is_empty() {
-            font.rect(
-                l,
-                a,
-                a + vec2(width, (22. * status.len() as f32 + 8.) * dp),
-                BG,
-                6. * dp,
-                0.85,
-            );
+            let width = (l.safe_max.x - l.safe_min.x).min(375. * dp);
+            let height = (18. * status.len() as f32 + 8.) * dp;
+            let a = vec2(l.safe_min.x, footer_top - height - 4. * dp);
+            font.rect(l, a, a + vec2(width, height), BG, 5. * dp, 0.82);
             for (i, line) in status.iter().enumerate() {
                 let sp =
-                    (13. * dp).min((width - 18. * dp) / (line.chars().count().max(1) as f32 * 0.6));
+                    (12. * dp).min((width - 16. * dp) / (line.chars().count().max(1) as f32 * 0.6));
                 font.text(
                     l,
-                    a + vec2(9., 16. + i as f32 * 22.) * dp,
+                    a + vec2(8., 13. + i as f32 * 18.) * dp,
                     sp,
                     line,
-                    if i == 0 { INK } else { MUTED },
-                    i == 0,
+                    INK,
+                    false,
                     1.,
                 );
             }
@@ -507,20 +612,21 @@ impl Comparison {
             let center = l.screen.y * 0.5;
             font.rect(
                 l,
-                vec2(x - dp, 0.),
-                vec2(x + dp, l.screen.y),
+                vec2(x - 0.6 * dp, 0.),
+                vec2(x + 0.6 * dp, l.screen.y),
                 accent,
                 0.,
                 0.85,
             );
             font.rect(
                 l,
-                vec2(x - 15. * dp, center - 13. * dp),
-                vec2(x + 15. * dp, center + 13. * dp),
+                vec2(x - 20. * dp, center - 15. * dp),
+                vec2(x + 20. * dp, center + 15. * dp),
                 accent,
                 6. * dp,
                 0.95,
             );
+            font.text(l, vec2(x - 12. * dp, center), 14. * dp, "‹ ›", BG, true, 1.);
         }
     }
 }
@@ -558,8 +664,13 @@ fn comparison_modes_divider_and_cancel() {
             );
         }
         c.split = false;
-        let (_, a0, a1) = Comparison::controls(l)[4];
-        c.touch(l, Touch::Down, 1, (a0 + a1) * 0.5, target);
+        c.touch(
+            l,
+            Touch::Down,
+            1,
+            Comparison::control_center(l, Control::Hold),
+            target,
+        );
         assert!(c.held);
         c.touch(l, Touch::Cancel, 1, Vec2::ZERO, target);
         assert!(!c.held);

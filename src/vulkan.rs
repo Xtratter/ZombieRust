@@ -1141,7 +1141,11 @@ impl Renderer {
                         camera,
                         vertices.len() as u32,
                         &capture,
-                        false,
+                        if slot == presenter::PAUSE {
+                            crate::pipeline::ScenePass::MenuBackground
+                        } else {
+                            crate::pipeline::ScenePass::Comparison
+                        },
                     );
                     let pt = self.graphics.path_published();
                     let complete = view.capture_spp == 0

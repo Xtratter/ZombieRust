@@ -138,6 +138,11 @@ fn entry(choice: Choice) -> Option<Entry> {
             description: "Использует историю кадров для стабилизации RT-теней в адаптивном режиме.",
             cost: "GPU и память. Используется буфер предыдущего кадра. Не измерено отдельно.",
         },
+        RasterShadowSwitch => Entry {
+            id: "graphics.raster.shadows.enabled",
+            description: "Включает растровые тени. Профиль выбирается в дополнительных параметрах освещения. Лучевые тени настраиваются в группе Ray Tracing.",
+            cost: "GPU и память. Карты теней добавляют отдельный проход.",
+        },
         Shadows => Entry {
             id: "graphics.shadows.mode",
             description: "Выбирает отсутствие теней, карты теней или лучевые тени. RT 009 адаптирует качество; RT 008 работает с фиксированным качеством.",
@@ -609,7 +614,7 @@ pub(super) fn brief_cost(action: Action) -> Option<&'static str> {
         _ => return None,
     };
     Some(match choice {
-        Shadows => "GPU · карты теней",
+        Shadows | RasterShadowSwitch => "GPU · карты теней",
         Atmosphere => "GPU · небо и рассеяние",
         Load | Target => "GPU · бюджет кадра",
         Thermal => "Android · статус нагрева",
@@ -647,6 +652,8 @@ fn page_description(page: Page) -> &'static str {
         Page::RayContact => "Лучевое затенение около опор. Для включения нужен PBR.",
         Page::RayLight => "Лучевой непрямой свет. Для включения нужны PBR и атмосфера.",
         Page::RayAdvanced => "Пределы RT 009, резервный PCSS, история и предпросмотр.",
+        Page::PtAdvanced => "Управление выборками, отражениями, заморозкой и точным масштабом PT.",
+        Page::LightingAdvanced => "Параметры полутени и атмосферы.",
         Page::RenderMethod => "Выбор между основным гибридным RT и экспериментальным Path Tracing.",
         Page::Materials => "Модель освещения поверхностей, детали и локальные отражения.",
         Sky => "Небо, облака, дымка и рассеянный свет.",

@@ -21,7 +21,7 @@ fn index(ch: char) -> usize {
     match ch {
         ' '..='~' => ch as usize - 32,
         'А'..='я' => 95 + ch as usize - 'А' as usize,
-        _ => "Ёё°−…→←×·«»"
+        _ => "Ёё°−…→←×·«»‹›"
             .chars()
             .position(|v| v == ch)
             .map_or(31, |i| 159 + i),

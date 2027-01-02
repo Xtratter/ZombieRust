@@ -12,7 +12,7 @@ use crate::{
 use font::Font;
 use glam::{Vec2, vec2};
 use hardware::{HARDWARE, Reading, Worker};
-mod comparison;
+pub(crate) mod comparison;
 mod editor;
 use crate::vulkan::{Renderer, presenter};
 pub(crate) use comparison::Look;
@@ -28,7 +28,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: &str = "0.3.17-K3 #021";
+const VERSION: &str = "0.3.17-K3 #021 RC2";
 
 #[derive(Default)]
 struct Rate {
@@ -565,6 +565,19 @@ impl Monitor {
             Choice::Dust => self.settings.particles.dust ^= true,
             Choice::SmokePower => adjust(&mut self.settings.particles.smoke_power, 1, 4),
             Choice::DustPower => adjust(&mut self.settings.particles.dust_power, 1, 4),
+            Choice::RasterShadowSwitch => {
+                let current = self.settings.raster_shadows;
+                let next = if current == Shadows::Off {
+                    self.nav.raster_restore.unwrap_or(Shadows::Quality)
+                } else {
+                    self.nav.raster_restore = Some(current);
+                    Shadows::Off
+                };
+                self.settings.raster_shadows = next;
+                if !self.settings.shadows.ray() {
+                    self.settings.shadows = next;
+                }
+            }
             Choice::RayEnable => {
                 self.settings.ray_enabled ^= true;
                 if !self.settings.ray_enabled {

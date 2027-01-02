@@ -21,12 +21,13 @@ void main() {
     vec3 rgb;
     if (radius > 0.0) {
         vec2 d = radius / vec2(textureSize(first_image, 0));
-        rgb = texture(first_image, uv).rgb * 0.25;
+        rgb = texture(first_image, uv).rgb * 0.16;
         for (int i = 0; i < 4; ++i) {
             vec2 dir = vec2((i == 0 ? 1 : 0) - (i == 1 ? 1 : 0),
                             (i == 2 ? 1 : 0) - (i == 3 ? 1 : 0));
-            rgb += texture(first_image, uv + dir * d).rgb * 0.125;
-            rgb += texture(first_image, uv + (dir + vec2(dir.y, -dir.x)) * d).rgb * 0.0625;
+            rgb += texture(first_image, uv + dir * d * 0.62).rgb * 0.12;
+            rgb += texture(first_image, uv + (dir + vec2(dir.y, -dir.x)) * d * 0.61).rgb * 0.064;
+            rgb += texture(first_image, uv + dir * d * 1.55).rgb * 0.026;
         }
     } else {
         rgb = x < display.effects.z ? snapshot(first_image, uv) : snapshot(second_image, uv);

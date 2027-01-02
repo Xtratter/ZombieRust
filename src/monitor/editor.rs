@@ -46,11 +46,42 @@ impl Editor {
         self.press = None;
     }
 
-    fn tools(layout: Layout) -> [(Tool, Vec2, Vec2); 7] {
+    fn bar(&self, layout: Layout) -> (Vec2, Vec2, usize) {
+        let l = layout.with_hud(self.preset);
+        let dp = l.dp;
+        let width = l.safe_max.x - l.safe_min.x;
+        let columns = if width >= 374. * dp { 7 } else { 4 };
+        let w = (width * 0.72)
+            .max((columns as f32 * 52. + 10.) * dp)
+            .min(width);
+        let height = (28. + 48. * 7usize.div_ceil(columns) as f32) * dp;
+        let x = (l.safe_min.x + l.safe_max.x - w) * 0.5;
+        let top = vec2(x, l.safe_min.y);
+        let bottom = vec2(x, l.safe_max.y - height);
+        let overlap = |a: Vec2| {
+            let b = a + vec2(w, height);
+            BUTTONS
+                .iter()
+                .filter(|&&key| {
+                    let center = l.center(key);
+                    let nearest = center.max(a).min(b);
+                    center.distance(nearest) < l.radius(key) + 2. * dp
+                })
+                .count()
+        };
+        let origin = if overlap(top) <= overlap(bottom) {
+            top
+        } else {
+            bottom
+        };
+        (origin, origin + vec2(w, height), columns)
+    }
+
+    fn tools(&self, layout: Layout) -> [(Tool, Vec2, Vec2); 7] {
+        let (bar, end, columns) = self.bar(layout);
         let dp = layout.dp;
-        let y = layout.safe_min.y + 48. * dp;
-        let gap = 4. * dp;
-        let width = (layout.safe_max.x - layout.safe_min.x - 6. * gap) / 7.;
+        let h = 48. * dp;
+        let width = (end.x - bar.x) / columns as f32;
         [
             Tool::Cancel,
             Tool::Smaller,
@@ -61,8 +92,13 @@ impl Editor {
             Tool::Save,
         ]
         .map(|tool| {
-            let x = layout.safe_min.x + tool.column() as f32 * (width + gap);
-            (tool, vec2(x, y), vec2(x + width, y + 50. * dp))
+            let index = tool.column();
+            let a = bar
+                + vec2(
+                    (index % columns) as f32 * width,
+                    28. * dp + (index / columns) as f32 * h,
+                );
+            (tool, a, a + vec2(width, h))
         })
     }
 
@@ -80,15 +116,14 @@ impl Editor {
     }
 
     pub fn touch(&mut self, layout: Layout, event: Touch, id: i32, pos: Vec2) -> Result {
-        let hit_tool = || {
-            Self::tools(layout)
-                .into_iter()
-                .find(|&(_, a, b)| pos.cmpge(a).all() && pos.cmple(b).all())
-        };
+        let hit = self
+            .tools(layout)
+            .into_iter()
+            .find(|&(_, a, b)| pos.cmpge(a).all() && pos.cmple(b).all());
         match event {
             Touch::Cancel => self.cancel_touch(),
             Touch::Down if self.press.is_none() => {
-                if let Some((tool, _, _)) = hit_tool() {
+                if let Some((tool, _, _)) = hit {
                     self.press = Some((id, Press::Control(tool)));
                 } else {
                     let l = layout.with_hud(self.preset);
@@ -121,7 +156,7 @@ impl Editor {
                     }
                     Press::Control(tool)
                         if matches!(event, Touch::Up)
-                            && hit_tool().is_some_and(|(hit, _, _)| hit == tool) =>
+                            && hit.is_some_and(|(hit, _, _)| hit == tool) =>
                     {
                         let mut next = self.preset;
                         let b = &mut next.buttons[index];
@@ -199,25 +234,24 @@ impl Editor {
                 1.,
             );
         }
-        let a = l.safe_min;
-        let b = vec2(l.safe_max.x, a.y + 46. * dp);
+        let (a, b, _) = self.bar(l);
         font.rect(l, a, b, BG, 6. * dp, 0.94);
         let label = if self.blocked {
             "Кнопкам нужно больше места"
         } else {
-            "Перетащите кнопку или настройте выбранную"
+            "Перетащите или настройте кнопку"
         };
-        let sp = (15. * dp).min((b.x - a.x - 12. * dp) / (0.6 * label.chars().count() as f32));
+        let sp = (14. * dp).min((b.x - a.x - 12. * dp) / (0.6 * label.chars().count() as f32));
         font.text(
             l,
-            a + vec2(8., 23.) * dp,
+            a + vec2(8., 14.) * dp,
             sp,
             label,
             if self.blocked { accent } else { INK },
             true,
             1.,
         );
-        for (tool, a, b) in Self::tools(l) {
+        for (tool, a, b) in self.tools(l) {
             let label = match tool {
                 Tool::Cancel => "Назад",
                 Tool::Smaller => "Размер −",
@@ -229,8 +263,8 @@ impl Editor {
             };
             font.rect(
                 l,
-                a,
-                b,
+                a + vec2(3., 6.) * dp,
+                b - vec2(3., 6.) * dp,
                 if tool == Tool::Save { accent } else { PANEL },
                 6. * dp,
                 0.95,
@@ -267,6 +301,11 @@ impl Tool {
 fn editor_keeps_menu_access_and_returns_only_committed_layout() {
     let l = Layout::new(vec2(2400., 1080.), Vec2::ZERO, Vec2::ZERO).density(2.75);
     let mut editor = Editor::new(HudPreset::default());
+    let (a, b, _) = editor.bar(l);
+    for button in BUTTONS {
+        let point = l.center(button);
+        assert!(point.distance(point.max(a).min(b)) >= l.radius(button));
+    }
     let original = l.center(Action::Info);
     let target = l.safe_min + (l.safe_max - l.safe_min) * vec2(0.65, 0.65);
     editor.touch(l, Touch::Down, 1, original);
@@ -286,7 +325,7 @@ fn editor_keeps_menu_access_and_returns_only_committed_layout() {
         HudPreset::parse(&editor.preset.encode()),
         Some(editor.preset)
     );
-    let (_, a, b) = Editor::tools(l)[6];
+    let (_, a, b) = editor.tools(l)[6];
     let save = (a + b) * 0.5;
     editor.touch(l, Touch::Down, 4, save);
     assert!(matches!(

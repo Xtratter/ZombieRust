@@ -589,10 +589,13 @@ impl Tracer {
         }
     }
 
-    pub fn display(&self, device: &Device, cmd: vk::CommandBuffer, view: &View) {
+    pub fn display(&self, device: &Device, cmd: vk::CommandBuffer, mut view: View, smooth: bool) {
+        if smooth {
+            view.sun[3] = f32::from_bits(view.sun[3].to_bits() | 16);
+        }
         unsafe {
             let bytes = std::slice::from_raw_parts(
-                std::ptr::from_ref(view).cast::<u8>(),
+                std::ptr::from_ref(&view).cast::<u8>(),
                 size_of::<View>(),
             );
             device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, self.display);

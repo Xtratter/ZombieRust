@@ -35,6 +35,13 @@ const SOLES_OFFSET: u64 = (CAPACITY * size_of::<Vertex>()) as u64;
 const SOLES_SIZE: u64 = size_of::<lighting::Soles>() as u64;
 const BUFFER_SIZE: u64 = SOLES_OFFSET + SOLES_SIZE;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScenePass {
+    Game,
+    Comparison,
+    MenuBackground,
+}
+
 #[derive(Default)]
 pub struct Graphics {
     hud: hud::Hud,
@@ -739,7 +746,16 @@ impl Graphics {
         count: u32,
         pass: &vk::RenderPassBeginInfo<'_>,
     ) {
-        self.record_scene(device, cmd, matrix, rotation, camera, count, pass, true);
+        self.record_scene(
+            device,
+            cmd,
+            matrix,
+            rotation,
+            camera,
+            count,
+            pass,
+            ScenePass::Game,
+        );
     }
 
     pub fn record_scene(
@@ -751,8 +767,9 @@ impl Graphics {
         camera: [f32; 4],
         count: u32,
         pass: &vk::RenderPassBeginInfo<'_>,
-        overlay: bool,
+        output: ScenePass,
     ) {
+        let overlay = output == ScenePass::Game;
         let data = View {
             matrix: matrix.to_cols_array(),
             rotation,
@@ -799,7 +816,7 @@ impl Graphics {
                     }
                 }
                 device.cmd_begin_render_pass(cmd, pass, vk::SubpassContents::INLINE);
-                pt.display(device, cmd, &view);
+                pt.display(device, cmd, view, output == ScenePass::MenuBackground);
                 if overlay {
                     self.draw_hud(device, cmd, count, &rotation);
                 }

@@ -133,7 +133,7 @@ fn atlas(output: &std::path::Path) {
         let path = format!("assets/fonts/JetBrainsMono-{family}.ttf");
         println!("cargo:rerun-if-changed={path}");
         let mut draw = String::new();
-        let alphabet = (' '..='~').chain('А'..='я').chain("Ёё°−…→←×·«»".chars());
+        let alphabet = (' '..='~').chain('А'..='я').chain("Ёё°−…→←×·«»‹›".chars());
         for (i, ch) in alphabet.enumerate() {
             if ch == ' ' {
                 continue;

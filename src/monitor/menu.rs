@@ -15,8 +15,8 @@ mod help;
 mod variant;
 
 const TEAL: glam::Vec3 = glam::vec3(1., 0.70, 0.24);
-const BG: glam::Vec3 = glam::vec3(0.055, 0.065, 0.081);
-const PANEL: glam::Vec3 = glam::vec3(0.119, 0.138, 0.161);
+const BG: glam::Vec3 = glam::vec3(0.055, 0.064, 0.076);
+const PANEL: glam::Vec3 = glam::vec3(0.118, 0.145, 0.171);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Choice {
@@ -91,6 +91,7 @@ pub enum Choice {
     ContactPower,
     ResetLight,
     RayEnable,
+    RasterShadowSwitch,
     RayShadow,
     RayAo,
     RayReflection,
@@ -147,6 +148,8 @@ pub(crate) enum Page {
     RayLight,
     RayAdvanced,
     RenderMethod,
+    PtAdvanced,
+    LightingAdvanced,
     Particles,
     Hud,
     TestGroup(bool),
@@ -209,6 +212,7 @@ impl Page {
             Page::RayLight => "Непрямой свет",
             Page::RayAdvanced => "Дополнительно",
             Page::RenderMethod => "Path Tracing",
+            Page::PtAdvanced | Page::LightingAdvanced => "Дополнительно",
             Page::Hud => "Монитор",
             Page::Particles => "Дым и пыль",
             Page::TestGroup(false) => "Короткие проверки",
@@ -266,6 +270,7 @@ impl Choice {
             ParticleQuality => "Качество частиц",
             Compare => "Сравнить",
             RenderChoice => "Метод рендера",
+            RasterShadowSwitch => "Shadows",
             QualityPreset => "Качество",
             Target => "Цель",
             Priority => "Приоритет",
@@ -613,6 +618,7 @@ impl State {
             SmokePower => format!("{}%", s.particles.smoke_power * 25),
             DustPower => format!("{}%", s.particles.dust_power * 25),
             RayEnable => flag(s.ray_enabled).into(),
+            RasterShadowSwitch => flag(s.raster_shadows != crate::sun::Shadows::Off).into(),
             PtOn => flag(s.pt.enabled).into(),
             PtExit => flag(!s.pt.enabled).into(),
             PtDenoise => flag(s.pt.denoise).into(),
@@ -700,6 +706,7 @@ struct Row {
     action: Action,
     enabled: bool,
     selected: bool,
+    wide: bool,
 }
 impl Row {
     fn new(name: &str, value: String, action: Action) -> Self {
@@ -709,6 +716,7 @@ impl Row {
             action,
             enabled: true,
             selected: false,
+            wide: false,
         }
     }
 }
@@ -749,6 +757,7 @@ pub(super) struct Navigation {
     pub ray_preview: bool,
     pub warning: Option<Choice>,
     pub shadow_warning: Option<crate::sun::Shadows>,
+    pub raster_restore: Option<crate::sun::Shadows>,
     pub pt_warning: Option<u8>,
     pub render_notice: String,
     pub thermal_status: Option<&'static str>,
@@ -798,8 +807,7 @@ impl Navigation {
         self.shadow_warning = None;
         self.pt_warning = None;
         self.hint = !self.help_seen;
-        self.small =
-            Self::is_small(l) && (self.legacy() || (l.safe_max.x - l.safe_min.x) / l.dp < 465.);
+        self.small = self.compact(l);
         self.stack.push(if self.small { Sections } else { Game });
         self.transition = Some(Instant::now());
     }
@@ -807,9 +815,16 @@ impl Navigation {
         let safe = (l.safe_max - l.safe_min) / l.dp;
         safe.y < 400. || safe.x < 575.
     }
+    fn compact(&self, l: Layout) -> bool {
+        if self.legacy() {
+            return Self::is_small(l);
+        }
+        let safe = (l.safe_max - l.safe_min) / l.dp;
+        safe.x < 465. || safe.y < 292.
+    }
+
     fn sync_layout(&mut self, l: Layout) {
-        let small =
-            Self::is_small(l) && (self.legacy() || (l.safe_max.x - l.safe_min.x) / l.dp < 465.);
+        let small = self.compact(l);
         if small == self.small {
             return;
         }
@@ -1566,8 +1581,22 @@ impl Navigation {
         let title = 20. * dp * scale;
         let gap = 8. * dp;
         let padding = 16. * dp;
-        let a = l.safe_min + vec2(padding, gap);
-        let b = l.safe_max - vec2(padding, gap);
+        let page = self.page();
+        let report = matches!(page, Report | Log);
+        let variant = !self.legacy() && !report;
+        let (a, mut b) = if variant {
+            self.variant_shell(font, l, state, normal)
+        } else {
+            font.rect(l, Vec2::ZERO, l.screen, BG, 0., 0.88);
+            if self.legacy() {
+                font.rect(l, l.safe_min, l.safe_max, BG, 12. * dp, 0.98);
+            }
+            (
+                l.safe_min + vec2(padding, gap),
+                l.safe_max - vec2(padding, gap),
+            )
+        };
+        let compact_panel = variant && matches!(page, Lighting | Page::RenderMethod);
         let width = b.x - a.x;
         let header = 48. * dp;
         let h =
@@ -1576,25 +1605,22 @@ impl Navigation {
             } else {
                 8. * f32::from(state.settings.ui.rows)
             }) * dp;
-        self.row = h + gap;
-        font.rect(
-            l,
-            Vec2::ZERO,
-            l.screen,
-            BG,
-            0.,
-            if self.legacy() { 0.88 } else { 0.36 },
-        );
-        if self.legacy() {
-            font.rect(l, l.safe_min, l.safe_max, BG, 12. * dp, 0.98);
-        }
+        let h = if compact_panel {
+            (48. + 5. * f32::from(state.settings.ui.rows)) * dp
+        } else {
+            h
+        };
+        let row_gap = if compact_panel { 5. * dp } else { gap };
+        self.row = h + row_gap;
         let mut x = a.x;
-        let page = self.page();
-        let report = matches!(page, Report | Log);
-        let back = self.stack.len() > 1;
+        let back = self.stack.len() > 1 && !compact_panel;
         if back {
             let end = a + vec2(56. * dp, header);
-            self.button(font, l, a, end, "←", Action::Back, false, title);
+            if variant {
+                self.slim_button(font, l, a, end, "‹", Action::Back, false, title);
+            } else {
+                self.button(font, l, a, end, "←", Action::Back, false, title);
+            }
             x = end.x + gap;
         }
         let close = if report {
@@ -1602,23 +1628,39 @@ impl Navigation {
         } else {
             "Продолжить"
         };
-        let w = normal * 0.6 * close.chars().count() as f32 + padding * 2.;
+        let close_sp = if variant { small.min(15. * dp) } else { normal };
+        let w = close_sp * 0.6 * close.chars().count() as f32
+            + if variant { 18. * dp } else { padding * 2. };
         let end = vec2(b.x, a.y + header);
         let start = vec2(b.x - w, a.y);
-        self.button(font, l, start, end, close, Action::Close, true, normal);
+        if variant {
+            self.slim_button(
+                font,
+                l,
+                start,
+                end,
+                close,
+                Action::Close,
+                !self.in_graphics(),
+                close_sp,
+            );
+        } else {
+            self.button(font, l, start, end, close, Action::Close, true, normal);
+        }
         let mut right = start.x - gap;
-        if !self.legacy() && self.in_graphics() && state.mode == Mode::K3 {
-            let text = "Сравнить";
-            let w = small * 0.6 * text.chars().count() as f32 + 2. * padding;
-            self.button(
+        if variant && self.in_graphics() && state.mode == Mode::K3 {
+            let text = "Сравнить ›";
+            let sp = small.min(15. * dp);
+            let w = sp * 0.6 * text.chars().count() as f32 + 22. * dp;
+            self.slim_button(
                 font,
                 l,
                 vec2(right - w, a.y),
                 vec2(right, end.y),
                 text,
                 Apply(Compare),
-                false,
-                small,
+                true,
+                sp,
             );
             right -= w + gap;
         }
@@ -1641,41 +1683,50 @@ impl Navigation {
             );
             right -= w + gap;
         }
-        let breadcrumb = self
-            .stack
-            .iter()
-            .rev()
-            .nth(1)
-            .map(|parent| format!("{} → {}", self.tab_label(*parent), self.tab_label(page)));
-        let heading = if state.error {
-            "Ошибка записи"
-        } else {
-            self.tab_label(page)
-        };
-        let max_chars = ((right - x) / (title * 0.6)).floor() as usize;
-        let heading = if heading.chars().count() > max_chars && report {
-            "Отчёт"
-        } else {
-            heading
-        };
-        let heading = breadcrumb
-            .as_deref()
-            .filter(|text| !state.error && text.chars().count() <= max_chars)
-            .unwrap_or(heading);
-        if max_chars >= heading.chars().count() {
-            font.text(
+        if variant {
+            self.breadcrumb(
+                font,
                 l,
                 vec2(x, a.y + header * 0.5),
+                right,
                 title,
-                heading,
-                if state.error { TEAL } else { INK },
-                true,
-                1.,
+                state.error,
             );
+        } else {
+            let breadcrumb =
+                self.stack.iter().rev().nth(1).map(|parent| {
+                    format!("{} → {}", self.tab_label(*parent), self.tab_label(page))
+                });
+            let heading = if state.error {
+                "Ошибка записи"
+            } else {
+                self.tab_label(page)
+            };
+            let max_chars = ((right - x) / (title * 0.6)).floor() as usize;
+            let heading = if heading.chars().count() > max_chars && report {
+                "Отчёт"
+            } else {
+                heading
+            };
+            let heading = breadcrumb
+                .as_deref()
+                .filter(|text| !state.error && text.chars().count() <= max_chars)
+                .unwrap_or(heading);
+            if max_chars >= heading.chars().count() {
+                font.text(
+                    l,
+                    vec2(x, a.y + header * 0.5),
+                    title,
+                    heading,
+                    if state.error { TEAL } else { INK },
+                    true,
+                    1.,
+                );
+            }
         }
         let mut top = a.y + header + gap;
         let mut left = a.x;
-        let tabs = !self.small && !report;
+        let tabs = self.legacy() && !self.small && !report;
         if tabs {
             let tab_width = (normal * 0.6 * 15. + padding).max(width * 0.22);
             let tab_h = ((b.y - top + gap) / self.roots().len() as f32 - gap).clamp(48. * dp, h);
@@ -1702,47 +1753,42 @@ impl Navigation {
             }
             left += tab_width + padding;
         }
-        if !self.legacy() && !report {
-            font.rect(
-                l,
-                vec2(left - gap * 0.5, top - gap * 0.5),
-                b,
-                BG,
-                8. * dp,
-                0.88,
-            );
+        if variant {
             top = self.variant_header(font, l, state, left, b.x, top, normal);
         }
-        let hint = if self.hint { small * 1.4 } else { 0. };
-        if self.hint {
+        let hint = if self.hint && !variant {
+            small * 1.4
+        } else {
+            0.
+        };
+        if hint > 0. {
             let label = "Удерживайте пункт, чтобы узнать подробности";
             let sp = small.min((b.x - left) / (label.chars().count() as f32 * 0.6));
-            font.text(
-                l,
-                vec2(left + gap * 0.5, top + hint * 0.5),
-                sp,
-                label,
-                MUTED,
-                false,
-                1.,
-            );
+            font.text(l, vec2(left, top + hint * 0.5), sp, label, MUTED, false, 1.);
         }
         let top = top + hint;
+        if compact_panel {
+            b.y = self.category_footer(font, l, vec2(left, top), b, page, small);
+        }
         let area = vec2(b.x - left, b.y - top);
         self.region = (vec2(left, top), b);
         let tiles = !self.legacy() && self.roots().contains(&page);
         self.tile_columns = if tiles && area.x / dp >= 440. { 2 } else { 1 };
         let tile_columns = self.tile_columns;
         let h = if tiles { h.max(58. * dp) } else { h };
-        let step = if page == Log { small * 1.35 } else { h + gap };
+        let step = if page == Log {
+            small * 1.35
+        } else {
+            h + row_gap
+        };
         self.row = step;
         let columns = ((area.x - 2. * padding - gap) / (small * 0.6))
             .floor()
             .max(1.) as usize;
         let rows = self.rows(state, columns);
-        let content = (rows.len().div_ceil(tile_columns) as f32 * step
-            - if page == Log { 0. } else { gap })
-        .max(0.);
+        let slots = Self::tile_slots(&rows, tile_columns);
+        let grid_rows = slots.last().map_or(0, |&(line, _, _)| line + 1);
+        let content = (grid_rows as f32 * step - if page == Log { 0. } else { row_gap }).max(0.);
         self.max = ((content - area.y) / step).max(0.);
         self.scroll(self.offset());
         let offset = self.offset();
@@ -1764,17 +1810,15 @@ impl Navigation {
         let first = offset.floor() as usize;
         let shown = (area.y / step).ceil() as usize + 1;
         let tile_width = (right - left + gap) / tile_columns as f32;
-        for (i, r) in rows
+        for (r, (line, col, span)) in rows
             .iter()
-            .enumerate()
-            .skip(first * tile_columns)
-            .take(shown * tile_columns)
+            .zip(slots)
+            .filter(|(_, (line, _, _))| *line >= first && *line < first + shown)
         {
-            let y = top + (i.div_euclid(tile_columns) as f32 - offset) * step;
-            let col = i % tile_columns;
+            let y = top + (line as f32 - offset) * step;
             let a = vec2(left + col as f32 * tile_width, y);
             let b = vec2(
-                a.x + tile_width - gap,
+                a.x + span as f32 * tile_width - gap,
                 y + if page == Log { step } else { h },
             );
             let center = (a.y + b.y) * 0.5;
@@ -1794,7 +1838,11 @@ impl Navigation {
                 .press
                 .is_some_and(|p| p.action == r.action && !p.drag && !p.blocked);
             let active = r.selected || pressed;
-            let color = if active { TEAL } else { PANEL };
+            let color = if active {
+                if tiles { variant::SELECTED } else { TEAL }
+            } else {
+                PANEL
+            };
             font.rect(
                 l,
                 a,
@@ -1815,6 +1863,21 @@ impl Navigation {
                 MUTED
             };
             let mut end = b.x - padding;
+            if variant
+                && matches!(r.action, Open(_))
+                && !matches!(r.action, Open(Pick(c)) if (2..=3).contains(&state.options(c).len()) && (b.x - a.x) / dp >= 485.)
+            {
+                font.text(
+                    l,
+                    vec2(end - 7. * dp, center),
+                    small,
+                    "›",
+                    if r.enabled { TEAL } else { MUTED },
+                    true,
+                    1.,
+                );
+                end -= 16. * dp;
+            }
             let mut value = r.value.as_str();
             if !self.legacy()
                 && r.enabled
@@ -2014,11 +2077,12 @@ impl Navigation {
             .map(|h| (h.a + h.b) * 0.5)
     }
     pub fn reveal(&mut self, action: Action, state: State) -> bool {
-        if let Some(i) = self.rows(state, 70).iter().position(|v| {
+        let rows = self.rows(state, 70);
+        if let Some(i) = rows.iter().position(|v| {
             (v.action == action || matches!((v.action,action),(Apply(c),Step(d,_)) if c==d))
                 && v.enabled
         }) {
-            self.scroll((i / self.tile_columns.max(1)) as f32);
+            self.scroll(Self::tile_slots(&rows, self.tile_columns.max(1))[i].0 as f32);
             true
         } else {
             false

@@ -416,6 +416,7 @@ impl Game {
                 Some(
                     Choice::Poco
                     | Choice::Shadows
+                    | Choice::RasterShadowSwitch
                     | Choice::RayEnable
                     | Choice::RenderChoice
                     | Choice::QualityPreset
@@ -954,7 +955,9 @@ impl Game {
             .benchmark
             .as_ref()
             .is_some_and(benchmark::Benchmark::is_cubes);
+        let showcase = self.monitor.comparison.open && self.monitor.comparison.demo;
         let inspect = cubes
+            || showcase
             || self.sample_view.is_some()
             || (self.inspection.is_some() && self.benchmark.is_none());
         let now = Instant::now();
@@ -966,6 +969,8 @@ impl Game {
             pose
         } else if let Some(test) = &self.benchmark {
             test.pose(now)
+        } else if showcase {
+            scene::workshop::comparison_view(&self.level, self.player.aspect)
         } else if let Some(sample) = self.sample_view {
             scene::workshop::sample_view(&self.level, self.player.aspect, sample)
         } else if let Some(steel) = self.inspection {
@@ -1032,6 +1037,13 @@ impl Game {
         path.enabled &= mode == scene::Mode::K3 && self.benchmark.is_none();
         if self.monitor.menu {
             path.frozen = true;
+            if presentation.is_some_and(|(display, _)| {
+                display
+                    .capture
+                    .is_some_and(|(slot, _)| slot == vulkan::presenter::PAUSE)
+            }) {
+                path.pixels = false;
+            }
         }
         let surface = self.renderer.as_ref().unwrap().path_surface();
         self.monitor.path_surface(surface.width, surface.height);
