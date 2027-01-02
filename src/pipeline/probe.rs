@@ -13,6 +13,7 @@ pub(super) mod cluster;
 mod daylight;
 mod gi;
 mod lighting;
+mod menu;
 mod movement;
 mod particles;
 mod pt;

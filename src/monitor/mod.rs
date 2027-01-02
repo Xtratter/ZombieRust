@@ -12,6 +12,9 @@ use crate::{
 use font::Font;
 use glam::{Vec2, vec2};
 use hardware::{HARDWARE, Reading, Worker};
+mod comparison;
+use crate::vulkan::{Renderer, presenter};
+pub(crate) use comparison::Look;
 pub use menu::Choice;
 use menu::Navigation;
 pub(crate) use menu::TESTS;
@@ -98,6 +101,7 @@ pub struct Monitor {
     settings: Settings,
     pt_status: String,
     path_candidate: Option<(RenderMethod, u8)>,
+    pub(crate) comparison: comparison::Comparison,
     pt_surface: Option<[u32; 2]>,
     path: Option<PathBuf>,
     worker: Option<Worker>,
@@ -140,6 +144,7 @@ impl Monitor {
             settings,
             pt_status: String::new(),
             path_candidate: None,
+            comparison: comparison::Comparison::default(),
             pt_surface: None,
             path,
             worker: None,
@@ -249,6 +254,7 @@ impl Monitor {
         }
     }
     pub fn open(&mut self) {
+        self.comparison.start_pause();
         self.menu = true;
         self.nav.open(
             self.layout
@@ -258,16 +264,22 @@ impl Monitor {
         self.dirty = true;
     }
     pub fn close(&mut self) {
+        self.comparison.end();
         self.menu = false;
         self.cancel_gesture();
         self.dirty = true;
     }
     pub fn back(&mut self) -> bool {
         self.dirty = true;
+        if self.comparison.open {
+            self.comparison.end();
+            return true;
+        }
         self.nav.back()
     }
     pub fn material_wall(&mut self, open: bool) {
         self.nav.material_wall = open;
+        self.comparison.reset_pause_shot();
         self.dirty = true;
     }
 
@@ -307,6 +319,7 @@ impl Monitor {
     }
     pub fn cancel_gesture(&mut self) {
         self.nav.cancel();
+        self.comparison.cancel();
         self.dirty = true;
     }
     #[cfg(test)]
@@ -321,6 +334,11 @@ impl Monitor {
         pos: Vec2,
         now: Instant,
     ) -> Option<Choice> {
+        if self.comparison.open {
+            self.comparison.touch(layout, action, id, pos, self.look());
+            self.dirty = true;
+            return None;
+        }
         if self.dirty {
             let state = self.state();
             self.nav.render(&mut self.font, layout, state);
@@ -335,6 +353,9 @@ impl Monitor {
         self.dirty = true;
         let (key, step) = match result? {
             Action::Open(page) => {
+                if page == Page::Graphics && !self.nav.in_graphics() {
+                    self.comparison.anchor(self.look());
+                }
                 self.nav.go(page);
                 return None;
             }
@@ -347,6 +368,10 @@ impl Monitor {
                 };
             }
             Action::Copy => return Some(Choice::CopyReport),
+            Action::Apply(Choice::Compare) => {
+                self.comparison.begin(self.look());
+                return None;
+            }
             Action::Apply(key) => {
                 if self.nav.page() == Page::Confirm(key) {
                     let shadow = self.nav.shadow_warning.take();
@@ -676,6 +701,13 @@ impl Monitor {
         if self.menu && self.nav.advance(Instant::now()) {
             self.dirty = true;
         }
+        if self.comparison.open {
+            if self.dirty {
+                self.comparison.render(&mut self.font, layout);
+                self.dirty = false;
+            }
+            return &self.font.vertices;
+        }
         if self.dirty {
             if self.menu {
                 let state = self.state();
@@ -758,6 +790,64 @@ impl Monitor {
         self.reading
     }
 
+    pub fn look(&self) -> Look {
+        Look::new(self.settings, self.sun, self.nav.ray_preview)
+    }
+
+    pub fn presentation(&mut self, renderer: &Renderer) -> Option<(presenter::Display, Look)> {
+        if !self.menu {
+            return None;
+        }
+        let current = self.look();
+        let comparison = &mut self.comparison;
+        if comparison.failed.is_some() {
+            return None;
+        }
+        let missing = |shot: comparison::Shot| !renderer.has_snapshot(shot.slot, shot.stamp);
+        if comparison.open {
+            let pair = comparison.pair()?;
+            comparison.ready = !pair.into_iter().any(missing);
+            let shot = pair
+                .into_iter()
+                .find(|shot| missing(*shot))
+                .unwrap_or(pair[1]);
+            comparison.update(
+                pair.map(|s| {
+                    let info = renderer.capture_info(s.slot);
+                    if info.stamp == s.stamp {
+                        info
+                    } else {
+                        Default::default()
+                    }
+                }),
+                renderer.path_status(),
+            );
+            self.dirty = true;
+            return Some((comparison.display(shot, !comparison.ready, 0, 0), shot.look));
+        }
+        let baseline = comparison
+            .baseline()
+            .filter(|shot| self.nav.in_graphics() && missing(*shot));
+        let shot = baseline.unwrap_or_else(|| comparison.pause_shot(current));
+        let blur = if self.nav.material_wall {
+            0
+        } else {
+            self.settings.ui.blur
+        };
+        let grain = if self.nav.material_wall {
+            0
+        } else {
+            self.settings.ui.grain
+        };
+        let mut display = comparison.display(shot, missing(shot), blur, grain);
+        if shot.slot == presenter::BEFORE {
+            display.first = presenter::BEFORE;
+            display.second = presenter::BEFORE;
+            display.blur = 0;
+        }
+        Some((display, shot.look))
+    }
+
     pub fn shadows(&self) -> Shadows {
         self.effective_shadows(self.settings.shadows)
     }
@@ -798,19 +888,7 @@ impl Monitor {
     }
 
     pub fn indirect(&self) -> [u8; 2] {
-        let s = self.settings;
-        [
-            if self.rt_enabled() && (s.ray_methods[2] || self.nav.ray_preview) {
-                0
-            } else {
-                s.bounce.strength()
-            },
-            if self.rt_enabled() && (s.ray_methods[0] || self.nav.ray_preview) {
-                0
-            } else {
-                s.contact.strength()
-            },
-        ]
+        self.look().indirect()
     }
 
     pub fn path_tracing(&self) -> crate::pipeline::pt::Options {
@@ -894,42 +972,15 @@ impl Monitor {
     }
 
     pub fn ray_effects(&self) -> crate::pipeline::rt::Options {
-        let s = self.settings;
-        if !self.rt_enabled() || !s.pbr {
-            return Default::default();
-        }
-        let mut power = [
-            s.contact.strength(),
-            if s.local { s.intensity } else { 0 },
-            s.bounce.strength(),
-        ];
-        for (i, p) in power.iter_mut().enumerate() {
-            if self.nav.ray_preview {
-                *p = 4;
-            } else if !s.ray_methods[i] {
-                *p = 0;
-            }
-        }
-        if s.effects & 8 == 0 {
-            power[1] = 0;
-        }
-        if !s.atmosphere.enabled {
-            power[2] = 0;
-        }
-        crate::pipeline::rt::Options {
-            power,
-            quality: s.ray_quality as u8,
+        if self.mode == Mode::K3 {
+            self.look().rays()
+        } else {
+            Default::default()
         }
     }
 
     pub fn reflection(&self) -> u8 {
-        if self.settings.local
-            && (!self.rt_enabled() || (!self.settings.ray_methods[1] && !self.nav.ray_preview))
-        {
-            self.settings.intensity
-        } else {
-            0
-        }
+        self.look().reflection()
     }
     pub fn effects(&self) -> u32 {
         self.settings.effects.into()

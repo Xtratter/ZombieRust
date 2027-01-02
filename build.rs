@@ -21,6 +21,7 @@ fn main() {
         ("pt.comp", "pt.comp"),
         ("pt_denoise.comp", "pt_denoise.comp"),
         ("pt.vert", "pt.vert"),
+        ("menu_background.frag", "menu_background.frag"),
         ("pt_display.frag", "pt_display.frag"),
         ("rt.comp", "rt.comp"),
         ("rt_resolve.comp", "rt_resolve.comp"),

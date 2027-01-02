@@ -78,6 +78,11 @@ fn entry(choice: Choice) -> Option<Entry> {
             description: "Продолжает прокрутку после отпускания пальца. Отключите для мгновенной остановки списка.",
             cost: "На игровой кадр не влияет.",
         },
+        Compare => Entry {
+            id: "graphics.compare",
+            description: "Снимки одной сцены с исходными и текущими настройками.",
+            cost: "Кадры рассчитываются по очереди и сохраняются для просмотра.",
+        },
         RenderChoice => Entry {
             id: "graphics.method",
             description: "Выбирает единственный метод рендера. Path Tracing экспериментальный.",

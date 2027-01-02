@@ -911,6 +911,33 @@ impl Game {
             self.player.camera(&self.level);
             self.renderer = Some(renderer);
         }
+        let live_look = self.monitor.look();
+        let presentation = self.monitor.presentation(self.renderer.as_ref().unwrap());
+        let look = presentation.map_or(live_look, |(_, look)| look);
+        if let Some((view, _)) = presentation.filter(|(view, _)| view.capture.is_none()) {
+            let overlay = self.monitor.vertices(
+                self.layout,
+                self.scene.mode,
+                self.player.profile,
+                self.player.at_rest(),
+            );
+            let renderer = self.renderer.as_mut().unwrap();
+            renderer.display_menu(Some(view), overlay.len());
+            renderer.measure(false);
+            renderer.track_frames(false);
+            renderer.trace = self.trace;
+            renderer.trace.begin = timing::clock();
+            return renderer.draw(
+                overlay,
+                &[],
+                (&[], 0),
+                self.scene.mode,
+                0,
+                glam::Mat4::IDENTITY,
+                [0.; 4],
+                &mut self.counts,
+            );
+        }
         let cubes = self
             .benchmark
             .as_ref()
@@ -960,12 +987,19 @@ impl Game {
         let selected = self
             .benchmark
             .as_ref()
-            .map_or(self.monitor.shadows(), |test| {
+            .map_or(look.shadows(look.settings.shadows), |test| {
                 self.monitor.effective_shadows(test.mode())
             });
         let live_settings = self.benchmark.as_ref().is_none_or(|b| b.is_replay());
         let shadows = if live_settings {
-            self.adaptive.mode(self.options(), selected)
+            self.adaptive.mode(
+                if self.monitor.menu {
+                    look.settings.options
+                } else {
+                    self.options()
+                },
+                selected,
+            )
         } else {
             selected
         };
@@ -982,8 +1016,11 @@ impl Game {
                 .as_nanos()
                 .div_ceil(1_000_000_000) as u64
         }));
-        let mut path = self.monitor.path_tracing();
+        let mut path = look.settings.pt;
         path.enabled &= mode == scene::Mode::K3 && self.benchmark.is_none();
+        if self.monitor.menu {
+            path.frozen = true;
+        }
         let surface = self.renderer.as_ref().unwrap().path_surface();
         self.monitor.path_surface(surface.width, surface.height);
         let path_status = if path.enabled {
@@ -992,7 +1029,7 @@ impl Game {
             String::new()
         };
         self.monitor.path_status(path_status);
-        let particle_options = self.monitor.particles();
+        let particle_options = look.settings.particles;
         let overlay = self.monitor.vertices(
             self.layout,
             mode,
@@ -1003,9 +1040,16 @@ impl Game {
             self.scene
                 .add_particles(self.particles.build(pose, particle_options), overlay.len());
         }
+        let overlay_len = overlay.len();
         self.scene.add_overlay(overlay);
         let (pbr, normals, effects) = if cubes {
             (true, true, 15)
+        } else if self.monitor.menu {
+            (
+                look.settings.pbr,
+                look.settings.normals,
+                u32::from(look.settings.effects),
+            )
         } else {
             self.material_selection()
         };
@@ -1015,7 +1059,7 @@ impl Game {
                 quality: 1,
             }
         } else if mode == scene::Mode::K3 && pbr && live_settings {
-            self.monitor.ray_effects()
+            look.rays()
         } else {
             Default::default()
         };
@@ -1023,7 +1067,7 @@ impl Game {
             self.scene.prepare_ray_geometry(pose.feet);
         }
         let (vertices, nodes) = self.scene.data();
-        let weather = self.monitor.atmosphere();
+        let weather = look.settings.atmosphere;
         let phase = self.wind.phase(
             Instant::now(),
             weather.moving
@@ -1040,28 +1084,30 @@ impl Game {
         } else {
             None
         });
-        renderer.reflection(if cubes { 0 } else { self.monitor.reflection() });
+        renderer.reflection(if cubes {
+            0
+        } else if self.monitor.menu {
+            look.reflection()
+        } else {
+            self.monitor.reflection()
+        });
         renderer.ray_effects(rays);
         renderer.path_tracing(path);
         let strengths = if mode == scene::Mode::K3 && pbr && !cubes {
-            self.monitor.indirect()
+            look.indirect()
         } else {
             [0; 2]
         };
         renderer.indirect(strengths, &self.level, (!inspect).then_some(pose), rig);
         renderer.materials(mode == scene::Mode::K3 && pbr, normals, effects);
-        renderer.lighting(
-            shadows,
-            if cubes {
-                sun::Sun::default()
-            } else {
-                self.monitor.sun
-            },
-        );
+        renderer.lighting(shadows, if cubes { sun::Sun::default() } else { look.sun });
         renderer.temporal(options.temporal && !reduced && !self.monitor.menu);
         let checking = self.benchmark.as_ref().is_some_and(|b| b.check.is_some());
-        renderer.measure(checking);
-        renderer.track_frames(checking || self.monitor.track_frames() || options.hz() == 60);
+        renderer.display_menu(presentation.map(|(view, _)| view), overlay_len);
+        renderer.measure(checking || presentation.is_some());
+        renderer.track_frames(
+            !self.monitor.menu && (checking || self.monitor.track_frames() || options.hz() == 60),
+        );
         renderer.trace = self.trace;
         renderer.trace.begin = timing::clock();
         let planned = self
@@ -1082,12 +1128,23 @@ impl Game {
             pose.camera.extend(pose.pitch).to_array(),
             &mut self.counts,
         );
-        if path.enabled && result.is_ok() {
-            let status = renderer.path_status();
-            let validation = renderer
-                .path_error()
-                .map_or(Ok(()), |_| Err(status.as_str()));
-            self.monitor.path_candidate_result(validation);
+        if result.is_ok() {
+            if let Some(error) = renderer.capture_error() {
+                self.monitor.comparison.failed = Some(format!("Снимок недоступен · {error}"));
+            }
+            if path.enabled {
+                let status = renderer.path_status();
+                let validation = renderer
+                    .path_error()
+                    .map_or(Ok(()), |_| Err(status.as_str()));
+                if self.monitor.comparison.open {
+                    if validation.is_err() {
+                        self.monitor.comparison.failed = Some(status);
+                    }
+                } else if look == live_look {
+                    self.monitor.path_candidate_result(validation);
+                }
+            }
         }
         result
     }

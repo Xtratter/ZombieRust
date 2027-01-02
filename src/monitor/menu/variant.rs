@@ -266,6 +266,11 @@ impl Navigation {
                 Row::new("Положение солнца", String::new(), Open(Page::Shadows)),
                 tile(Sky, "Дополнительные параметры неба".into()),
             ],
+            Page::Shadows => vec![
+                Row::new(Azimuth.name(), state.value(Azimuth), Open(Pick(Azimuth))),
+                Row::new(Radius.name(), state.value(Radius), Open(Pick(Radius))),
+                item(Elevation),
+            ],
             Page::Appearance => {
                 let mut rows = vec![Row::new(
                     Scale.name(),

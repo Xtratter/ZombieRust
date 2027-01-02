@@ -16,6 +16,19 @@ type Result<T> = std::result::Result<T, vk::Result>;
 // Android передаёт касания в координатах окна. Предпочитаем изображение
 // в этих же координатах. Если поверхность требует предварительный поворот,
 // поворачиваем и сцену, и HUD перед выводом в swapchain.
+pub(crate) mod presenter;
+use presenter::{Display, Presenter};
+
+#[derive(Clone, Copy, Default)]
+pub struct CaptureInfo {
+    pub stamp: u64,
+    pub gpu: Option<Duration>,
+    pub first_pass: Option<Duration>,
+    pub elapsed: Option<Duration>,
+    pub bytes: Option<u64>,
+    pub pt: Option<(vk::Extent2D, u32)>,
+}
+
 fn orientation(
     caps: &vk::SurfaceCapabilitiesKHR,
 ) -> Result<(vk::SurfaceTransformFlagsKHR, [f32; 2])> {
@@ -247,6 +260,16 @@ pub struct Renderer {
     images: Vec<Image>,
     pass: vk::RenderPass,
     graphics: Graphics,
+    presenter: Option<Presenter>,
+    display: Option<Display>,
+    hud_count: usize,
+    color_format: vk::Format,
+    depth_format: vk::Format,
+    capture_info: [CaptureInfo; 3],
+    capture_query: Option<(usize, u64)>,
+    capture_start: Option<(usize, u64, std::time::Instant)>,
+    capture_error: Option<vk::Result>,
+    measuring_next: bool,
     compute: bool,
     shadows: Shadows,
     sun: Sun,
@@ -342,6 +365,16 @@ impl Renderer {
                 images: Vec::new(),
                 pass: vk::RenderPass::null(),
                 graphics: Graphics::default(),
+                presenter: None,
+                display: None,
+                hud_count: 0,
+                color_format: vk::Format::UNDEFINED,
+                depth_format: vk::Format::UNDEFINED,
+                capture_info: [CaptureInfo::default(); 3],
+                capture_query: None,
+                capture_start: None,
+                capture_error: None,
+                measuring_next: false,
                 compute,
                 shadows: Shadows::default(),
                 sun: Sun::default(),
@@ -548,6 +581,8 @@ impl Renderer {
     }
 
     fn create_pass(&mut self, color: vk::Format, depth: vk::Format) -> Result<()> {
+        self.color_format = color;
+        self.depth_format = depth;
         self.pass = main_pass(&self.device, color, depth, vk::ImageLayout::PRESENT_SRC_KHR)?;
         Ok(())
     }
@@ -585,6 +620,94 @@ impl Renderer {
             options.enabled = false;
         }
         self.graphics.path = options;
+    }
+
+    pub fn display_menu(&mut self, display: Option<Display>, hud_count: usize) {
+        self.display = display;
+        self.hud_count = hud_count;
+    }
+
+    pub fn has_snapshot(&self, slot: usize, stamp: u64) -> bool {
+        self.presenter
+            .as_ref()
+            .and_then(|presenter| presenter.stamp(slot))
+            == Some(stamp)
+    }
+
+    pub fn capture_info(&self, slot: usize) -> CaptureInfo {
+        self.capture_info[slot]
+    }
+
+    pub fn capture_error(&self) -> Option<vk::Result> {
+        self.capture_error
+    }
+
+    fn prepare_display(&mut self, display: Display) -> Result<()> {
+        let types = unsafe {
+            self.surface
+                .instance
+                .get_physical_device_memory_properties(self.gpu)
+        };
+        if self.presenter.is_none() {
+            let features = unsafe {
+                self.surface
+                    .instance
+                    .get_physical_device_format_properties(self.gpu, self.color_format)
+            }
+            .optimal_tiling_features;
+            if !features.contains(
+                vk::FormatFeatureFlags::SAMPLED_IMAGE | vk::FormatFeatureFlags::COLOR_ATTACHMENT,
+            ) {
+                return Err(vk::Result::ERROR_FORMAT_NOT_SUPPORTED);
+            }
+            let mut presenter = Presenter::default();
+            if let Err(error) = presenter.setup(
+                &self.device,
+                self.color_format,
+                self.depth_format,
+                self.pass,
+                self.extent,
+                features.contains(vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR),
+            ) {
+                presenter.destroy(&self.device);
+                return Err(error);
+            }
+            self.presenter = Some(presenter);
+        }
+        let presenter = self.presenter.as_mut().unwrap();
+        if let Some((slot, stamp)) = display.capture {
+            if !self
+                .capture_start
+                .is_some_and(|(current, token, _)| (current, token) == (slot, stamp))
+            {
+                self.capture_start = Some((slot, stamp, std::time::Instant::now()));
+                self.capture_info[slot] = CaptureInfo {
+                    stamp,
+                    ..Default::default()
+                };
+            }
+            presenter.target(
+                &self.device,
+                &types,
+                self.graphics.depth_view,
+                self.extent,
+                slot,
+            )?;
+        }
+        if display.first == presenter::PAUSE {
+            presenter.release(&self.device, presenter::AFTER);
+        }
+        if display.blur != 0 && display.first == presenter::PAUSE {
+            // При нехватке памяти доступен уже готовый резкий снимок.
+            let _ = presenter.target(
+                &self.device,
+                &types,
+                self.graphics.depth_view,
+                self.extent,
+                3,
+            );
+        }
+        Ok(())
     }
 
     pub fn path_surface(&self) -> vk::Extent2D {
@@ -686,7 +809,8 @@ pub(crate) fn main_pass(
         .color_attachments(&colors)
         .depth_stencil_attachment(&depth_ref)];
     let stages = vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT
-        | vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS;
+        | vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS
+        | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS;
     let deps = [vk::SubpassDependency::default()
         .src_subpass(vk::SUBPASS_EXTERNAL)
         .dst_subpass(0)
@@ -730,7 +854,7 @@ impl Renderer {
             }
             .ok();
         }
-        self.measured = enabled && self.graphics.timing.is_some();
+        self.measuring_next = enabled && self.graphics.timing.is_some();
         if !enabled {
             self.gpu_time = None;
         }
@@ -893,15 +1017,39 @@ impl Renderer {
             } else {
                 Shadows::Off
             };
-            self.graphics.configure(
-                &self.device,
-                &self.surface.instance,
-                self.gpu,
-                self.pass,
-                self.extent,
-                shadows,
-                self.sun,
-            );
+            if let Some((slot, stamp)) = self.capture_query.take()
+                && self.capture_info[slot].stamp == stamp
+            {
+                self.capture_info[slot].gpu = self.gpu_time;
+            }
+            self.capture_error = None;
+            let mut display = self.display;
+            if let Some(plan) = display {
+                if let Err(error) = self.prepare_display(plan) {
+                    self.capture_error = Some(error);
+                    display = None;
+                }
+            } else if let Some(mut presenter) = self.presenter.take() {
+                presenter.destroy(&self.device);
+                self.capture_start = None;
+            }
+            let render_scene = display.is_none_or(|plan| plan.capture.is_some());
+            if !self.measuring_next
+                && let Some(pool) = self.graphics.timing.take()
+            {
+                self.device.destroy_query_pool(pool, None);
+            }
+            if render_scene {
+                self.graphics.configure(
+                    &self.device,
+                    &self.surface.instance,
+                    self.gpu,
+                    self.pass,
+                    self.extent,
+                    shadows,
+                    self.sun,
+                );
+            }
             let begin = std::time::Instant::now();
             self.trace.acquire = crate::timing::clock();
             let acquired =
@@ -913,9 +1061,20 @@ impl Renderer {
                 Some(acquired.map_or_else(|e| e.as_raw(), |(_, sub)| present_code(sub)));
             let (index, suboptimal) = acquired?;
             let image = &self.images[index as usize];
-            self.graphics
-                .upload(&self.device, vertices, nodes, mode, static_count)?;
-            self.graphics.upload_rays(&self.device, secondary)?;
+            if render_scene {
+                self.graphics
+                    .upload(&self.device, vertices, nodes, mode, static_count)?;
+                self.graphics.upload_rays(&self.device, secondary)?;
+            }
+            let hud = if display.is_some() {
+                let overlay = &vertices[vertices.len().saturating_sub(self.hud_count)..];
+                Some((
+                    self.graphics.upload_menu_overlay(&self.device, overlay)?,
+                    overlay.len(),
+                ))
+            } else {
+                None
+            };
             let begin = vk::CommandBufferBeginInfo::default()
                 .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
             self.device.begin_command_buffer(self.command, &begin)?;
@@ -937,15 +1096,92 @@ impl Renderer {
                 .framebuffer(image.framebuffer)
                 .render_area(vk::Rect2D::default().extent(self.extent))
                 .clear_values(&clears);
-            self.graphics.record(
-                &self.device,
-                self.command,
-                matrix,
-                self.rotation,
-                camera,
-                vertices.len() as u32,
-                &pass,
-            );
+            if let Some(mut view) = display {
+                let presenter = self.presenter.as_mut().unwrap();
+                if let Some((slot, stamp)) = view.capture {
+                    let capture = vk::RenderPassBeginInfo::default()
+                        .render_pass(presenter.capture)
+                        .framebuffer(presenter.framebuffer(slot))
+                        .render_area(vk::Rect2D::default().extent(self.extent))
+                        .clear_values(&clears);
+                    self.graphics.record_scene(
+                        &self.device,
+                        self.command,
+                        matrix,
+                        self.rotation,
+                        camera,
+                        vertices.len() as u32,
+                        &capture,
+                        false,
+                    );
+                    let pt = self.graphics.path_published();
+                    let complete = view.capture_spp == 0
+                        || pt.is_some_and(|(size, spp)| {
+                            size == self.graphics.path.extent(self.extent)
+                                && spp >= view.capture_spp
+                        });
+                    presenter.publish(&self.device, self.command, slot, complete.then_some(stamp));
+                    if view.capture_spp > 0
+                        && let Some((_, _, started)) = self.capture_start
+                    {
+                        let info = &mut self.capture_info[slot];
+                        let valid = pt.is_some_and(|(size, _)| {
+                            size == self.graphics.path.extent(self.extent)
+                        });
+                        if valid && info.first_pass.is_none() {
+                            info.first_pass = Some(started.elapsed());
+                        }
+                        if complete {
+                            info.pt = pt;
+                            info.elapsed = Some(started.elapsed());
+                            info.bytes = self.graphics.path_memory();
+                        }
+                    }
+                    if complete {
+                        self.capture_query = self.measuring_next.then_some((slot, stamp));
+                        if view.capture_spp == 0 {
+                            self.capture_info[slot].bytes = Some(
+                                u64::from(self.extent.width) * u64::from(self.extent.height) * 4,
+                            );
+                        }
+                    }
+                    if presenter.stamp(view.first).is_none()
+                        || presenter.stamp(view.second).is_none()
+                    {
+                        view.first = slot;
+                        view.second = slot;
+                    }
+                }
+                if view.blur != 0 && view.first == presenter::PAUSE {
+                    let slot = presenter.blur_pause(&self.device, self.command, view, &clears);
+                    view.first = slot;
+                    view.second = slot;
+                }
+                self.device
+                    .cmd_begin_render_pass(self.command, &pass, vk::SubpassContents::INLINE);
+                presenter.show(&self.device, self.command, self.extent, self.rotation, view);
+                if let Some((offset, count)) = hud {
+                    self.graphics.draw_menu_overlay(
+                        &self.device,
+                        self.command,
+                        offset,
+                        count,
+                        self.rotation,
+                    );
+                }
+                self.device.cmd_end_render_pass(self.command);
+            } else {
+                self.graphics.record(
+                    &self.device,
+                    self.command,
+                    matrix,
+                    self.rotation,
+                    camera,
+                    vertices.len() as u32,
+                    &pass,
+                );
+            }
+            self.measured = self.measuring_next && render_scene;
             self.device.end_command_buffer(self.command)?;
             let commands = [self.command];
             let waits = [self.acquired];
@@ -1074,6 +1310,9 @@ impl Drop for Renderer {
                 self.device.destroy_semaphore(image.ready, None);
                 self.device.destroy_framebuffer(image.framebuffer, None);
                 self.device.destroy_image_view(image.view, None);
+            }
+            if let Some(mut presenter) = self.presenter.take() {
+                presenter.destroy(&self.device);
             }
             self.graphics.destroy(&self.device);
             self.device.destroy_render_pass(self.pass, None);

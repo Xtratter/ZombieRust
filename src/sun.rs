@@ -77,7 +77,7 @@ impl Shadows {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub struct Sun {
     pub quarter: u8,
     pub low: bool,

@@ -99,7 +99,7 @@ const STAGES: vk::ShaderStageFlags = vk::ShaderStageFlags::from_raw(
     vk::ShaderStageFlags::VERTEX.as_raw() | vk::ShaderStageFlags::FRAGMENT.as_raw(),
 );
 
-fn allocate(
+pub(crate) fn allocate(
     device: &Device,
     types: &vk::PhysicalDeviceMemoryProperties,
     req: vk::MemoryRequirements,
@@ -739,6 +739,20 @@ impl Graphics {
         count: u32,
         pass: &vk::RenderPassBeginInfo<'_>,
     ) {
+        self.record_scene(device, cmd, matrix, rotation, camera, count, pass, true);
+    }
+
+    pub fn record_scene(
+        &self,
+        device: &Device,
+        cmd: vk::CommandBuffer,
+        matrix: Mat4,
+        rotation: [f32; 2],
+        camera: [f32; 4],
+        count: u32,
+        pass: &vk::RenderPassBeginInfo<'_>,
+        overlay: bool,
+    ) {
         let data = View {
             matrix: matrix.to_cols_array(),
             rotation,
@@ -786,7 +800,9 @@ impl Graphics {
                 }
                 device.cmd_begin_render_pass(cmd, pass, vk::SubpassContents::INLINE);
                 pt.display(device, cmd, &view);
-                self.draw_hud(device, cmd, count, &rotation);
+                if overlay {
+                    self.draw_hud(device, cmd, count, &rotation);
+                }
                 device.cmd_end_render_pass(cmd);
                 if let Some(pool) = self.timing {
                     device.cmd_write_timestamp(
@@ -956,7 +972,9 @@ impl Graphics {
                 device.cmd_push_constants(cmd, self.layout, STAGES, 0, bytes);
                 device.cmd_draw(cmd, hud - world, 1, world, 0);
             }
-            self.draw_hud(device, cmd, count, &rotation);
+            if overlay {
+                self.draw_hud(device, cmd, count, &rotation);
+            }
             #[cfg(test)]
             if let Some(batch) = &self.extra {
                 batch.draw(device, cmd, false);
@@ -966,6 +984,48 @@ impl Graphics {
                 device.cmd_write_timestamp(cmd, vk::PipelineStageFlags::BOTTOM_OF_PIPE, pool, 3);
             }
         }
+    }
+
+    pub fn upload_menu_overlay(&self, device: &Device, vertices: &[Vertex]) -> Result<u64> {
+        let start = CAPACITY
+            .checked_sub(vertices.len())
+            .ok_or(vk::Result::ERROR_OUT_OF_HOST_MEMORY)?;
+        unsafe {
+            let ptr =
+                device.map_memory(self.memory, 0, BUFFER_SIZE, vk::MemoryMapFlags::empty())?;
+            std::ptr::copy_nonoverlapping(
+                vertices.as_ptr(),
+                ptr.cast::<Vertex>().add(start),
+                vertices.len(),
+            );
+            device.unmap_memory(self.memory);
+        }
+        Ok((start * size_of::<Vertex>()) as u64)
+    }
+
+    pub fn draw_menu_overlay(
+        &self,
+        device: &Device,
+        cmd: vk::CommandBuffer,
+        offset: u64,
+        count: usize,
+        rotation: [f32; 2],
+    ) {
+        if count == 0 {
+            return;
+        }
+        unsafe {
+            device.cmd_bind_vertex_buffers(cmd, 0, &[self.buffer], &[offset]);
+            self.hud.draw(device, cmd, &rotation, count as u32);
+        }
+    }
+
+    pub fn path_published(&self) -> Option<(vk::Extent2D, u32)> {
+        self.tracer.as_ref()?.published()
+    }
+
+    pub fn path_memory(&self) -> Option<u64> {
+        self.tracer.as_ref().map(pt::Tracer::bytes)
     }
 
     unsafe fn draw_hud(
@@ -1030,7 +1090,7 @@ fn shader(device: &Device, binary: &[u8]) -> Result<vk::ShaderModule> {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Kind {
+pub(crate) enum Kind {
     Hud,
     Particle,
     Plain,
@@ -1040,12 +1100,13 @@ enum Kind {
     AdaptiveRays,
     Rt,
     PathDisplay,
+    Background,
     Adaptive,
     Hybrid,
     Depth,
 }
 
-fn create_pipeline(
+pub(crate) fn create_pipeline(
     device: &Device,
     pass: vk::RenderPass,
     layout: vk::PipelineLayout,
@@ -1106,7 +1167,9 @@ fn create_variant(
                 include_bytes!(concat!(env!("OUT_DIR"), "/pbr-adaptive.vert.spv"))
             }
             _ => match kind {
-                Kind::PathDisplay => include_bytes!(concat!(env!("OUT_DIR"), "/pt.vert.spv")),
+                Kind::PathDisplay | Kind::Background => {
+                    include_bytes!(concat!(env!("OUT_DIR"), "/pt.vert.spv"))
+                }
                 Kind::Hud => include_bytes!(concat!(env!("OUT_DIR"), "/hud.vert.spv")),
                 Kind::Particle => include_bytes!(concat!(env!("OUT_DIR"), "/particle.vert.spv")),
                 Kind::Depth => include_bytes!(concat!(env!("OUT_DIR"), "/sun.vert.spv")),
@@ -1208,6 +1271,10 @@ fn create_variant(
                 device,
                 include_bytes!(concat!(env!("OUT_DIR"), "/pcss.frag.spv")),
             ),
+            Kind::Background => shader(
+                device,
+                include_bytes!(concat!(env!("OUT_DIR"), "/menu_background.frag.spv")),
+            ),
             Kind::PathDisplay => shader(
                 device,
                 include_bytes!(concat!(env!("OUT_DIR"), "/pt_display.frag.spv")),
@@ -1297,7 +1364,7 @@ fn create_variant(
             .format(vk::Format::R32G32B32_SFLOAT);
         let instanced = usize::from(effects & 512 != 0);
         let input = vk::PipelineVertexInputStateCreateInfo::default();
-        let input = if kind == Kind::PathDisplay {
+        let input = if matches!(kind, Kind::PathDisplay | Kind::Background) {
             input
         } else {
             input
@@ -1321,10 +1388,13 @@ fn create_variant(
         let multisample = vk::PipelineMultisampleStateCreateInfo::default()
             .rasterization_samples(vk::SampleCountFlags::TYPE_1);
         let depth = vk::PipelineDepthStencilStateCreateInfo::default()
-            .depth_test_enable(!matches!(kind, Kind::Hud | Kind::PathDisplay))
+            .depth_test_enable(!matches!(
+                kind,
+                Kind::Hud | Kind::PathDisplay | Kind::Background
+            ))
             .depth_write_enable(!matches!(
                 kind,
-                Kind::Hud | Kind::Particle | Kind::PathDisplay
+                Kind::Hud | Kind::Particle | Kind::PathDisplay | Kind::Background
             ))
             .depth_compare_op(vk::CompareOp::LESS_OR_EQUAL);
         let color = vk::PipelineColorBlendAttachmentState::default()
@@ -1332,7 +1402,11 @@ fn create_variant(
                 !audit
                     && !matches!(
                         kind,
-                        Kind::Rays | Kind::AdaptiveRays | Kind::Rt | Kind::PathDisplay
+                        Kind::Rays
+                            | Kind::AdaptiveRays
+                            | Kind::Rt
+                            | Kind::PathDisplay
+                            | Kind::Background
                     ),
             )
             .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)

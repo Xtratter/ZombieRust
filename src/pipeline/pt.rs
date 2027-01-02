@@ -393,6 +393,13 @@ impl Tracer {
         text
     }
 
+    pub fn published(&self) -> Option<(vk::Extent2D, u32)> {
+        self.history
+            .get()
+            .published
+            .map(|frame| (frame.extent, frame.spp))
+    }
+
     #[cfg(test)]
     pub fn probe_seed(&self, seed: u32) {
         let mut history = History::default();

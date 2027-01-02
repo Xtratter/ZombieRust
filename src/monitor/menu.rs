@@ -37,6 +37,7 @@ pub enum Choice {
     Target,
     RenderChoice,
     QualityPreset,
+    Compare,
     Priority,
     Load,
     Thermal,
@@ -263,6 +264,7 @@ impl Choice {
             SmokePower => "Сила источника дыма",
             DustPower => "Сила источника пыли",
             ParticleQuality => "Качество частиц",
+            Compare => "Сравнить",
             RenderChoice => "Метод рендера",
             QualityPreset => "Качество",
             Target => "Цель",
@@ -770,6 +772,10 @@ pub(super) struct Navigation {
     pub device: String,
 }
 impl Navigation {
+    pub fn in_graphics(&self) -> bool {
+        self.stack.contains(&Graphics)
+    }
+
     pub fn page(&self) -> Page {
         self.stack.last().copied().unwrap_or(Game)
     }
@@ -1586,6 +1592,21 @@ impl Navigation {
         let start = vec2(b.x - w, a.y);
         self.button(font, l, start, end, close, Action::Close, true, normal);
         let mut right = start.x - gap;
+        if !self.legacy() && self.in_graphics() && state.mode == Mode::K3 {
+            let text = "Сравнить";
+            let w = small * 0.6 * text.chars().count() as f32 + 2. * padding;
+            self.button(
+                font,
+                l,
+                vec2(right - w, a.y),
+                vec2(right, end.y),
+                text,
+                Apply(Compare),
+                false,
+                small,
+            );
+            right -= w + gap;
+        }
         if report {
             let copy = if self.copied {
                 "Скопировано"
