@@ -1,5 +1,5 @@
 use super::{
-    font::{BG, Font, INK, MUTED, PANEL, TEAL},
+    font::{Font, INK, MUTED},
     settings::Settings,
 };
 use crate::{
@@ -12,6 +12,11 @@ use glam::{Vec2, vec2};
 use std::time::{Duration, Instant};
 
 mod help;
+mod variant;
+
+const TEAL: glam::Vec3 = glam::vec3(1., 0.70, 0.24);
+const BG: glam::Vec3 = glam::vec3(0.055, 0.065, 0.081);
+const PANEL: glam::Vec3 = glam::vec3(0.119, 0.138, 0.161);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Choice {
@@ -101,6 +106,14 @@ pub enum Choice {
     PtBounces,
     PtLimit,
     Scale,
+    RowSize,
+    Blur,
+    Grain,
+    Animations,
+    EditHud,
+    MaterialPrevious,
+    MaterialNext,
+    MaterialReturn,
     Last,
     Short,
     Long,
@@ -117,6 +130,9 @@ pub(crate) enum Page {
     Game,
     Graphics,
     Interface,
+    Tools,
+    Appearance,
+    HudEditor,
     Tests,
     Diagnostics,
     Quality,
@@ -148,7 +164,7 @@ use Page::{
     Aim, Confirm, Game, Graphics, Interface, Lighting, Log, Metrics, Movement, Pick, Quality,
     Report, Sections, Sky, Test, Tests,
 };
-const ROOTS: [Page; 6] = [
+const LEGACY_ROOTS: [Page; 6] = [
     Game,
     Graphics,
     Page::Ray,
@@ -176,6 +192,9 @@ impl Page {
             Game => "Игра",
             Graphics => "Графика",
             Interface => "Интерфейс",
+            Page::Tools => "Инструменты",
+            Page::Appearance => "Оформление",
+            Page::HudEditor => "Редактор HUD",
             Tests => "Тесты",
             Page::Diagnostics => "Диагностика",
             Quality => "Качество и FPS",
@@ -297,6 +316,14 @@ impl Choice {
             PtSamples => "Выборки за кадр",
             PtBounces => "Отражения пути",
             PtLimit => "Лимит накопления",
+            RowSize => "Высота строк",
+            Blur => "Blur",
+            Grain => "Зерно",
+            Animations => "Анимации",
+            EditHud => "Редактировать",
+            MaterialPrevious => "Предыдущий образец",
+            MaterialNext => "Следующий образец",
+            MaterialReturn => "Вернуться",
             Scale => "Масштаб текста",
             Reset => "Сброс настроек",
             ResetUi => "Сброс интерфейса",
@@ -544,6 +571,10 @@ impl State {
             Setting(0) => flag(s.enabled).into(),
             Setting(n @ 1..=9) => flag(s.mask & (1 << (n - 1)) != 0).into(),
             View => format!("{:?}", self.mode),
+            RowSize => format!("{}%", 100 + 15 * s.ui.rows),
+            Blur => format!("{}%", 25 * s.ui.blur),
+            Grain => format!("{}%", 25 * s.ui.grain),
+            Animations => flag(s.ui.animations).into(),
             Brake => if self.profile == Profile::A {
                 "А"
             } else {
@@ -629,6 +660,7 @@ pub(crate) enum Action {
     Copy,
     Dismiss,
     Ignore,
+    Slide(Choice, usize),
 }
 use Action::{Apply, Ignore, Open, Select, Step};
 #[derive(Clone, Copy, Debug)]
@@ -701,6 +733,12 @@ pub(super) struct Navigation {
     dialog: (Vec2, Vec2),
     row: f32,
     small: bool,
+    tile_columns: usize,
+    pub(super) material_wall: bool,
+    transition: Option<Instant>,
+    animation: f32,
+    #[cfg(test)]
+    legacy: bool,
     pub report: String,
     summaries: [String; TESTS.len()],
     pub copied: bool,
@@ -719,15 +757,18 @@ impl Navigation {
         self.shadow_warning = None;
         self.pt_warning = None;
         self.hint = !self.help_seen;
-        self.small = Self::is_small(l);
+        self.small =
+            Self::is_small(l) && (self.legacy() || (l.safe_max.x - l.safe_min.x) / l.dp < 465.);
         self.stack.push(if self.small { Sections } else { Game });
+        self.transition = Some(Instant::now());
     }
     fn is_small(l: Layout) -> bool {
         let safe = (l.safe_max - l.safe_min) / l.dp;
         safe.y < 400. || safe.x < 575.
     }
     fn sync_layout(&mut self, l: Layout) {
-        let small = Self::is_small(l);
+        let small =
+            Self::is_small(l) && (self.legacy() || (l.safe_max.x - l.safe_min.x) / l.dp < 465.);
         if small == self.small {
             return;
         }
@@ -743,7 +784,7 @@ impl Navigation {
         }
     }
     pub fn go(&mut self, page: Page) {
-        if ROOTS.contains(&page) && !self.small {
+        if self.roots().contains(&page) && !self.small {
             self.stack.clear();
         }
         if !matches!(page, Confirm(_)) {
@@ -753,6 +794,7 @@ impl Navigation {
         }
         if self.stack.is_empty() || self.page() != page {
             self.stack.push(page);
+            self.transition = Some(Instant::now());
         }
         self.cancel();
     }
@@ -770,6 +812,7 @@ impl Navigation {
             self.shadow_warning = None;
             self.pt_warning = None;
             self.stack.pop();
+            self.transition = Some(Instant::now());
             true
         } else {
             false
@@ -815,6 +858,21 @@ impl Navigation {
         })
     }
     pub fn advance(&mut self, now: Instant) -> bool {
+        let moving = self
+            .transition
+            .filter(|_| !self.legacy())
+            .map(|t| (now.saturating_duration_since(t).as_secs_f32() / 0.18).min(1.));
+        if let Some(alpha) = moving {
+            self.animation = 1. - (1. - alpha).powi(3);
+            if alpha == 1. {
+                self.transition = None;
+            }
+        }
+        let scrolling = self.advance_gestures(now);
+        scrolling || moving.is_some()
+    }
+
+    fn advance_gestures(&mut self, now: Instant) -> bool {
         if let Some(press) = self.press
             && !press.blocked
             && !press.drag
@@ -892,7 +950,12 @@ impl Navigation {
                     }
                     return None;
                 }
-                if press.drag || p.distance(press.start) > 8. * layout.dp {
+                let shift = p - press.start;
+                let horizontal_slider = matches!(press.action, Action::Slide(_, _))
+                    && !press.drag
+                    && shift.x.abs() > shift.y.abs()
+                    && shift.y.abs() < 12. * layout.dp;
+                if !horizontal_slider && (press.drag || shift.length() > 8. * layout.dp) {
                     press.drag = true;
                     if Self::contains(self.region.0, self.region.1, press.start) {
                         let shift = (press.last.y - p.y) / self.row.max(1.);
@@ -921,12 +984,15 @@ impl Navigation {
                     {
                         self.momentum = Some((now, press.velocity));
                     }
-                } else if !press.blocked && self.hit(p) == press.action {
+                } else if !press.blocked
+                    && (self.hit(p) == press.action
+                        || matches!((self.hit(p), press.action), (Action::Slide(a,_), Action::Slide(b,_)) if a == b))
+                {
                     if press.action == Action::Dismiss || (self.help.is_some() && self.outside(p)) {
                         self.help = None;
                         self.momentum = None;
                     } else if press.action != Ignore {
-                        return Some(press.action);
+                        return Some(self.hit(p));
                     }
                 }
             }
@@ -959,6 +1025,11 @@ impl Navigation {
         matches!(c, Sequence | Endurance | Long60)
     }
     fn rows(&self, state: State, columns: usize) -> Vec<Row> {
+        if !self.legacy()
+            && let Some(rows) = self.variant_rows(state)
+        {
+            return rows;
+        }
         let mut rows = Vec::new();
         let keys: &[Choice] = match self.page() {
             Game => &[View, Brake, Workshop, Inspect, Steel],
@@ -1044,7 +1115,7 @@ impl Navigation {
                 if state.settings.pt.enabled && state.mode == Mode::K3 {
                     rows.push(Row::new("Гибридный RT", String::new(), Apply(PtExit)));
                 }
-                for root in ROOTS {
+                for &root in self.roots() {
                     rows.push(Row::new(root.title(), String::new(), Open(root)))
                 }
             }
@@ -1439,6 +1510,11 @@ impl Navigation {
         }
         let dp = l.dp;
         let scale = [1., 1.15, 1.30][state.settings.scale];
+        self.animation = if !self.legacy() && state.settings.ui.animations {
+            self.animation
+        } else {
+            1.
+        };
         let normal = 16. * dp * scale;
         let small = 14. * dp * scale;
         let title = 20. * dp * scale;
@@ -1448,14 +1524,24 @@ impl Navigation {
         let b = l.safe_max - vec2(padding, gap);
         let width = b.x - a.x;
         let header = 48. * dp;
-        let h = if state.settings.scale == 2 {
-            64. * dp
-        } else {
-            56. * dp
-        };
+        let h =
+            (56. + if self.legacy() {
+                8. * (state.settings.scale == 2) as u8 as f32
+            } else {
+                8. * f32::from(state.settings.ui.rows)
+            }) * dp;
         self.row = h + gap;
-        font.rect(l, Vec2::ZERO, l.screen, BG, 0., 0.88);
-        font.rect(l, l.safe_min, l.safe_max, BG, 12. * dp, 0.98);
+        font.rect(
+            l,
+            Vec2::ZERO,
+            l.screen,
+            BG,
+            0.,
+            if self.legacy() { 0.88 } else { 0.36 },
+        );
+        if self.legacy() {
+            font.rect(l, l.safe_min, l.safe_max, BG, 12. * dp, 0.98);
+        }
         let mut x = a.x;
         let page = self.page();
         let report = matches!(page, Report | Log);
@@ -1499,11 +1585,11 @@ impl Navigation {
             .iter()
             .rev()
             .nth(1)
-            .map(|parent| format!("{} → {}", parent.title(), page.title()));
+            .map(|parent| format!("{} → {}", self.tab_label(*parent), self.tab_label(page)));
         let heading = if state.error {
             "Ошибка записи"
         } else {
-            page.title()
+            self.tab_label(page)
         };
         let max_chars = ((right - x) / (title * 0.6)).floor() as usize;
         let heading = if heading.chars().count() > max_chars && report {
@@ -1526,20 +1612,28 @@ impl Navigation {
                 1.,
             );
         }
-        let top = a.y + header + gap;
+        let mut top = a.y + header + gap;
         let mut left = a.x;
         let tabs = !self.small && !report;
         if tabs {
-            let tab_width = (normal * 0.6 * 11. + padding * 2.).max(width * 0.25);
-            let tab_h = ((b.y - top + gap) / ROOTS.len() as f32 - gap).min(h);
-            for (i, p) in ROOTS.into_iter().enumerate() {
+            let tab_width = (normal * 0.6 * 15. + padding).max(width * 0.22);
+            let tab_h = ((b.y - top + gap) / self.roots().len() as f32 - gap).clamp(48. * dp, h);
+            font.rect(
+                l,
+                vec2(left, top - gap * 0.5),
+                vec2(left + tab_width, b.y),
+                BG,
+                8. * dp,
+                0.90,
+            );
+            for (i, &p) in self.roots().iter().enumerate() {
                 let pos = vec2(left, top + i as f32 * (tab_h + gap));
                 self.button(
                     font,
                     l,
                     pos,
                     pos + vec2(tab_width, tab_h),
-                    p.title(),
+                    self.tab_label(p),
                     Open(p),
                     self.stack.first() == Some(&p),
                     normal,
@@ -1547,13 +1641,24 @@ impl Navigation {
             }
             left += tab_width + padding;
         }
+        if !self.legacy() && !report {
+            font.rect(
+                l,
+                vec2(left - gap * 0.5, top - gap * 0.5),
+                b,
+                BG,
+                8. * dp,
+                0.88,
+            );
+            top = self.variant_header(font, l, state, left, b.x, top, normal);
+        }
         let hint = if self.hint { small * 1.4 } else { 0. };
         if self.hint {
             let label = "Удерживайте пункт, чтобы узнать подробности";
             let sp = small.min((b.x - left) / (label.chars().count() as f32 * 0.6));
             font.text(
                 l,
-                vec2(left, a.y + header + gap * 0.5 + hint * 0.5),
+                vec2(left + gap * 0.5, top + hint * 0.5),
                 sp,
                 label,
                 MUTED,
@@ -1564,13 +1669,19 @@ impl Navigation {
         let top = top + hint;
         let area = vec2(b.x - left, b.y - top);
         self.region = (vec2(left, top), b);
-        let step = if page == Log { small * 1.35 } else { self.row };
+        let tiles = !self.legacy() && self.roots().contains(&page);
+        self.tile_columns = if tiles && area.x / dp >= 440. { 2 } else { 1 };
+        let tile_columns = self.tile_columns;
+        let h = if tiles { h.max(70. * dp) } else { h };
+        let step = if page == Log { small * 1.35 } else { h + gap };
         self.row = step;
         let columns = ((area.x - 2. * padding - gap) / (small * 0.6))
             .floor()
             .max(1.) as usize;
         let rows = self.rows(state, columns);
-        let content = (rows.len() as f32 * step - if page == Log { 0. } else { gap }).max(0.);
+        let content = (rows.len().div_ceil(tile_columns) as f32 * step
+            - if page == Log { 0. } else { gap })
+        .max(0.);
         self.max = ((content - area.y) / step).max(0.);
         self.scroll(self.offset());
         let offset = self.offset();
@@ -1591,10 +1702,20 @@ impl Navigation {
         font.clip_y = Some((top, b.y));
         let first = offset.floor() as usize;
         let shown = (area.y / step).ceil() as usize + 1;
-        for (i, r) in rows.iter().enumerate().skip(first).take(shown) {
-            let y = top + (i as f32 - offset) * step;
-            let a = vec2(left, y);
-            let b = vec2(right, y + if page == Log { step } else { h });
+        let tile_width = (right - left + gap) / tile_columns as f32;
+        for (i, r) in rows
+            .iter()
+            .enumerate()
+            .skip(first * tile_columns)
+            .take(shown * tile_columns)
+        {
+            let y = top + (i.div_euclid(tile_columns) as f32 - offset) * step;
+            let col = i % tile_columns;
+            let a = vec2(left + col as f32 * tile_width, y);
+            let b = vec2(
+                a.x + tile_width - gap,
+                y + if page == Log { step } else { h },
+            );
             let center = (a.y + b.y) * 0.5;
             if page == Log {
                 font.text(
@@ -1613,7 +1734,18 @@ impl Navigation {
                 .is_some_and(|p| p.action == r.action && !p.drag && !p.blocked);
             let active = r.selected || pressed;
             let color = if active { TEAL } else { PANEL };
-            font.rect(l, a, b, color, 10. * dp, if r.enabled { 1. } else { 0.55 });
+            font.rect(
+                l,
+                a,
+                b,
+                color,
+                7. * dp,
+                self.animation * 0.15 + if r.enabled { 0.80 } else { 0.40 },
+            );
+            if tiles {
+                self.draw_tile(font, l, a, b, r, normal, small, active);
+                continue;
+            }
             let fg = if active {
                 BG
             } else if r.enabled {
@@ -1623,6 +1755,22 @@ impl Navigation {
             };
             let mut end = b.x - padding;
             let mut value = r.value.as_str();
+            let slider = if self.legacy() {
+                None
+            } else {
+                self.slider(r.action, state)
+            };
+            if let Some((c, current, max)) = slider {
+                let lo = b.x - (b.x - a.x).min(230. * dp) * 0.55 - gap;
+                self.draw_slider(font, l, r, a, b, c, current, max, lo, small);
+                continue;
+            }
+            if !self.legacy()
+                && let Some(flag) = self.toggle(r, state)
+            {
+                self.draw_toggle(font, l, r, a, b, flag, normal);
+                continue;
+            }
             let numeric = matches!(
                 r.action,
                 Apply(
@@ -1758,6 +1906,10 @@ fn wrap(text: &str, columns: usize) -> Vec<String> {
 
 #[cfg(test)]
 impl Navigation {
+    pub fn enable_runner(&mut self) {
+        self.legacy = true;
+    }
+
     pub fn test_root_prefix(&self) -> Vec<Action> {
         if self.small {
             vec![Action::Back; self.stack.len().saturating_sub(1)]
@@ -1776,7 +1928,7 @@ impl Navigation {
             (v.action == action || matches!((v.action,action),(Apply(c),Step(d,_)) if c==d))
                 && v.enabled
         }) {
-            self.scroll(i as f32);
+            self.scroll((i / self.tile_columns.max(1)) as f32);
             true
         } else {
             false
@@ -1813,6 +1965,7 @@ fn menu_buttons_are_separate_and_reachable() {
                     pt_surface: None,
                 };
                 let mut nav = Navigation::default();
+                nav.enable_runner();
                 nav.open(l);
                 assert_eq!(nav.page() == Sections, Navigation::is_small(l));
                 for page in [
@@ -1890,6 +2043,7 @@ fn menu_buttons_are_separate_and_reachable() {
 #[test]
 fn scroll_cancel_and_back_preserve_selection() {
     let mut nav = Navigation::default();
+    nav.enable_runner();
     let l = Layout::new(vec2(640., 320.), Vec2::ZERO, Vec2::ZERO).density(1.);
     let state = State {
         settings: Settings::default(),
@@ -1944,6 +2098,7 @@ fn test_state() -> State {
 #[test]
 fn help_covers_settings_variants_commands_and_unavailable_rows() {
     let mut nav = Navigation::default();
+    nav.enable_runner();
     let mut actions = Vec::new();
     let ordinary = [
         Sections,
@@ -2023,6 +2178,7 @@ fn help_covers_settings_variants_commands_and_unavailable_rows() {
 fn holding_a_test_or_unavailable_setting_cannot_execute_it() {
     let layout = Layout::new(vec2(640., 320.), Vec2::ZERO, Vec2::ZERO).density(1.);
     let mut nav = Navigation::default();
+    nav.enable_runner();
     let mut font = Font::default();
     let t = Instant::now();
     for (page, action, enabled) in [
@@ -2096,6 +2252,7 @@ fn visual_scroll_and_fling_use_ui_time_and_consume_first_tap() {
             };
             let mut font = Font::default();
             let mut nav = Navigation::default();
+            nav.enable_runner();
             nav.open(layout);
             nav.go(Page::Diagnostics);
             nav.device = "Строка.\n".repeat(80);

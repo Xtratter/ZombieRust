@@ -28,7 +28,27 @@ impl Light {
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Appearance {
+    pub rows: u8,
+    pub blur: u8,
+    pub grain: u8,
+    pub animations: bool,
+}
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Self {
+            rows: 0,
+            blur: 2,
+            grain: 1,
+            animations: true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Settings {
+    pub ui: Appearance,
     pub scale: usize,
     pub inertia: bool,
     pub particles: crate::particles::Options,
@@ -63,6 +83,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            ui: Appearance::default(),
             scale: 0,
             inertia: true,
             particles: Default::default(),
@@ -131,6 +152,8 @@ impl Settings {
     pub(super) fn parse(raw: &str) -> Option<Self> {
         let mut fields = raw.split_whitespace();
         let version = fields.next()?;
+        let with_ui = version == "v19";
+        let version = if with_ui { "v18" } else { version };
         let with_body = version == "v18";
         let with_pt = matches!(version, "v17" | "v18");
         let with_gate = matches!(version, "v16" | "v17" | "v18");
@@ -351,6 +374,20 @@ impl Settings {
                 return None;
             }
         }
+        let ui = if with_ui {
+            let ui = Appearance {
+                rows: fields.next()?.parse().ok()?,
+                blur: fields.next()?.parse().ok()?,
+                grain: fields.next()?.parse().ok()?,
+                animations: boolean(fields.next()?)?,
+            };
+            if ui.rows > 2 || ui.blur > 4 || ui.grain > 4 {
+                return None;
+            }
+            ui
+        } else {
+            Appearance::default()
+        };
         if ray_quality > 2
             || cursor_size > 2
             || cursor_labels > 2
@@ -364,6 +401,7 @@ impl Settings {
             return None;
         }
         Some(Self {
+            ui,
             scale,
             inertia,
             particles,
@@ -401,7 +439,7 @@ impl Settings {
         fs::write(
             &temp,
             format!(
-                "v18 {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+                "v19 {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
                 self.enabled as u8,
                 self.mask,
                 self.size,
@@ -459,7 +497,11 @@ impl Settings {
                 self.pt.bounces,
                 self.pt.limit,
                 u8::from(self.movement.body),
-                self.movement.body_power
+                self.movement.body_power,
+                self.ui.rows,
+                self.ui.blur,
+                self.ui.grain,
+                u8::from(self.ui.animations)
             ),
         )?;
         fs::rename(temp, path)
@@ -691,13 +733,13 @@ fn particle_controls_and_v14_settings_round_trip() {
     let raw = fs::read_to_string(&output).unwrap();
     assert_eq!(Settings::load(&output), settings);
     let mut previous = raw.split_whitespace().collect::<Vec<_>>();
-    previous.truncate(previous.len() - 14);
+    previous.truncate(previous.len() - 18);
     previous[0] = "v14";
     let migrated = Settings::parse(&previous.join(" ")).unwrap();
     assert!(!migrated.inertia);
     assert_eq!(migrated.particles, crate::particles::Options::default());
     let mut invalid = raw.split_whitespace().collect::<Vec<_>>();
-    let quality = invalid.len() - 10;
+    let quality = invalid.len() - 14;
     invalid[quality] = "9";
     assert!(Settings::parse(&invalid.join(" ")).is_none());
     fs::remove_file(output).unwrap();
@@ -716,7 +758,7 @@ fn old_rt_profile_migrates_without_activating_rays() {
     let raw = fs::read_to_string(&path).unwrap();
     assert_eq!(Settings::load(&path), settings);
     let mut old = raw.split_whitespace().collect::<Vec<_>>();
-    old.truncate(old.len() - 7);
+    old.truncate(old.len() - 11);
     old[0] = "v16";
     assert_eq!(Settings::parse(&old.join(" ")).unwrap(), settings);
     old.truncate(old.len() - 2);
@@ -766,7 +808,7 @@ fn body_preferences_round_trip_and_keep_v17_migration() {
     assert_eq!(Settings::load(&path), s);
     let raw = fs::read_to_string(&path).unwrap();
     let mut old: Vec<_> = raw.split_whitespace().collect();
-    old.truncate(old.len() - 2);
+    old.truncate(old.len() - 6);
     old[0] = "v17";
     let r = Settings::parse(&old.join(" ")).unwrap();
     assert!(r.movement.gait && !r.movement.feet && !r.movement.body && r.movement.body_power == 2);

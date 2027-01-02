@@ -52,6 +52,7 @@ struct Game {
     particles: particles::System,
     return_player: Option<Player>,
     inspection: Option<bool>,
+    sample_view: Option<usize>,
     sequence: bool,
     short_result: Option<String>,
     writer: Option<std::sync::mpsc::Sender<(&'static str, String)>>,
@@ -148,6 +149,7 @@ impl Game {
             particles: Default::default(),
             return_player: None,
             inspection: None,
+            sample_view: None,
             sequence: false,
             short_result: None,
             writer: None,
@@ -242,7 +244,7 @@ impl Game {
         if !self.state.active() {
             self.clear_input();
             self.monitor.set_active(false);
-            self.monitor.close();
+            self.monitor.cancel_gesture();
             self.open_menu = false;
         }
     }
@@ -277,6 +279,24 @@ impl Game {
         if self.monitor.menu {
             match self.monitor.touch_at(self.layout, action, id, pos, now) {
                 Some(Choice::View) => self.toggle_view(),
+                Some(key @ (Choice::MaterialPrevious | Choice::MaterialNext)) => {
+                    let step = if key == Choice::MaterialPrevious {
+                        -1
+                    } else {
+                        1
+                    };
+                    let count = scene::workshop::SAMPLE_COUNT as isize;
+                    let pick = self
+                        .sample_view
+                        .map_or(0, |i| (i as isize + step).rem_euclid(count) as usize);
+                    self.sample_view = Some(pick);
+                    self.monitor.material_wall(true);
+                }
+                Some(Choice::MaterialReturn) => {
+                    self.sample_view = None;
+                    self.monitor.material_wall(false);
+                }
+
                 Some(key @ (Choice::Inspect | Choice::Steel))
                     if self.scene.mode == scene::Mode::K3 =>
                 {
@@ -425,6 +445,8 @@ impl Game {
                 }
                 Some(Choice::Close) => {
                     self.monitor.close();
+                    self.sample_view = None;
+                    self.monitor.material_wall(false);
                     self.clear_input();
                     self.sample.restart();
                     self.last_tick = None;
@@ -668,6 +690,10 @@ impl Game {
             self.enter_menu();
             return;
         }
+        if self.monitor.menu && self.sample_view.take().is_some() {
+            self.monitor.material_wall(false);
+            return;
+        }
         if self.monitor.menu && !self.monitor.back() {
             self.monitor.close();
             self.clear_input();
@@ -817,7 +843,7 @@ impl Game {
     }
 
     fn advance(&mut self, now: Instant) {
-        if !self.state.active() {
+        if !self.state.active() || self.monitor.menu {
             return;
         }
         let elapsed = self
@@ -887,7 +913,9 @@ impl Game {
             .benchmark
             .as_ref()
             .is_some_and(benchmark::Benchmark::is_cubes);
-        let inspect = cubes || (self.inspection.is_some() && self.benchmark.is_none());
+        let inspect = cubes
+            || self.sample_view.is_some()
+            || (self.inspection.is_some() && self.benchmark.is_none());
         let now = Instant::now();
         let replay = self
             .benchmark
@@ -897,6 +925,8 @@ impl Game {
             pose
         } else if let Some(test) = &self.benchmark {
             test.pose(now)
+        } else if let Some(sample) = self.sample_view {
+            scene::workshop::sample_view(&self.level, self.player.aspect, sample)
         } else if let Some(steel) = self.inspection {
             scene::workshop::inspect(&self.level, self.player.aspect, steel)
         } else {

@@ -263,6 +263,17 @@ impl Monitor {
         self.dirty = true;
         self.nav.back()
     }
+    pub fn material_wall(&mut self, open: bool) {
+        self.nav.material_wall = open;
+        self.dirty = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn enable_runner(&mut self) {
+        self.nav.enable_runner();
+        self.dirty = true;
+    }
+
     pub fn diagnostics_open(&self) -> bool {
         self.menu && self.nav.page() == Page::Diagnostics
     }
@@ -358,6 +369,20 @@ impl Monitor {
                 (key, 0)
             }
             Action::Step(key, step) => (key, step),
+            Action::Slide(key, value) => {
+                let value = value as u8;
+                match key {
+                    Choice::RowSize => self.settings.ui.rows = value,
+                    Choice::Blur => self.settings.ui.blur = value,
+                    Choice::Grain => self.settings.ui.grain = value,
+                    Choice::BodyPower => self.settings.movement.body_power = value + 1,
+                    Choice::SmokePower => self.settings.particles.smoke_power = value + 1,
+                    Choice::DustPower => self.settings.particles.dust_power = value + 1,
+                    _ => return None,
+                }
+                self.save();
+                return Some(key);
+            }
             Action::Select(key, value) => {
                 let options = &mut self.settings.options;
                 match key {
@@ -445,6 +470,7 @@ impl Monitor {
                 self.settings.cursor_labels = orig.cursor_labels;
             }
             Choice::Cursor => self.settings.cursor ^= true,
+            Choice::Animations => self.settings.ui.animations ^= true,
             Choice::Inertia => self.settings.inertia ^= true,
             Choice::Smoke => self.settings.particles.smoke ^= true,
             Choice::Dust => self.settings.particles.dust ^= true,
@@ -1017,6 +1043,7 @@ fn poco_f3() -> bool {
 #[test]
 fn reset_sky_keeps_other_preferences() {
     let mut m = Monitor::new(None);
+    m.enable_runner();
     let l = Layout::new(vec2(2400., 1080.), Vec2::ZERO, Vec2::ZERO).density(2.25);
     let before = m.settings;
     m.open();
@@ -1047,6 +1074,7 @@ fn reset_sky_keeps_other_preferences() {
 #[cfg(test)]
 impl Monitor {
     pub(crate) fn path(&mut self, key: Choice) -> Vec<Action> {
+        self.nav.enable_runner();
         use Action::{Apply, Open, Select, Step};
         use Choice::*;
         let (page, section) = match key {
@@ -1155,6 +1183,7 @@ fn lighting_menu_steps_and_reset_at_both_scales() {
     use Choice::*;
     for scale in [0, 2] {
         let mut m = Monitor::new(None);
+        m.enable_runner();
         m.settings.scale = scale;
         m.settings.local = true;
         m.settings.intensity = 2;
@@ -1191,6 +1220,7 @@ fn lighting_menu_steps_and_reset_at_both_scales() {
 fn movement_menu_keeps_independent_settings() {
     for scale in [0, 2] {
         let mut m = Monitor::new(None);
+        m.enable_runner();
         m.settings.scale = scale;
         let l = Layout::new(vec2(2400., 1080.), vec2(80., 16.), vec2(48., 24.)).density(2.);
         m.open();
@@ -1223,6 +1253,7 @@ fn cursor_uses_view_center_and_hides_in_menu() {
     let mvp = p.projection(20. / 9.);
     for scale in [0, 2] {
         let mut m = Monitor::new(None);
+        m.enable_runner();
         m.settings.scale = scale;
         m.settings.cursor_labels = 0;
         m.aim(&scene, p, mvp, true);
@@ -1264,6 +1295,7 @@ fn cursor_uses_view_center_and_hides_in_menu() {
 #[test]
 fn ray_controls_keep_previous_choice_when_preview_ends() {
     let mut m = Monitor::new(None);
+    m.enable_runner();
     let l = Layout::new(vec2(2400., 1080.), Vec2::ZERO, Vec2::ZERO).density(2.25);
     let press = |m: &mut Monitor, a| {
         let p = m.center(l, a);
@@ -1300,6 +1332,7 @@ fn ray_controls_keep_previous_choice_when_preview_ends() {
 #[test]
 fn ray_shadow_warning_must_be_confirmed() {
     let mut menu = Monitor::new(None);
+    menu.enable_runner();
     let layout = Layout::new(vec2(2400., 1080.), Vec2::ZERO, Vec2::ZERO).density(2.25);
     let tap = |menu: &mut Monitor, a| {
         let p = menu.center(layout, a);
@@ -1328,6 +1361,7 @@ fn ray_shadow_warning_must_be_confirmed() {
 fn native_path_resolution_requires_confirmation_and_keeps_path_options() {
     let l = Layout::new(vec2(2400., 1080.), Vec2::ZERO, Vec2::ZERO).density(2.25);
     let mut m = Monitor::new(None);
+    m.enable_runner();
     m.path_surface(2400, 1080);
     m.open();
     let press = |m: &mut Monitor, a| {

@@ -53,6 +53,26 @@ fn entry(choice: Choice) -> Option<Entry> {
             description: "Показывает тип поверхности под точкой. Режим образцов выводит подписи на стенде. Сначала включите точку.",
             cost: "CPU. Поиск видимой поверхности. GPU рисует короткую подпись. Не измерено.",
         },
+        RowSize => Entry {
+            id: "interface.appearance.rows",
+            description: "Меняет высоту строк без изменения размера шрифта.",
+            cost: "Только меню.",
+        },
+        Blur => Entry {
+            id: "interface.appearance.blur",
+            description: "Размывает фон паузы. Ноль оставляет резкий снимок.",
+            cost: "GPU при обновлении снимка.",
+        },
+        Grain => Entry {
+            id: "interface.appearance.grain",
+            description: "Добавляет зерно фону меню. Ноль отключает эффект.",
+            cost: "GPU в паузе.",
+        },
+        Animations => Entry {
+            id: "interface.appearance.animation",
+            description: "Включает плавную смену страниц.",
+            cost: "Перестроение геометрии меню на время перехода.",
+        },
         Inertia => Entry {
             id: "interface.scroll.inertia",
             description: "Продолжает прокрутку после отпускания пальца. Отключите для мгновенной остановки списка.",
@@ -550,6 +570,16 @@ fn entry(choice: Choice) -> Option<Entry> {
             description: "Ограничивает покрытие экрана и число отрисованных частиц до 36, 76 или 144. Шаг и коэффициенты движения сохраняются.",
             cost: "Оценка. GPU. Большее число частиц может увеличить стоимость прозрачного слоя.",
         },
+        EditHud => Entry {
+            id: "interface.hud.edit",
+            description: "Меняет расположение кнопок управления и свойства раскладки.",
+            cost: "Только HUD.",
+        },
+        MaterialPrevious | MaterialNext | MaterialReturn => Entry {
+            id: "tools.materials",
+            description: "Перелистывает образцы в мастерской или возвращает к виду игрока.",
+            cost: "Обычный кадр сцены.",
+        },
         Effect(_) | Setting(_) => return None,
     })
 }
@@ -564,6 +594,9 @@ fn page_description(page: Page) -> &'static str {
         Game => "Вид, движение и способы осмотра полигона.",
         Graphics => "Цель кадров, тени, свет, материалы и атмосфера.",
         Interface => "Указатель, текст, прокрутка и встроенный монитор.",
+        Page::Tools => "Проверка производительности, стена материалов и диагностические параметры.",
+        Page::Appearance => "Масштаб текста, строк и эффекты фона паузы.",
+        Page::HudEditor => "Положение, размер и прозрачность кнопок управления.",
         Tests => "Каталог автоматических проверок с длительностью и последним результатом.",
         Page::Diagnostics => "Сведения об устройстве и сохранённые отчёты.",
         Quality => "Цель кадров, игровой профиль и общее качество лучевых эффектов.",
@@ -598,7 +631,7 @@ impl Navigation {
             p.id == id
                 && pos.distance(p.start) <= 8. * layout.dp
                 && now.saturating_duration_since(p.started) >= HOLD
-        }) && self.advance(now)
+        }) && self.advance_gestures(now)
     }
 
     pub(super) fn help_info(
@@ -608,7 +641,11 @@ impl Navigation {
     ) -> (String, String, String, String) {
         let action = target.action;
         let choice = match action {
-            Apply(c) | Select(c, _) | Step(c, _) | Open(Pick(c) | Confirm(c) | Test(c)) => Some(c),
+            Apply(c)
+            | Select(c, _)
+            | Step(c, _)
+            | Action::Slide(c, _)
+            | Open(Pick(c) | Confirm(c) | Test(c)) => Some(c),
             _ => None,
         };
         let Some(c) = choice else {

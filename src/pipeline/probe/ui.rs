@@ -200,6 +200,7 @@ fn gpu_lighting_menu() {
     use crate::monitor::{Action, Choice, Page};
     let (mut gpu, layout) = setup();
     let mut m = Monitor::new(None);
+    m.enable_runner();
     m.open();
     let tap = |m: &mut Monitor, a| {
         let p = m.center(layout, a);
@@ -229,6 +230,7 @@ fn gpu_lighting_menu() {
 fn gpu_cursor_export() {
     let (mut gpu, layout) = setup();
     let mut m = Monitor::new(None);
+    m.enable_runner();
     let mut p = Player::new(&gpu.level, 20. / 9.).pose;
     p.camera = super::vec3(8.5, 1.14, -26.8);
     let d = (super::vec3(7.54, 0.74, -28.698) - p.camera).normalize();
@@ -260,6 +262,7 @@ fn gpu_rt_master_menu() {
     };
     let (mut gpu, layout) = setup();
     let mut m = Monitor::new(None);
+    m.enable_runner();
     m.vertices(layout, Mode::K3, Profile::B, true);
     m.open();
     let press = |m: &mut Monitor, a| {
@@ -327,6 +330,7 @@ fn gpu_path_resolution_menu() {
     };
     let (mut gpu, layout) = setup();
     let mut m = Monitor::new(None);
+    m.enable_runner();
     m.path_surface(2400, 1080);
     m.vertices(layout, Mode::K3, Profile::B, true);
     m.open();
@@ -354,6 +358,7 @@ fn gpu_body_menu() {
     };
     let (mut gpu, layout) = setup();
     let mut m = Monitor::new(None);
+    m.enable_runner();
     m.vertices(layout, Mode::K3, Profile::B, true);
     m.open();
     let mut press = |a| {

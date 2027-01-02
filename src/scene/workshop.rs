@@ -90,6 +90,17 @@ pub fn inspect(level: &Level, aspect: f32, steel: bool) -> Pose {
     view
 }
 
+pub const SAMPLE_COUNT: usize = SAMPLES.len();
+
+pub fn sample_view(level: &Level, aspect: f32, index: usize) -> Pose {
+    let point = sample(index);
+    let mut view = overview(level, aspect);
+    view.camera = point + vec3(0., 0., 1.65);
+    view.yaw = PI;
+    view.pitch = 0.;
+    view
+}
+
 pub fn overview(level: &Level, aspect: f32) -> Pose {
     pose(level, aspect, vec3(8.7, 0., -23.), PI, -0.18)
 }

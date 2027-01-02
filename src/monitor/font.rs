@@ -6,7 +6,6 @@ use crate::{
 use glam::{Vec2, Vec3, vec2, vec3};
 pub const INK: Vec3 = vec3(0.949, 0.965, 0.98);
 pub const MUTED: Vec3 = vec3(0.718, 0.78, 0.835);
-pub const TEAL: Vec3 = vec3(0.333, 0.831, 0.902);
 pub const BG: Vec3 = vec3(0.063, 0.094, 0.125);
 pub const PANEL: Vec3 = vec3(0.106, 0.161, 0.208);
 const QUAD: [Vec2; 6] = [
