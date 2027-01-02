@@ -44,7 +44,7 @@ impl RenderMethod {
 }
 
 #[cfg(test)]
-const V19_FIELDS: usize = 6;
+const V19_FIELDS: usize = 7;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Appearance {
@@ -67,6 +67,7 @@ impl Default for Appearance {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Settings {
+    pub hud_layout: crate::input::HudPreset,
     pub path_return_hybrid: bool,
     pub ui: Appearance,
     pub scale: usize,
@@ -103,6 +104,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            hud_layout: Default::default(),
             path_return_hybrid: false,
             ui: Appearance::default(),
             scale: 0,
@@ -122,7 +124,7 @@ impl Default for Settings {
             pt: Default::default(),
             intensity: 4,
             enabled: true,
-            mask: 0x1ff,
+            mask: 2,
             size: 1,
             opacity: 2,
             position: 0,
@@ -445,6 +447,13 @@ impl Settings {
         } else {
             false
         };
+        let hud_layout = if with_ui {
+            fields
+                .next()
+                .map_or_else(|| Some(Default::default()), crate::input::HudPreset::parse)?
+        } else {
+            Default::default()
+        };
         if ray_quality > 2
             || cursor_size > 2
             || cursor_labels > 2
@@ -458,6 +467,7 @@ impl Settings {
             return None;
         }
         Some(Self {
+            hud_layout,
             path_return_hybrid,
             ui,
             scale,
@@ -497,7 +507,7 @@ impl Settings {
         fs::write(
             &temp,
             format!(
-                "v19 {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+                "v19 {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
                 self.enabled as u8,
                 self.mask,
                 self.size,
@@ -562,7 +572,8 @@ impl Settings {
                 u8::from(self.ui.animations),
                 self.method() as u8,
                 u8::from(self.path_return_hybrid)
-                    | (u8::from(self.ray_enabled && self.pt.frozen) << 1)
+                    | (u8::from(self.ray_enabled && self.pt.frozen) << 1),
+                self.hud_layout.encode()
             ),
         )?;
         fs::rename(temp, path)
@@ -595,11 +606,15 @@ fn persisted_settings_and_corrupt_file() {
 #[test]
 fn every_metric_switch_is_independent() {
     for row in 1..=9 {
-        let mut s = Settings::default();
+        let mut s = Settings {
+            mask: 0x1ff,
+            ..Default::default()
+        };
+        let saved = s;
         s.change(row);
         assert_eq!(s.mask, 511 ^ (1 << (row - 1)));
         s.change(row);
-        assert_eq!(s, Settings::default());
+        assert_eq!(s, saved);
     }
 }
 

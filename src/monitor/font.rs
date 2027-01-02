@@ -141,6 +141,9 @@ impl Font {
 
     pub fn render(&mut self, l: Layout, s: Settings, text: &str) {
         self.vertices.clear();
+        if text.is_empty() {
+            return;
+        }
         let top = l.center(Action::Reset).y + l.radius(Action::Reset) + 8. * l.dp;
         let bottom = l.safe_max.y - l.unit * 0.19 - l.stick_radius() - 8. * l.dp;
         let lines = text.lines().count().max(1) as f32;

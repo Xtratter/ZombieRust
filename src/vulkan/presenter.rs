@@ -25,6 +25,7 @@ struct Target {
     view: vk::ImageView,
     frame: vk::Framebuffer,
     stamp: Option<u64>,
+    bytes: u64,
 }
 
 impl Target {
@@ -61,6 +62,7 @@ impl Target {
         };
         let req = unsafe { device.get_image_memory_requirements(self.image) };
         self.memory = allocate(device, types, req, vk::MemoryPropertyFlags::DEVICE_LOCAL)?;
+        self.bytes = req.size;
         unsafe {
             device.bind_image_memory(self.image, self.memory, 0)?;
             self.view = device.create_image_view(
@@ -234,6 +236,10 @@ impl Presenter {
     #[cfg(test)]
     pub fn image(&self, slot: usize) -> vk::Image {
         self.frames[slot].image
+    }
+
+    pub fn frame_bytes(&self, slot: usize) -> u64 {
+        self.frames[slot].bytes
     }
 
     pub fn stamp(&self, slot: usize) -> Option<u64> {

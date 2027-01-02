@@ -4,7 +4,7 @@ use crate::{
     monitor::{Action, Choice, Monitor, Page},
     vulkan::presenter::{AFTER, BEFORE, Display, PAUSE, Presenter},
 };
-use std::time::Duration;
+use std::{io::Write, time::Duration};
 
 fn clear_values() -> [vk::ClearValue; 2] {
     [
@@ -334,6 +334,19 @@ fn gpu_menu_comparison() {
             .to_vec(),
         hybrid,
     ));
+    tap(&mut menu, Action::Select(Choice::RenderChoice, 2));
+    menu.path_candidate_result(Ok(()));
+    shots.push((
+        "path",
+        menu.vertices(level, Mode::K3, crate::sim::Profile::B, true)
+            .to_vec(),
+        Display {
+            first: AFTER,
+            second: AFTER,
+            ..paused
+        },
+    ));
+    tap(&mut menu, Action::Select(Choice::RenderChoice, 1));
     tap(&mut menu, Action::Apply(Choice::Compare));
     menu.comparison.ready = true;
     let geometry = menu
@@ -356,22 +369,58 @@ fn gpu_menu_comparison() {
         .to_vec();
     shots.push(("compare-before", held, paused));
     menu.touch(level, Touch::Cancel, 2, Vec2::ZERO);
-    menu.touch(level, Touch::Down, 1, vec2(460., 470.));
-    menu.touch(level, Touch::Up, 1, vec2(460., 470.));
-    let split = menu
+    let returned = menu
         .vertices(level, Mode::K3, crate::sim::Profile::B, true)
         .to_vec();
-    shots.push(("compare-split", split, compare(PAUSE, BEFORE, 0.5)));
+    shots.push(("compare-return", returned, hybrid));
+    menu.touch(level, Touch::Down, 1, vec2(460., 470.));
+    menu.touch(level, Touch::Up, 1, vec2(460., 470.));
+    let mut movie = std::env::var_os("ZR_CAPTURE_DIR").map(|dir| {
+        super::movement::motion_encoder(std::path::Path::new(&dir).join("ui.mp4"), "1200x540")
+    });
+    let mut stream = movie.as_mut().map(|process| process.stdin.take().unwrap());
     for (name, overlay, view) in shots {
         let frame = display(&gpu, &mut presenter, view, &overlay, None, true).0;
         assert!(frame.chunks_exact(4).all(|p| p[3] == 255), "{name}");
-        if let Some(dir) = std::env::var_os("ZR_CAPTURE_DIR") {
-            std::fs::write(
-                std::path::Path::new(&dir).join(format!("{name}.raw")),
-                frame,
-            )
-            .unwrap();
+        let repeat = match name {
+            "compare-after" => 18,
+            "compare-before" => 16,
+            "compare-return" => 14,
+            _ => 24,
+        };
+        if let Some(video) = &mut stream {
+            for _ in 0..repeat {
+                video.write_all(&frame).unwrap();
+            }
         }
+    }
+    let y = level.screen.y * 0.5;
+    menu.touch(level, Touch::Down, 6, vec2(0., y));
+    let samples = if stream.is_some() { 36 } else { 3 };
+    for i in 0..samples {
+        let x = (1. - (std::f32::consts::TAU * i as f32 / (samples - 1) as f32).cos()) * 0.5;
+        menu.touch(level, Touch::Move, 6, vec2(x * level.screen.x, y));
+        let shot = menu.comparison.baseline().unwrap();
+        let view = menu.comparison.display(shot, false, 0, 0);
+        assert!((view.divider - x).abs() < 0.001);
+        let overlay = menu.vertices(level, Mode::K3, crate::sim::Profile::B, true);
+        let frame = display(
+            &gpu,
+            &mut presenter,
+            compare(PAUSE, BEFORE, view.divider),
+            overlay,
+            None,
+            true,
+        )
+        .0;
+        assert!(frame.chunks_exact(4).all(|p| p[3] == 255));
+        if let Some(video) = &mut stream {
+            video.write_all(&frame).unwrap();
+        }
+    }
+    drop(stream);
+    if let Some(mut process) = movie {
+        assert!(process.wait().unwrap().success());
     }
     presenter.destroy(&gpu.device);
 }

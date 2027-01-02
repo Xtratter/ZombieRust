@@ -403,7 +403,7 @@ impl Scene {
         (p / layout.screen * 2. - Vec2::ONE).extend(0.)
     }
 
-    fn disc(&mut self, layout: Layout, center: Vec2, radius: f32, c: Vec3) {
+    fn disc(&mut self, layout: Layout, center: Vec2, radius: f32, c: Vec3, opacity: f32) {
         let origin = Self::hud_point(layout, center);
         let point = |i| {
             Self::hud_point(
@@ -414,10 +414,10 @@ impl Scene {
         for i in 0..32 {
             for p in [origin, point(i), point(i + 1)] {
                 self.vertices.push(Vertex {
-                    position: p.to_array(),
+                    position: [p.x, p.y, opacity],
                     normal: [0.; 3],
                     color: c.to_array(),
-                    material: self.material as u32,
+                    material: 12,
                 });
             }
         }
@@ -472,8 +472,8 @@ impl Scene {
         });
         let base = vec3(0.106, 0.161, 0.208);
         let accent = vec3(0.333, 0.831, 0.902);
-        self.disc(layout, anchor, layout.stick_radius(), base);
-        self.disc(layout, pos, layout.stick_radius() * 0.44, accent);
+        self.disc(layout, anchor, layout.stick_radius(), base, 0.52);
+        self.disc(layout, pos, layout.stick_radius() * 0.44, accent, 0.80);
         for action in BUTTONS {
             let center = layout.center(action);
             let r = layout.radius(action);
@@ -482,6 +482,7 @@ impl Scene {
                 center,
                 r,
                 if input.held(action) { accent } else { base },
+                layout.opacity(action),
             );
             let mut line = |x, y, u, v| self.icon(layout, center, r, vec2(x, y), vec2(u, v));
             match action {
@@ -702,7 +703,9 @@ fn yard_mesh_is_deterministic_and_fits_shared_buffer() {
             data.len() - fixed
         );
         if mode == Mode::K2 {
-            assert!(data.iter().all(|v| v.material == 0));
+            let world = data.len() - hud;
+            assert!(data[..world].iter().all(|v| v.material == 0));
+            assert!(data[world..].iter().all(|v| matches!(v.material, 0 | 12)));
         }
         if mode == Mode::K3 {
             assert_eq!(degenerate, 0);

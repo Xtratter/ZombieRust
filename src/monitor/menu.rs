@@ -737,6 +737,13 @@ const HOLD: Duration = Duration::from_millis(450);
 const FLING_STALE: Duration = Duration::from_millis(75);
 const FRICTION: f32 = 8.;
 
+struct Switch {
+    action: Action,
+    value: bool,
+    position: f32,
+    start: Instant,
+}
+
 #[derive(Default)]
 pub(super) struct Navigation {
     pub ray_preview: bool,
@@ -744,6 +751,7 @@ pub(super) struct Navigation {
     pub shadow_warning: Option<crate::sun::Shadows>,
     pub pt_warning: Option<u8>,
     pub render_notice: String,
+    pub thermal_status: Option<&'static str>,
     pub active_method: Option<RenderMethod>,
     stack: Vec<Page>,
     offsets: Vec<(Page, f32)>,
@@ -764,6 +772,8 @@ pub(super) struct Navigation {
     pub(super) material_wall: bool,
     transition: Option<Instant>,
     animation: f32,
+    animate_switches: bool,
+    switches: Vec<Switch>,
     #[cfg(test)]
     legacy: bool,
     pub report: String,
@@ -900,7 +910,11 @@ impl Navigation {
             }
         }
         let scrolling = self.advance_gestures(now);
-        scrolling || moving.is_some()
+        let toggling = self.animate_switches
+            && self.switches.iter().any(|switch| {
+                now.saturating_duration_since(switch.start) < Duration::from_millis(140)
+            });
+        scrolling || moving.is_some() || toggling
     }
 
     fn advance_gestures(&mut self, now: Instant) -> bool {
@@ -1541,7 +1555,8 @@ impl Navigation {
         }
         let dp = l.dp;
         let scale = [1., 1.15, 1.30][state.settings.scale];
-        self.animation = if !self.legacy() && state.settings.ui.animations {
+        self.animate_switches = !self.legacy() && state.settings.ui.animations;
+        self.animation = if self.animate_switches {
             self.animation
         } else {
             1.
@@ -1718,7 +1733,7 @@ impl Navigation {
         let tiles = !self.legacy() && self.roots().contains(&page);
         self.tile_columns = if tiles && area.x / dp >= 440. { 2 } else { 1 };
         let tile_columns = self.tile_columns;
-        let h = if tiles { h.max(70. * dp) } else { h };
+        let h = if tiles { h.max(58. * dp) } else { h };
         let step = if page == Log { small * 1.35 } else { h + gap };
         self.row = step;
         let columns = ((area.x - 2. * padding - gap) / (small * 0.6))
@@ -1909,6 +1924,25 @@ impl Navigation {
             };
             let count = (available / (name_sp * 0.6)).floor().max(1.) as usize;
             let lines = wrap(&r.name, count);
+            let detail = (!self.legacy() && r.enabled && !separate && lines.len() == 1)
+                .then(|| help::brief_cost(r.action))
+                .flatten();
+            let y = if let Some(detail) = detail {
+                let sp = small * 0.88;
+                let count = ((b.x - text_x - padding) / (sp * 0.6)).floor().max(1.) as usize;
+                font.text(
+                    l,
+                    vec2(text_x, center + small * 0.65),
+                    sp,
+                    &wrap(detail, count)[0],
+                    MUTED,
+                    false,
+                    1.,
+                );
+                center - small * 0.65
+            } else {
+                y
+            };
             for (j, line) in lines.iter().take(2).enumerate() {
                 let base = if lines.len() > 1 {
                     center + (j as f32 - 0.5) * name_sp * 1.17

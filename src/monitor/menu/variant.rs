@@ -192,21 +192,38 @@ impl Navigation {
                 }
                 rows
             }
-            Quality => vec![
-                Row::new(
-                    QualityPreset.name(),
-                    state.value(QualityPreset),
-                    Open(Pick(QualityPreset)),
-                ),
-                Row::new(Target.name(), state.value(Target), Open(Pick(Target))),
-                Row::new("Автонастройка под цель", state.value(Load), Apply(Load)),
-                Row::new(
-                    "Защита при троттлинге",
-                    state.value(Thermal),
-                    Apply(Thermal),
-                ),
-                tile(Page::Advanced, "Настройки адаптации RT 009".into()),
-            ],
+            Quality => {
+                let mut rows = vec![
+                    Row::new(
+                        QualityPreset.name(),
+                        state.value(QualityPreset),
+                        Open(Pick(QualityPreset)),
+                    ),
+                    Row::new(Target.name(), state.value(Target), Open(Pick(Target))),
+                ];
+                if let Some(status) = self
+                    .thermal_status
+                    .filter(|s| !matches!(*s, "NONE" | "LIGHT"))
+                {
+                    rows.push(Row::new("Температурное ограничение", status.into(), Ignore));
+                }
+                let hybrid = s.method() == RenderMethod::Hybrid;
+                for (choice, label) in [
+                    (Load, "Автонастройка под цель"),
+                    (Thermal, "Защита при троттлинге"),
+                ] {
+                    let mut row = Row::new(label, state.value(choice), Apply(choice));
+                    row.enabled = hybrid;
+                    if !hybrid {
+                        row.value = "Для Hybrid RT".into();
+                    }
+                    rows.push(row);
+                }
+                if hybrid {
+                    rows.push(tile(Page::Advanced, "Настройки адаптации RT 009".into()));
+                }
+                rows
+            }
             Page::Ray => {
                 let mut rows = vec![
                     Row::new(
@@ -384,13 +401,33 @@ impl Navigation {
         let radius = h / 2.;
         let text_x = a.x + 13. * l.dp;
         let columns = ((x - w - text_x - 8. * l.dp) / (0.6 * sp)).floor().max(1.) as usize;
-        for (i, line) in wrap(&row.name, columns).iter().take(2).enumerate() {
+        let lines = wrap(&row.name, columns);
+        let detail = (lines.len() == 1)
+            .then(|| help::brief_cost(row.action))
+            .flatten();
+        let top = if detail.is_some() || lines.len() > 1 {
+            y - sp * 0.55
+        } else {
+            y
+        };
+        for (i, line) in lines.iter().take(2).enumerate() {
             f.text(
                 l,
-                vec2(text_x, y + i as f32 * sp),
+                vec2(text_x, top + i as f32 * sp),
                 sp,
                 line,
                 if row.enabled { INK } else { MUTED },
+                false,
+                1.,
+            );
+        }
+        if let Some(detail) = detail {
+            f.text(
+                l,
+                vec2(text_x, y + sp * 0.53),
+                sp * 0.78,
+                &wrap(detail, columns)[0],
+                MUTED,
                 false,
                 1.,
             );
@@ -403,7 +440,8 @@ impl Navigation {
             radius,
             0.78,
         );
-        let x = x - if on { radius } else { w - radius };
+        let state = self.switch_position(row.action, on);
+        let x = x - (w - radius) + state * (w - 2. * radius);
         let knob = radius * 0.74;
         f.rect(
             l,
@@ -422,6 +460,39 @@ impl Navigation {
             },
             row.enabled,
         );
+    }
+
+    fn switch_position(&mut self, action: Action, value: bool) -> f32 {
+        if !self.animate_switches {
+            return f32::from(u8::from(value));
+        }
+        let now = Instant::now();
+        let position = |switch: &Switch| {
+            let time = (now.saturating_duration_since(switch.start).as_secs_f32() / 0.14).min(1.);
+            let eased = time * time * (3. - 2. * time);
+            switch.position + (f32::from(u8::from(switch.value)) - switch.position) * eased
+        };
+        if let Some(switch) = self
+            .switches
+            .iter_mut()
+            .find(|switch| switch.action == action)
+        {
+            if switch.value != value {
+                switch.position = position(switch);
+                switch.value = value;
+                switch.start = now;
+            }
+            position(switch)
+        } else {
+            let position = f32::from(u8::from(value));
+            self.switches.push(Switch {
+                action,
+                value,
+                position,
+                start: now - Duration::from_millis(140),
+            });
+            position
+        }
     }
 
     pub(super) fn slider(&self, action: Action, state: State) -> Option<(Choice, usize, usize)> {

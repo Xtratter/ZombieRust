@@ -221,7 +221,7 @@ fn gpu_gait_clip() {
     use crate::{gait_replay, sim::Command};
     let dir = std::path::PathBuf::from(std::env::var_os("ZR_CAPTURE_DIR").unwrap());
     let mut gpu = setup(640, 288);
-    let mut ffmpeg = motion_encoder(dir.join("gait.mp4"));
+    let mut ffmpeg = motion_encoder(dir.join("gait.mp4"), "640x288");
     let mut stream = ffmpeg.stdin.take().unwrap();
     let peak = std::env::var("ZR_GAIT_PEAK")
         .ok()
@@ -278,7 +278,7 @@ fn gpu_gait_clip() {
     assert!(ffmpeg.wait().unwrap().success());
 }
 
-fn motion_encoder(file: std::path::PathBuf) -> std::process::Child {
+pub(super) fn motion_encoder(file: std::path::PathBuf, size: &str) -> std::process::Child {
     std::process::Command::new("ffmpeg")
         .args([
             "-hide_banner",
@@ -289,7 +289,7 @@ fn motion_encoder(file: std::path::PathBuf) -> std::process::Child {
             "-pixel_format",
             "rgba",
             "-video_size",
-            "640x288",
+            size,
             "-framerate",
             "24",
             "-i",
@@ -316,7 +316,7 @@ fn gpu_body_clip() {
     use crate::movement::route::Route;
     let dir = std::path::PathBuf::from(std::env::var_os("ZR_CAPTURE_DIR").unwrap());
     let mut gpu = setup(640, 288);
-    let mut ffmpeg = motion_encoder(dir.join("body.mp4"));
+    let mut ffmpeg = motion_encoder(dir.join("body.mp4"), "640x288");
     let mut stream = ffmpeg.stdin.take().unwrap();
     let peak = std::env::var("ZR_BODY_PEAK")
         .ok()

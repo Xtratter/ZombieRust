@@ -257,6 +257,7 @@ impl Game {
     }
 
     fn touch(&mut self, action: Touch, id: i32, pos: Vec2, now: Instant) {
+        self.layout = self.layout.with_hud(self.monitor.hud_layout());
         self.monitor.context(
             self.layout,
             self.scene.mode,
@@ -470,6 +471,17 @@ impl Game {
                 }
                 _ => {}
             }
+            return;
+        }
+        if matches!(action, Touch::Down)
+            && pos.distance(self.layout.center(input::Action::Info))
+                > self.layout.radius(input::Action::Info)
+            && self.monitor.pt_cancel_hit(self.layout, pos)
+        {
+            self.monitor.stop_path();
+            self.clear_input();
+            self.clock.pause();
+            self.last_tick = None;
             return;
         }
         self.input.touch(self.layout, action, id, pos);
@@ -1059,7 +1071,11 @@ impl Game {
                 quality: 1,
             }
         } else if mode == scene::Mode::K3 && pbr && live_settings {
-            look.rays()
+            if self.monitor.menu {
+                look.rays()
+            } else {
+                self.monitor.ray_effects()
+            }
         } else {
             Default::default()
         };
@@ -1094,7 +1110,11 @@ impl Game {
         renderer.ray_effects(rays);
         renderer.path_tracing(path);
         let strengths = if mode == scene::Mode::K3 && pbr && !cubes {
-            look.indirect()
+            if self.monitor.menu {
+                look.indirect()
+            } else {
+                self.monitor.indirect()
+            }
         } else {
             [0; 2]
         };
@@ -1128,7 +1148,7 @@ impl Game {
             pose.camera.extend(pose.pitch).to_array(),
             &mut self.counts,
         );
-        if result.is_ok() {
+        if matches!(result, Ok(Frame::Presented { .. })) {
             if let Some(error) = renderer.capture_error() {
                 self.monitor.comparison.failed = Some(format!("Снимок недоступен · {error}"));
             }
@@ -1206,6 +1226,7 @@ impl Game {
         if let Some(dpi) = app.config().density().filter(|v| *v > 0) {
             self.layout = self.layout.density(dpi as f32 / 160.);
         }
+        self.layout = self.layout.with_hud(self.monitor.hud_layout());
         if std::mem::take(&mut self.open_menu) {
             self.enter_menu();
         }
@@ -2144,4 +2165,28 @@ fn path_tracing_requires_confirmation_and_back_preserves_hybrid() {
             game.monitor.materials()
         )
     );
+}
+
+#[test]
+fn variant_pause_keeps_scene_and_path_mode_across_surface_changes() {
+    let mut game = Game::with_ids(1, 1, 1);
+    game.change(Event::Window(true));
+    game.change(Event::Resume);
+    let now = Instant::now();
+    game.monitor.select_method(monitor::RenderMethod::Hybrid);
+    game.monitor.select_method(monitor::RenderMethod::Path);
+    game.monitor.path_candidate_result(Ok(()));
+    game.enter_menu();
+    let before = game.player.pose;
+    let tick = game.clock.tick;
+    game.advance(now + Duration::from_secs(2));
+    assert_eq!(before, game.player.pose);
+    assert_eq!(tick, game.clock.tick);
+    game.change(Event::Pause);
+    assert!(game.monitor.menu);
+    game.change(Event::Resume);
+    assert!(game.monitor.menu && game.monitor.path_tracing().enabled);
+    game.monitor.close();
+    game.back();
+    assert!(game.monitor.rt_enabled() && !game.monitor.path_tracing().enabled);
 }

@@ -1020,6 +1020,13 @@ impl Graphics {
         }
     }
 
+    pub fn release_comparison_path(&mut self, device: &Device) {
+        if let Some(mut path) = self.tracer.take() {
+            path.destroy(device);
+        }
+        self.pt_failure = None;
+    }
+
     pub fn path_published(&self) -> Option<(vk::Extent2D, u32)> {
         self.tracer.as_ref()?.published()
     }

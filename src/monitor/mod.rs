@@ -13,6 +13,7 @@ use font::Font;
 use glam::{Vec2, vec2};
 use hardware::{HARDWARE, Reading, Worker};
 mod comparison;
+mod editor;
 use crate::vulkan::{Renderer, presenter};
 pub(crate) use comparison::Look;
 pub use menu::Choice;
@@ -27,7 +28,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: &str = "0.3.16-K3 #020";
+const VERSION: &str = "0.3.17-K3 #021";
 
 #[derive(Default)]
 struct Rate {
@@ -102,6 +103,7 @@ pub struct Monitor {
     pt_status: String,
     path_candidate: Option<(RenderMethod, u8)>,
     pub(crate) comparison: comparison::Comparison,
+    editor: Option<editor::Editor>,
     pt_surface: Option<[u32; 2]>,
     path: Option<PathBuf>,
     worker: Option<Worker>,
@@ -145,6 +147,7 @@ impl Monitor {
             pt_status: String::new(),
             path_candidate: None,
             comparison: comparison::Comparison::default(),
+            editor: None,
             pt_surface: None,
             path,
             worker: None,
@@ -265,12 +268,16 @@ impl Monitor {
     }
     pub fn close(&mut self) {
         self.comparison.end();
+        self.editor = None;
         self.menu = false;
         self.cancel_gesture();
         self.dirty = true;
     }
     pub fn back(&mut self) -> bool {
         self.dirty = true;
+        if self.editor.take().is_some() {
+            return true;
+        }
         if self.comparison.open {
             self.comparison.end();
             return true;
@@ -320,6 +327,9 @@ impl Monitor {
     pub fn cancel_gesture(&mut self) {
         self.nav.cancel();
         self.comparison.cancel();
+        if let Some(editor) = &mut self.editor {
+            editor.cancel_touch();
+        }
         self.dirty = true;
     }
     #[cfg(test)]
@@ -334,6 +344,19 @@ impl Monitor {
         pos: Vec2,
         now: Instant,
     ) -> Option<Choice> {
+        if let Some(editor) = self.editor.as_mut() {
+            match editor.touch(layout, action, id, pos) {
+                editor::Result::Pending => {}
+                editor::Result::Saved(preset) => {
+                    self.settings.hud_layout = preset;
+                    self.editor = None;
+                    self.save();
+                }
+                editor::Result::Cancelled => self.editor = None,
+            }
+            self.dirty = true;
+            return None;
+        }
         if self.comparison.open {
             self.comparison.touch(layout, action, id, pos, self.look());
             self.dirty = true;
@@ -368,6 +391,10 @@ impl Monitor {
                 };
             }
             Action::Copy => return Some(Choice::CopyReport),
+            Action::Apply(Choice::EditHud) => {
+                self.editor = Some(editor::Editor::new(self.settings.hud_layout));
+                return None;
+            }
             Action::Apply(Choice::Compare) => {
                 self.comparison.begin(self.look());
                 return None;
@@ -517,6 +544,8 @@ impl Monitor {
             Choice::ResetSky => self.settings.atmosphere = Default::default(),
             Choice::ResetUi => {
                 let orig = Settings::default();
+                self.settings.hud_layout = orig.hud_layout;
+                self.settings.ui = orig.ui;
                 self.settings.enabled = orig.enabled;
                 self.settings.mask = orig.mask;
                 self.settings.size = orig.size;
@@ -687,6 +716,7 @@ impl Monitor {
         if let Some(data) = self.worker.as_ref().and_then(Worker::read) {
             if self.reading != data {
                 self.reading = data;
+                self.nav.thermal_status = data.thermal.or(self.nav.thermal_status);
                 self.dirty = true;
             }
         }
@@ -701,6 +731,13 @@ impl Monitor {
         if self.menu && self.nav.advance(Instant::now()) {
             self.dirty = true;
         }
+        if let Some(editor) = &self.editor {
+            if self.dirty {
+                editor.draw(&mut self.font, layout);
+                self.dirty = false;
+            }
+            return &self.font.vertices;
+        }
         if self.comparison.open {
             if self.dirty {
                 self.comparison.render(&mut self.font, layout);
@@ -714,37 +751,46 @@ impl Monitor {
                 self.nav.render(&mut self.font, layout, state);
             } else {
                 format_reading(&mut self.text, self.settings, &self.rate, self.reading);
-                let selected = if mode == Mode::K2 {
-                    "K2"
-                } else {
-                    self.hud.1.short()
-                };
-                let actual = if mode == Mode::K2 {
-                    "K2"
-                } else {
-                    self.hud.0.short()
-                };
-                let hz = self.hud.2;
-                let _ = write!(self.text, "{selected}>{actual} ");
-                if hz == 0 {
-                    self.text.push_str("MAX");
-                } else {
-                    let _ = write!(self.text, "{hz}");
+                if let Some(Some(label)) = self.aim {
+                    let _ = write!(self.text, "\n{label}");
                 }
-                if self.rate.display.is_some() {
-                    self.text.push_str(" DISP");
-                } else {
-                    self.text.push_str(" SUB");
-                }
-                if !self.pt_status.is_empty() {
-                    let _ = write!(self.text, "\n{}", self.pt_status);
-                }
-                if self.active {
-                    self.font.render(layout, self.settings, &self.text);
-                } else if !self.pt_status.is_empty() {
-                    self.font.render(layout, self.settings, &self.pt_status);
+                if self.active || self.aim.is_some_and(|label| label.is_some()) {
+                    self.font.render(layout, self.settings, self.text.trim());
                 } else {
                     self.font.vertices.clear();
+                }
+                if !self.pt_status.is_empty() {
+                    let (a, b) = self.pt_box(layout);
+                    let status = self.pt_status.lines().next().unwrap_or_default();
+                    let progress = self.pt_status.lines().nth(1).unwrap_or_default();
+                    let text = format!("{status} · {progress} · Отмена");
+                    let sp = (14. * layout.dp).min(
+                        (b.x - a.x - 12. * layout.dp) / (0.6 * text.chars().count().max(1) as f32),
+                    );
+                    self.font
+                        .rect(layout, a, b, font::PANEL, 5. * layout.dp, 0.88);
+                    self.font.text(
+                        layout,
+                        vec2(a.x + 6. * layout.dp, (a.y + b.y) * 0.5),
+                        sp,
+                        &text,
+                        font::INK,
+                        false,
+                        1.,
+                    );
+                    let fraction = progress
+                        .split_whitespace()
+                        .find_map(|s| s.strip_suffix('%').and_then(|p| p.parse::<f32>().ok()))
+                        .unwrap_or(0.)
+                        * 0.01;
+                    self.font.rect(
+                        layout,
+                        vec2(a.x, b.y - 2. * layout.dp),
+                        vec2(a.x + (b.x - a.x) * fraction.clamp(0., 1.), b.y),
+                        glam::vec3(1., 0.70, 0.24),
+                        0.,
+                        1.,
+                    );
                 }
                 let countdown = self
                     .remaining
@@ -758,11 +804,11 @@ impl Monitor {
                     self.font
                         .button(layout, center - half, center + half, label, font::PANEL);
                 }
-                if let Some(label) = self.aim {
+                if self.aim.is_some() {
                     self.font.cursor(
                         layout,
                         [3., 4., 6.][self.settings.cursor_size],
-                        label,
+                        None,
                         self.settings.scale,
                     );
                 }
@@ -790,6 +836,27 @@ impl Monitor {
         self.reading
     }
 
+    pub fn hud_layout(&self) -> crate::input::HudPreset {
+        self.settings.hud_layout
+    }
+
+    fn pt_box(&self, layout: Layout) -> (Vec2, Vec2) {
+        let w = (layout.safe_max.x - layout.safe_min.x) * 0.60;
+        let x = (layout.safe_min.x + layout.safe_max.x) * 0.5;
+        (
+            vec2(x - w * 0.5, layout.safe_min.y),
+            vec2(x + w * 0.5, layout.safe_min.y + 48. * layout.dp),
+        )
+    }
+
+    pub fn pt_cancel_hit(&self, layout: Layout, pos: Vec2) -> bool {
+        if self.menu || self.pt_status.is_empty() || !self.path_tracing().enabled {
+            return false;
+        }
+        let (a, b) = self.pt_box(layout);
+        pos.cmpge(a).all() && pos.cmple(b).all()
+    }
+
     pub fn look(&self) -> Look {
         Look::new(self.settings, self.sun, self.nav.ray_preview)
     }
@@ -806,6 +873,16 @@ impl Monitor {
         let missing = |shot: comparison::Shot| !renderer.has_snapshot(shot.slot, shot.stamp);
         if comparison.open {
             let pair = comparison.pair()?;
+            if !comparison.different() {
+                let shot = pair[0];
+                comparison.ready = false;
+                comparison.update(
+                    [renderer.capture_info(shot.slot), Default::default()],
+                    renderer.path_status(),
+                );
+                self.dirty = true;
+                return Some((comparison.display(shot, missing(shot), 0, 0), shot.look));
+            }
             comparison.ready = !pair.into_iter().any(missing);
             let shot = pair
                 .into_iter()
@@ -829,12 +906,12 @@ impl Monitor {
             .baseline()
             .filter(|shot| self.nav.in_graphics() && missing(*shot));
         let shot = baseline.unwrap_or_else(|| comparison.pause_shot(current));
-        let blur = if self.nav.material_wall {
+        let blur = if self.nav.material_wall || self.editor.is_some() {
             0
         } else {
             self.settings.ui.blur
         };
-        let grain = if self.nav.material_wall {
+        let grain = if self.nav.material_wall || self.editor.is_some() {
             0
         } else {
             self.settings.ui.grain
@@ -1032,7 +1109,10 @@ fn fixed_width_and_missing_values() {
     let mut text = String::new();
     format_reading(
         &mut text,
-        Settings::default(),
+        Settings {
+            mask: 0x1ff,
+            ..Default::default()
+        },
         &Rate::default(),
         Reading::default(),
     );
@@ -1051,7 +1131,10 @@ fn fixed_width_and_missing_values() {
     };
     format_reading(
         &mut text,
-        Settings::default(),
+        Settings {
+            mask: 0x1ff,
+            ..Default::default()
+        },
         &Rate {
             fps: Some(119.99),
             ms: Some(8.33),

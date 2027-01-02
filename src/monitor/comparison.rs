@@ -408,7 +408,8 @@ impl Comparison {
         let accent = vec3(1., 0.70, 0.24);
         for (key, a, b) in Self::controls(l) {
             let text = match key {
-                Control::Back => "К настройкам",
+                Control::Back if self.ready || self.failed.is_some() => "К настройкам",
+                Control::Back => "Отменить / назад",
                 Control::Mode => "Эталон: метод",
                 Control::Anchor => "Взять за исходное",
                 Control::Retry => "Повторить",
@@ -446,20 +447,26 @@ impl Comparison {
         } else if !self.different() {
             status.push("Выберите другой эталонный метод".into());
         } else if !self.ready {
-            status.extend(self.progress.lines().take(2).map(str::to_string));
+            if self.progress.is_empty() {
+                status.push("Подготовка снимков".into());
+            } else {
+                status.extend(self.progress.lines().take(2).map(str::to_string));
+            }
         }
         if self.perf {
             for (name, sample) in ["До", "После"].into_iter().zip(self.stats) {
                 let gpu = sample.gpu.map_or("Нет замера".into(), |t| {
                     format!("{:.2} мс (1 кадр)", t.as_secs_f64() * 1000.)
                 });
-                let mem = sample.bytes.map_or("—".into(), |value| {
+                let mem = sample.bytes.map_or("Нет данных".into(), |value| {
                     format!("{:.1} МиБ буферов", value as f64 / 1048576.)
                 });
                 status.push(format!("{name}: GPU {gpu} · {mem}"));
                 if let Some((size, spp)) = sample.pt {
                     let seconds = |value: Option<std::time::Duration>| {
-                        value.map_or("—".into(), |x| format!("{:.2} с", x.as_secs_f32()))
+                        value.map_or("Нет данных".into(), |x| {
+                            format!("{:.2} с", x.as_secs_f32())
+                        })
                     };
                     status.push(format!(
                         "{}×{} / {spp} spp · проход {} · всего {}",

@@ -14,6 +14,8 @@ void main(){
         vec2 q=abs(coord.xy)-halfSize+coord.z;
         float distance=length(max(q,vec2(0.0)))+min(max(q.x,q.y),0.0)-coord.z;
         alpha=opacity*(1.0-smoothstep(-0.75,0.75,distance));
+    } else if(surface==12u) {
+        alpha=opacity;
     }
     pixel=vec4(tint,alpha);
 }

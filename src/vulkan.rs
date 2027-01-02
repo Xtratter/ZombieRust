@@ -29,6 +29,15 @@ pub struct CaptureInfo {
     pub pt: Option<(vk::Extent2D, u32)>,
 }
 
+#[derive(Clone, Copy)]
+struct CaptureQuery {
+    slot: usize,
+    stamp: u64,
+    finished: bool,
+    publication: Option<(vk::Extent2D, u32)>,
+    bytes: u64,
+}
+
 fn orientation(
     caps: &vk::SurfaceCapabilitiesKHR,
 ) -> Result<(vk::SurfaceTransformFlagsKHR, [f32; 2])> {
@@ -266,7 +275,7 @@ pub struct Renderer {
     color_format: vk::Format,
     depth_format: vk::Format,
     capture_info: [CaptureInfo; 3],
-    capture_query: Option<(usize, u64)>,
+    capture_query: Option<CaptureQuery>,
     capture_start: Option<(usize, u64, std::time::Instant)>,
     capture_error: Option<vk::Result>,
     measuring_next: bool,
@@ -1017,14 +1026,32 @@ impl Renderer {
             } else {
                 Shadows::Off
             };
-            if let Some((slot, stamp)) = self.capture_query.take()
-                && self.capture_info[slot].stamp == stamp
-            {
-                self.capture_info[slot].gpu = self.gpu_time;
+            if let Some(query) = self.capture_query.take() {
+                let info = &mut self.capture_info[query.slot];
+                if info.stamp == query.stamp {
+                    let elapsed = self.capture_start.and_then(|(slot, stamp, started)| {
+                        ((slot, stamp) == (query.slot, query.stamp)).then(|| started.elapsed())
+                    });
+                    if query.publication.is_some() && info.first_pass.is_none() {
+                        info.first_pass = elapsed;
+                    }
+                    if query.finished {
+                        info.gpu = self.gpu_time;
+                        info.elapsed = elapsed;
+                        info.pt = query.publication;
+                        info.bytes = Some(query.bytes);
+                    }
+                }
             }
             self.capture_error = None;
             let mut display = self.display;
             if let Some(plan) = display {
+                if let Some((slot, stamp)) = plan.capture
+                    && slot != presenter::PAUSE
+                    && self.capture_start.is_some_and(|(_, old, _)| old != stamp)
+                {
+                    self.graphics.release_comparison_path(&self.device);
+                }
                 if let Err(error) = self.prepare_display(plan) {
                     self.capture_error = Some(error);
                     display = None;
@@ -1068,10 +1095,12 @@ impl Renderer {
             }
             let hud = if display.is_some() {
                 let overlay = &vertices[vertices.len().saturating_sub(self.hud_count)..];
-                Some((
-                    self.graphics.upload_menu_overlay(&self.device, overlay)?,
-                    overlay.len(),
-                ))
+                let offset = if render_scene {
+                    ((vertices.len() - overlay.len()) * size_of::<Vertex>()) as u64
+                } else {
+                    self.graphics.upload_menu_overlay(&self.device, overlay)?
+                };
+                Some((offset, overlay.len()))
             } else {
                 None
             };
@@ -1121,29 +1150,18 @@ impl Renderer {
                                 && spp >= view.capture_spp
                         });
                     presenter.publish(&self.device, self.command, slot, complete.then_some(stamp));
-                    if view.capture_spp > 0
-                        && let Some((_, _, started)) = self.capture_start
-                    {
-                        let info = &mut self.capture_info[slot];
-                        let valid = pt.is_some_and(|(size, _)| {
-                            size == self.graphics.path.extent(self.extent)
+                    let publication = pt.filter(|(size, _)| {
+                        view.capture_spp > 0 && *size == self.graphics.path.extent(self.extent)
+                    });
+                    if complete || publication.is_some() {
+                        self.capture_query = Some(CaptureQuery {
+                            slot,
+                            stamp,
+                            finished: complete,
+                            publication,
+                            bytes: presenter.frame_bytes(slot)
+                                + self.graphics.path_memory().unwrap_or(0),
                         });
-                        if valid && info.first_pass.is_none() {
-                            info.first_pass = Some(started.elapsed());
-                        }
-                        if complete {
-                            info.pt = pt;
-                            info.elapsed = Some(started.elapsed());
-                            info.bytes = self.graphics.path_memory();
-                        }
-                    }
-                    if complete {
-                        self.capture_query = self.measuring_next.then_some((slot, stamp));
-                        if view.capture_spp == 0 {
-                            self.capture_info[slot].bytes = Some(
-                                u64::from(self.extent.width) * u64::from(self.extent.height) * 4,
-                            );
-                        }
                     }
                     if presenter.stamp(view.first).is_none()
                         || presenter.stamp(view.second).is_none()

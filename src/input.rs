@@ -1,6 +1,7 @@
 use crate::sim::Command;
 use glam::{Vec2, vec2};
 
+#[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Action {
     Sprint,
@@ -18,6 +19,57 @@ pub const BUTTONS: [Action; 5] = [
     Action::Info,
 ];
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HudButton {
+    pub origin: [u16; 2],
+    pub size: u8,
+    pub opacity: u8,
+}
+
+impl Default for HudButton {
+    fn default() -> Self {
+        Self {
+            origin: [u16::MAX; 2],
+            size: 2,
+            opacity: 2,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HudPreset {
+    pub buttons: [HudButton; BUTTONS.len()],
+}
+
+impl HudPreset {
+    pub fn encode(self) -> String {
+        self.buttons
+            .into_iter()
+            .map(|b| format!("{},{},{},{}", b.origin[0], b.origin[1], b.size, b.opacity))
+            .collect::<Vec<_>>()
+            .join(";")
+    }
+
+    pub fn parse(token: &str) -> Option<Self> {
+        let mut preset = Self::default();
+        let mut parts = token.split(';');
+        for button in &mut preset.buttons {
+            let mut fields = parts.next()?.split(',');
+            button.origin = [fields.next()?.parse().ok()?, fields.next()?.parse().ok()?];
+            button.size = fields.next()?.parse().ok()?;
+            button.opacity = fields.next()?.parse().ok()?;
+            if (button.origin != [u16::MAX; 2] && button.origin.into_iter().any(|v| v > 1000))
+                || button.size > 4
+                || button.opacity > 4
+                || fields.next().is_some()
+            {
+                return None;
+            }
+        }
+        parts.next().is_none().then_some(preset)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub struct Layout {
     pub screen: Vec2,
@@ -25,6 +77,7 @@ pub struct Layout {
     pub safe_max: Vec2,
     pub unit: f32,
     pub dp: f32,
+    pub hud: HudPreset,
 }
 
 impl Layout {
@@ -42,6 +95,7 @@ impl Layout {
             safe_max: max,
             unit,
             dp: unit / 392.72727,
+            hud: HudPreset::default(),
         }
     }
 
@@ -49,7 +103,35 @@ impl Layout {
         self.dp = dp;
         self
     }
+    pub fn with_hud(mut self, preset: HudPreset) -> Self {
+        self.hud = preset;
+        self
+    }
+
+    pub fn opacity(self, action: Action) -> f32 {
+        [0.36, 0.48, 0.60, 0.76, 0.92][usize::from(self.hud.buttons[action as usize].opacity)]
+    }
+
     pub fn center(self, action: Action) -> Vec2 {
+        let button = self.hud.buttons[action as usize];
+        if button.origin == [u16::MAX; 2] && button.size == 2 {
+            return self.default_center(action);
+        }
+        let radius = Vec2::splat(self.radius(action)).min((self.safe_max - self.safe_min) * 0.5);
+        let point = if button.origin == [u16::MAX; 2] {
+            self.default_center(action)
+        } else {
+            self.safe_min
+                + (self.safe_max - self.safe_min)
+                    * vec2(f32::from(button.origin[0]), f32::from(button.origin[1]))
+                    * 0.001
+        };
+        point
+            .max(self.safe_min + radius)
+            .min(self.safe_max - radius)
+    }
+
+    fn default_center(self, action: Action) -> Vec2 {
         let u = self.unit;
         match action {
             Action::Jump => self.safe_max - vec2(0.11, 0.12) * u,
@@ -66,7 +148,8 @@ impl Layout {
                 0.065
             } else {
                 0.084
-            })
+            }
+            * [0.72, 0.86, 1., 1.14, 1.28][usize::from(self.hud.buttons[action as usize].size)])
         .max(24. * self.dp)
     }
 
@@ -136,8 +219,8 @@ impl Input {
                 if pos.cmplt(layout.safe_min).any() || pos.cmpgt(layout.safe_max).any() {
                     return;
                 }
-                if let Some(action) = BUTTONS
-                    .into_iter()
+                if let Some(action) = std::iter::once(Action::Info)
+                    .chain(BUTTONS.into_iter().filter(|&key| key != Action::Info))
                     .find(|&a| pos.distance(layout.center(a)) <= layout.radius(a))
                 {
                     if !self.held(action) {

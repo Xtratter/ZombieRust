@@ -603,6 +603,30 @@ pub(super) fn id(choice: Choice) -> Option<&'static str> {
     entry(choice).map(|item| item.id)
 }
 
+pub(super) fn brief_cost(action: Action) -> Option<&'static str> {
+    let choice = match action {
+        Apply(c) | Open(Pick(c)) => c,
+        _ => return None,
+    };
+    Some(match choice {
+        Shadows => "GPU · карты теней",
+        Atmosphere => "GPU · небо и рассеяние",
+        Load | Target => "GPU · бюджет кадра",
+        Thermal => "Android · статус нагрева",
+        Materials | Normals => "GPU · освещение и детали материала",
+        Local | RayReflection => "GPU · отражения",
+        RayShadow => "GPU · ближние лучи и дальние тени",
+        RayAo => "GPU · затенение у опор",
+        RayGi => "GPU · отражённый свет",
+        PtResolution | PtSamples | PtBounces => "GPU и память · сложность трассировки",
+        PtDenoise => "GPU · фильтрация готового кадра",
+        PtAccumulate | PtLimit => "GPU · повторные проходы",
+        ParticleQuality | Smoke | Dust => "CPU и GPU · прозрачные частицы",
+        FootPlacement | Gait | BodyMotion => "CPU · расчёт визуальной позы",
+        _ => return None,
+    })
+}
+
 fn page_description(page: Page) -> &'static str {
     match page {
         Sections => "Выбор раздела игрового меню.",
@@ -663,6 +687,15 @@ impl Navigation {
             | Open(Pick(c) | Confirm(c) | Test(c)) => Some(c),
             _ => None,
         };
+        if choice == Some(View) && !self.legacy() {
+            return (
+                "Вид".into(),
+                "Доступен вид от третьего лица. Для вида от первого лица нужна отдельная механика."
+                    .into(),
+                String::new(),
+                "game.view".into(),
+            );
+        }
         let Some(c) = choice else {
             let (title, des) = match action {
                 Open(page) => (page.title(), page_description(page)),
