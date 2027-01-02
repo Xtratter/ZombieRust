@@ -78,6 +78,16 @@ fn entry(choice: Choice) -> Option<Entry> {
             description: "Продолжает прокрутку после отпускания пальца. Отключите для мгновенной остановки списка.",
             cost: "На игровой кадр не влияет.",
         },
+        RenderChoice => Entry {
+            id: "graphics.method",
+            description: "Выбирает единственный метод рендера. Path Tracing экспериментальный.",
+            cost: "Path Tracing может считать кадр дольше секунды. Зависит от разрешения, spp и сцены.",
+        },
+        QualityPreset => Entry {
+            id: "graphics.quality.preset",
+            description: "Меняет растровый профиль или уровень активного Hybrid RT.",
+            cost: "Тени и детали высокого профиля увеличивают нагрузку GPU.",
+        },
         Target => Entry {
             id: "graphics.fps.target",
             description: "Задаёт целевую частоту. Высокая цель сокращает доступное время кадра. Фактическая частота зависит от устройства и нагрузки.",

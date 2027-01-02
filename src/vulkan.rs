@@ -591,6 +591,14 @@ impl Renderer {
         self.extent
     }
 
+    pub fn path_error(&self) -> Option<vk::Result> {
+        if self.compute {
+            self.graphics.path_error()
+        } else {
+            Some(vk::Result::ERROR_FEATURE_NOT_PRESENT)
+        }
+    }
+
     pub fn path_status(&self) -> String {
         if !self.compute {
             "PT недоступен: очередь Vulkan без Compute".into()

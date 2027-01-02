@@ -9,7 +9,7 @@ const TABS: [(Page, &str); 4] = [
 const ROOTS: [Page; 4] = [Game, Graphics, Interface, Page::Tools];
 
 impl Navigation {
-    pub(super) fn legacy(&self) -> bool {
+    pub(in crate::monitor) fn legacy(&self) -> bool {
         #[cfg(test)]
         return self.legacy;
         #[cfg(not(test))]
@@ -32,15 +32,114 @@ impl Navigation {
 
     pub(super) fn variant_header(
         &mut self,
-        _font: &mut Font,
-        _l: Layout,
-        _state: State,
-        _left: f32,
-        _right: f32,
+        font: &mut Font,
+        l: Layout,
+        state: State,
+        left: f32,
+        right: f32,
         top: f32,
-        _sp: f32,
+        sp: f32,
     ) -> f32 {
-        top
+        if self.stack.iter().all(|p| *p != Graphics) {
+            return top;
+        }
+        let h = 48. * l.dp;
+        let gap = 6. * l.dp;
+        let width = (right - left - 2. * gap) / 3.;
+        let selected = self
+            .active_method
+            .unwrap_or_else(|| state.settings.method());
+        if state.mode == Mode::K3 {
+            for method in RenderMethod::ALL {
+                let i = method as usize;
+                let x = left + i as f32 * (width + gap);
+                let label = method.label();
+                let text = sp.min((width - gap) / (label.len() as f32 * 0.6));
+                self.button(
+                    font,
+                    l,
+                    vec2(x, top),
+                    vec2(x + width, top + h),
+                    label,
+                    Select(RenderChoice, i),
+                    selected == method,
+                    text,
+                );
+            }
+        } else {
+            font.text(
+                l,
+                vec2(left + gap, top + h * 0.5),
+                sp,
+                "Rasterization · К2",
+                INK,
+                true,
+                1.,
+            );
+        }
+        let mut y = top + h + gap;
+        if !self.render_notice.is_empty() {
+            let text = self.render_notice.lines().next().unwrap_or_default();
+            let sp = sp.min((right - left - gap) / (text.chars().count().max(1) as f32 * 0.6));
+            font.text(
+                l,
+                vec2(left + gap, y + 9. * l.dp),
+                sp,
+                text,
+                TEAL,
+                false,
+                1.,
+            );
+            y += 22. * l.dp;
+        }
+        y
+    }
+
+    pub(super) fn draw_segments(
+        &mut self,
+        font: &mut Font,
+        l: Layout,
+        a: Vec2,
+        b: Vec2,
+        row: &Row,
+        choice: Choice,
+        picks: &[String],
+        active: usize,
+        sp: f32,
+    ) {
+        let start = a.x + (b.x - a.x) * 0.38;
+        let width = (b.x - start - 8. * l.dp) / picks.len() as f32;
+        let count = ((start - a.x - 20. * l.dp) / (sp * 0.6)).floor().max(1.) as usize;
+        let lines = wrap(&row.name, count);
+        let y = (a.y + b.y) * 0.5;
+        for (i, label) in lines.iter().take(2).enumerate() {
+            font.text(
+                l,
+                vec2(
+                    a.x + 12. * l.dp,
+                    y + (i as f32 - 0.5 * (lines.len().min(2) - 1) as f32) * sp,
+                ),
+                sp,
+                label,
+                INK,
+                false,
+                1.,
+            );
+        }
+        for (i, label) in picks.iter().enumerate() {
+            let left = start + i as f32 * width;
+            let sp = sp.min((width - 7. * l.dp) / (label.chars().count().max(1) as f32 * 0.6));
+            self.button(
+                font,
+                l,
+                vec2(left, y - 24. * l.dp),
+                vec2(left + width - 4. * l.dp, y + 24. * l.dp),
+                label,
+                Select(choice, i),
+                i == active,
+                sp,
+            );
+        }
     }
 
     pub(super) fn variant_rows(&self, state: State) -> Option<Vec<Row>> {
@@ -64,22 +163,93 @@ impl Navigation {
                     row
                 },
             ],
-            Graphics => vec![
-                tile(Quality, state.value(Target)),
-                tile(Lighting, format!("Shadows · {}", state.value(Shadows))),
-                tile(Page::Materials, state.value(Materials)),
-                tile(
-                    Page::Particles,
-                    match (s.particles.smoke, s.particles.dust) {
-                        (true, true) => "Дым и пыль",
-                        (true, false) => "Дым",
-                        (false, true) => "Пыль",
-                        (false, false) => "Выкл.",
+            Graphics => {
+                let mut rows = vec![
+                    tile(Quality, state.value(Target)),
+                    tile(Lighting, format!("Shadows · {}", state.value(Shadows))),
+                    tile(Page::Materials, state.value(Materials)),
+                    tile(
+                        Page::Particles,
+                        match (s.particles.smoke, s.particles.dust) {
+                            (true, true) => "Дым и пыль",
+                            (true, false) => "Дым",
+                            (false, true) => "Пыль",
+                            (false, false) => "Выкл.",
+                        }
+                        .into(),
+                    ),
+                ];
+                if state.mode == Mode::K3 {
+                    match self.active_method.unwrap_or_else(|| s.method()) {
+                        RenderMethod::Rasterization => {}
+                        RenderMethod::Hybrid => {
+                            rows.push(tile(Page::Ray, "Shadows, Reflections, AO, GI".into()))
+                        }
+                        RenderMethod::Path => {
+                            rows.push(tile(Page::RenderMethod, state.value(PtResolution)))
+                        }
                     }
-                    .into(),
+                }
+                rows
+            }
+            Quality => vec![
+                Row::new(
+                    QualityPreset.name(),
+                    state.value(QualityPreset),
+                    Open(Pick(QualityPreset)),
                 ),
-                tile(Page::Ray, "Ray Tracing".into()),
+                Row::new(Target.name(), state.value(Target), Open(Pick(Target))),
+                Row::new("Автонастройка под цель", state.value(Load), Apply(Load)),
+                Row::new(
+                    "Защита при троттлинге",
+                    state.value(Thermal),
+                    Apply(Thermal),
+                ),
+                tile(Page::Advanced, "Настройки адаптации RT 009".into()),
             ],
+            Page::Ray => {
+                let mut rows = vec![
+                    Row::new(
+                        RayQuality.name(),
+                        state.value(RayQuality),
+                        Open(Pick(RayQuality)),
+                    ),
+                    Row::new("RT Shadows", state.value(RayShadow), Open(Pick(RayShadow))),
+                ];
+                for c in [RayReflection, RayAo, RayGi] {
+                    let mut row = item(c);
+                    if let Some(reason) = state.ray_unavailable(c) {
+                        row.enabled = false;
+                        row.value = reason.into();
+                    }
+                    rows.push(row);
+                }
+                rows.push(tile(Page::RayAdvanced, "PCSS, пределы, история".into()));
+                rows
+            }
+            Page::RenderMethod => {
+                let mut rows = [PtResolution, PtSamples, PtBounces, PtLimit]
+                    .into_iter()
+                    .map(|c| Row::new(c.name(), state.value(c), Open(Pick(c))))
+                    .collect::<Vec<_>>();
+                rows.extend([PtDenoise, PtAccumulate, PtPixels, PtFreeze, PtReset].map(item));
+                rows
+            }
+            Page::Particles => {
+                let mut rows = [Smoke, Dust, SmokePower, DustPower]
+                    .into_iter()
+                    .map(item)
+                    .collect::<Vec<_>>();
+                rows.push(Row::new(
+                    "Количество частиц",
+                    state.value(ParticleQuality),
+                    Open(Pick(ParticleQuality)),
+                ));
+                let mut resolution = Row::new("Разрешение слоя", "Разрешение сцены".into(), Ignore);
+                resolution.enabled = false;
+                rows.push(resolution);
+                rows
+            }
             Interface => vec![
                 tile(Aim, state.value(Cursor)),
                 tile(Page::Appearance, "Текст, фон и переходы".into()),

@@ -1,6 +1,6 @@
 use super::{
     font::{Font, INK, MUTED},
-    settings::Settings,
+    settings::{RenderMethod, Settings},
 };
 use crate::{
     input::{Layout, Touch},
@@ -35,6 +35,8 @@ pub enum Choice {
     #[cfg(test)]
     Back,
     Target,
+    RenderChoice,
+    QualityPreset,
     Priority,
     Load,
     Thermal,
@@ -205,7 +207,7 @@ impl Page {
             Page::RayContact => "Контактное затенение",
             Page::RayLight => "Непрямой свет",
             Page::RayAdvanced => "Дополнительно",
-            Page::RenderMethod => "Метод рендера · Path Tracing",
+            Page::RenderMethod => "Path Tracing",
             Page::Hud => "Монитор",
             Page::Particles => "Дым и пыль",
             Page::TestGroup(false) => "Короткие проверки",
@@ -261,6 +263,8 @@ impl Choice {
             SmokePower => "Сила источника дыма",
             DustPower => "Сила источника пыли",
             ParticleQuality => "Качество частиц",
+            RenderChoice => "Метод рендера",
+            QualityPreset => "Качество",
             Target => "Цель",
             Priority => "Приоритет",
             Load => "Адаптация по кадру",
@@ -448,6 +452,14 @@ pub(super) struct State {
 }
 impl State {
     pub(super) fn options(self, c: Choice) -> Vec<String> {
+        if c == RenderChoice {
+            return RenderMethod::ALL
+                .map(|method| method.label().into())
+                .to_vec();
+        }
+        if c == QualityPreset {
+            return ["Низкое", "Среднее", "Высокое"].map(String::from).to_vec();
+        }
         let options = self.settings.options;
         if c == PtResolution {
             use crate::pipeline::pt::{Options, SCALES};
@@ -523,6 +535,17 @@ impl State {
     pub(super) fn selected(self, c: Choice) -> usize {
         let s = self.settings;
         match c {
+            RenderChoice => self.settings.method() as usize,
+            QualityPreset => {
+                if self.settings.method() == RenderMethod::Hybrid {
+                    usize::from(self.settings.ray_quality as u8)
+                } else {
+                    match self.settings.raster_shadows {
+                        crate::sun::Shadows::Off | crate::sun::Shadows::Eco => 0,
+                        _ => 1 + usize::from(self.settings.normals),
+                    }
+                }
+            }
             Target => s.options.target,
             Priority => s.options.priority,
             Sensitivity => s.options.sensitivity,
@@ -718,6 +741,8 @@ pub(super) struct Navigation {
     pub warning: Option<Choice>,
     pub shadow_warning: Option<crate::sun::Shadows>,
     pub pt_warning: Option<u8>,
+    pub render_notice: String,
+    pub active_method: Option<RenderMethod>,
     stack: Vec<Page>,
     offsets: Vec<(Page, f32)>,
     help_hits: Vec<(Hit, bool)>,
@@ -1755,6 +1780,16 @@ impl Navigation {
             };
             let mut end = b.x - padding;
             let mut value = r.value.as_str();
+            if !self.legacy()
+                && r.enabled
+                && let Open(Pick(c)) = r.action
+            {
+                let picks = state.options(c);
+                if (2..=3).contains(&picks.len()) && (b.x - a.x) / dp >= 485. {
+                    self.draw_segments(font, l, a, b, &r, c, &picks, state.selected(c), small);
+                    continue;
+                }
+            }
             let slider = if self.legacy() {
                 None
             } else {

@@ -289,6 +289,10 @@ impl Graphics {
         }
     }
 
+    pub fn path_error(&self) -> Option<vk::Result> {
+        self.pt_failure.map(|(_, _, _, error)| error)
+    }
+
     pub fn path_status(&self) -> String {
         if !self.path.enabled {
             return String::new();

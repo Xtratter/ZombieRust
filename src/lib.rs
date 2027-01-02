@@ -416,6 +416,8 @@ impl Game {
                     Choice::Poco
                     | Choice::Shadows
                     | Choice::RayEnable
+                    | Choice::RenderChoice
+                    | Choice::QualityPreset
                     | Choice::RayShadow
                     | Choice::Azimuth
                     | Choice::Elevation
@@ -981,8 +983,7 @@ impl Game {
                 .div_ceil(1_000_000_000) as u64
         }));
         let mut path = self.monitor.path_tracing();
-        path.enabled &=
-            mode == scene::Mode::K3 && self.benchmark.is_none() && self.monitor.rt_enabled();
+        path.enabled &= mode == scene::Mode::K3 && self.benchmark.is_none();
         let surface = self.renderer.as_ref().unwrap().path_surface();
         self.monitor.path_surface(surface.width, surface.height);
         let path_status = if path.enabled {
@@ -1071,7 +1072,7 @@ impl Game {
         if planned {
             renderer.trace.desired = self.pacer.desired(self.trace.deadline, renderer.period());
         }
-        renderer.draw(
+        let result = renderer.draw(
             vertices,
             nodes,
             self.scene.ray_geometry(),
@@ -1080,7 +1081,15 @@ impl Game {
             projection,
             pose.camera.extend(pose.pitch).to_array(),
             &mut self.counts,
-        )
+        );
+        if path.enabled && result.is_ok() {
+            let status = renderer.path_status();
+            let validation = renderer
+                .path_error()
+                .map_or(Ok(()), |_| Err(status.as_str()));
+            self.monitor.path_candidate_result(validation);
+        }
+        result
     }
 
     fn material_selection(&self) -> (bool, bool, u32) {

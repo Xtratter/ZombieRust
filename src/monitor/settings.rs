@@ -27,6 +27,25 @@ impl Light {
     }
 }
 
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RenderMethod {
+    #[default]
+    Rasterization,
+    Hybrid,
+    Path,
+}
+
+impl RenderMethod {
+    pub const ALL: [Self; 3] = [Self::Rasterization, Self::Hybrid, Self::Path];
+    pub fn label(self) -> &'static str {
+        ["Rasterization", "Hybrid RT", "Path Tracing"][self as usize]
+    }
+}
+
+#[cfg(test)]
+const V19_FIELDS: usize = 6;
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Appearance {
     pub rows: u8,
@@ -48,6 +67,7 @@ impl Default for Appearance {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Settings {
+    pub path_return_hybrid: bool,
     pub ui: Appearance,
     pub scale: usize,
     pub inertia: bool,
@@ -83,6 +103,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            path_return_hybrid: false,
             ui: Appearance::default(),
             scale: 0,
             inertia: true,
@@ -118,6 +139,27 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn method(self) -> RenderMethod {
+        match (self.ray_enabled, self.pt.enabled) {
+            (false, _) => RenderMethod::Rasterization,
+            (true, false) => RenderMethod::Hybrid,
+            (true, true) => RenderMethod::Path,
+        }
+    }
+
+    pub fn use_method(&mut self, method: RenderMethod) {
+        let was = self.method();
+        if was == method {
+            return;
+        }
+        if method == RenderMethod::Path {
+            self.path_return_hybrid = was == RenderMethod::Hybrid;
+            self.pt.reset = self.pt.reset.wrapping_add(1);
+        }
+        self.ray_enabled = method != RenderMethod::Rasterization;
+        self.pt.enabled = method == RenderMethod::Path;
+    }
+
     pub fn change(&mut self, row: usize) {
         match row {
             0 => self.enabled = !self.enabled,
@@ -388,6 +430,21 @@ impl Settings {
         } else {
             Appearance::default()
         };
+        let path_return_hybrid = if with_ui {
+            let mode = fields.next()?.parse::<usize>().ok()?;
+            if (mode != 0) != ray_enabled {
+                return None;
+            }
+            pt.enabled = *RenderMethod::ALL.get(mode)? == RenderMethod::Path;
+            let flags = fields.next()?.parse::<u8>().ok()?;
+            if flags > 3 {
+                return None;
+            }
+            pt.frozen = flags & 2 != 0;
+            flags & 1 != 0
+        } else {
+            false
+        };
         if ray_quality > 2
             || cursor_size > 2
             || cursor_labels > 2
@@ -401,6 +458,7 @@ impl Settings {
             return None;
         }
         Some(Self {
+            path_return_hybrid,
             ui,
             scale,
             inertia,
@@ -439,7 +497,7 @@ impl Settings {
         fs::write(
             &temp,
             format!(
-                "v19 {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+                "v19 {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
                 self.enabled as u8,
                 self.mask,
                 self.size,
@@ -501,7 +559,10 @@ impl Settings {
                 self.ui.rows,
                 self.ui.blur,
                 self.ui.grain,
-                u8::from(self.ui.animations)
+                u8::from(self.ui.animations),
+                self.method() as u8,
+                u8::from(self.path_return_hybrid)
+                    | (u8::from(self.ray_enabled && self.pt.frozen) << 1)
             ),
         )?;
         fs::rename(temp, path)
@@ -733,13 +794,13 @@ fn particle_controls_and_v14_settings_round_trip() {
     let raw = fs::read_to_string(&output).unwrap();
     assert_eq!(Settings::load(&output), settings);
     let mut previous = raw.split_whitespace().collect::<Vec<_>>();
-    previous.truncate(previous.len() - 18);
+    previous.truncate(previous.len() - 14 - V19_FIELDS);
     previous[0] = "v14";
     let migrated = Settings::parse(&previous.join(" ")).unwrap();
     assert!(!migrated.inertia);
     assert_eq!(migrated.particles, crate::particles::Options::default());
     let mut invalid = raw.split_whitespace().collect::<Vec<_>>();
-    let quality = invalid.len() - 14;
+    let quality = invalid.len() - 10 - V19_FIELDS;
     invalid[quality] = "9";
     assert!(Settings::parse(&invalid.join(" ")).is_none());
     fs::remove_file(output).unwrap();
@@ -758,7 +819,7 @@ fn old_rt_profile_migrates_without_activating_rays() {
     let raw = fs::read_to_string(&path).unwrap();
     assert_eq!(Settings::load(&path), settings);
     let mut old = raw.split_whitespace().collect::<Vec<_>>();
-    old.truncate(old.len() - 11);
+    old.truncate(old.len() - 7 - V19_FIELDS);
     old[0] = "v16";
     assert_eq!(Settings::parse(&old.join(" ")).unwrap(), settings);
     old.truncate(old.len() - 2);
@@ -808,9 +869,35 @@ fn body_preferences_round_trip_and_keep_v17_migration() {
     assert_eq!(Settings::load(&path), s);
     let raw = fs::read_to_string(&path).unwrap();
     let mut old: Vec<_> = raw.split_whitespace().collect();
-    old.truncate(old.len() - 6);
+    old.truncate(old.len() - 2 - V19_FIELDS);
     old[0] = "v17";
     let r = Settings::parse(&old.join(" ")).unwrap();
     assert!(r.movement.gait && !r.movement.feet && !r.movement.body && r.movement.body_power == 2);
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn v18_preserves_movement_and_never_activates_saved_pt() {
+    let path = std::env::temp_dir().join(format!("zr-v18-{}.prefs", std::process::id()));
+    let mut settings = Settings::default();
+    settings.movement = crate::movement::Options {
+        gait: true,
+        feet: true,
+        body: true,
+        body_power: 4,
+    };
+    settings.use_method(RenderMethod::Hybrid);
+    settings.pt.resolution = 9;
+    settings.use_method(RenderMethod::Path);
+    settings.save(&path).unwrap();
+    let raw = fs::read_to_string(&path).unwrap();
+    let mut fields = raw.split_whitespace().collect::<Vec<_>>();
+    fields.truncate(fields.len() - V19_FIELDS);
+    fields[0] = "v18";
+    let old = Settings::parse(&fields.join(" ")).unwrap();
+    assert_eq!(old.movement, settings.movement);
+    assert_eq!(old.pt.resolution, 9);
+    assert_eq!(old.method(), RenderMethod::Hybrid);
+    assert_eq!(Settings::load(&path).method(), RenderMethod::Path);
     fs::remove_file(path).unwrap();
 }

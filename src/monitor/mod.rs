@@ -16,6 +16,7 @@ pub use menu::Choice;
 use menu::Navigation;
 pub(crate) use menu::TESTS;
 pub(crate) use menu::{Action, Page};
+pub(crate) use settings::RenderMethod;
 use settings::{RATES, Settings};
 use std::{
     fmt::Write,
@@ -96,6 +97,7 @@ fn format_reading(text: &mut String, settings: Settings, rate: &Rate, data: Read
 pub struct Monitor {
     settings: Settings,
     pt_status: String,
+    path_candidate: Option<(RenderMethod, u8)>,
     pt_surface: Option<[u32; 2]>,
     path: Option<PathBuf>,
     worker: Option<Worker>,
@@ -137,6 +139,7 @@ impl Monitor {
         Self {
             settings,
             pt_status: String::new(),
+            path_candidate: None,
             pt_surface: None,
             path,
             worker: None,
@@ -383,9 +386,29 @@ impl Monitor {
                 self.save();
                 return Some(key);
             }
+            Action::Select(key, value) if key == Choice::RenderChoice => {
+                self.select_method(*RenderMethod::ALL.get(value)?);
+                return Some(key);
+            }
             Action::Select(key, value) => {
+                let from_list = self.nav.page() == Page::Pick(key);
+                let method = self.settings.method();
                 let options = &mut self.settings.options;
                 match key {
+                    Choice::QualityPreset => {
+                        if method == RenderMethod::Hybrid {
+                            self.settings.ray_quality = value;
+                            options.max = [1, 2, 3][value];
+                            options.min = options.min.min(options.max);
+                        } else {
+                            self.settings.raster_shadows =
+                                [Shadows::Eco, Shadows::Quality, Shadows::Quality][value];
+                            if !self.settings.shadows.ray() {
+                                self.settings.shadows = self.settings.raster_shadows;
+                            }
+                            self.settings.normals = value == 2;
+                        }
+                    }
                     Choice::Shadows => {
                         let selected = [Shadows::Off, Shadows::Eco, Shadows::Quality][value];
                         self.settings.raster_shadows = selected;
@@ -399,7 +422,10 @@ impl Monitor {
                             Shadows::Ray,
                             Shadows::Adaptive,
                         ][value];
-                        if selected.ray() && self.settings.shadows != selected && self.rt_enabled()
+                        if self.nav.legacy()
+                            && selected.ray()
+                            && self.settings.shadows != selected
+                            && self.rt_enabled()
                         {
                             self.nav.warning = Some(key);
                             self.nav.shadow_warning = Some(selected);
@@ -419,11 +445,18 @@ impl Monitor {
                     Choice::RayQuality => self.settings.ray_quality = value,
                     Choice::PtResolution => {
                         let scale = value as u8;
-                        if scale >= 3 && scale != self.settings.pt.resolution {
+                        if self.nav.legacy() && scale >= 3 && scale != self.settings.pt.resolution {
                             self.nav.warning = Some(key);
                             self.nav.pt_warning = Some(scale);
                             self.nav.go(Page::Confirm(key));
                             return None;
+                        }
+                        if !self.nav.legacy() && scale != self.settings.pt.resolution {
+                            self.path_candidate.get_or_insert((
+                                self.settings.method(),
+                                self.settings.pt.resolution,
+                            ));
+                            self.nav.render_notice = "Подготовка сетки Path Tracing".into();
                         }
                         self.settings.pt.resolution = scale;
                     }
@@ -438,7 +471,9 @@ impl Monitor {
                     Choice::Setting(13) => self.settings.rate = value,
                     _ => return None,
                 }
-                self.nav.back();
+                if from_list {
+                    self.nav.back();
+                }
                 self.save();
                 return Some(key);
             }
@@ -576,10 +611,15 @@ impl Monitor {
         }
     }
     fn save(&mut self) {
+        let mut settings = self.settings;
+        if let Some((method, resolution)) = self.path_candidate {
+            settings.use_method(method);
+            settings.pt.resolution = resolution;
+        }
         self.save_error = self
             .path
             .as_deref()
-            .is_some_and(|path| self.settings.save(path).is_err());
+            .is_some_and(|path| settings.save(path).is_err());
     }
     pub fn countdown(&mut self, remaining: Option<u64>) {
         if remaining != self.remaining {
@@ -723,7 +763,7 @@ impl Monitor {
     }
 
     pub fn rt_enabled(&self) -> bool {
-        self.mode == Mode::K3 && self.settings.ray_enabled
+        self.mode == Mode::K3 && self.settings.method() == RenderMethod::Hybrid
     }
 
     pub fn effective_shadows(&self, choice: Shadows) -> Shadows {
@@ -777,9 +817,63 @@ impl Monitor {
         self.settings.pt
     }
 
+    pub fn select_method(&mut self, method: RenderMethod) {
+        let old = self.settings.method();
+        if self.mode != Mode::K3 || method == old {
+            return;
+        }
+        self.nav.ray_preview = false;
+        self.nav.go(Page::Graphics);
+        self.nav.active_method = None;
+        self.nav.render_notice.clear();
+        if method == RenderMethod::Path {
+            self.path_candidate = Some((old, self.settings.pt.resolution));
+            self.nav.active_method = Some(old);
+            self.nav.render_notice = "Подготовка Path Tracing".into();
+        } else {
+            self.path_candidate = None;
+        }
+        self.settings.use_method(method);
+        self.dirty = true;
+        self.save();
+    }
+
+    pub fn path_candidate_result(&mut self, status: Result<(), &str>) {
+        if let Some((method, resolution)) = self.path_candidate.take() {
+            if let Err(message) = status {
+                self.settings.use_method(method);
+                self.settings.pt.resolution = resolution;
+                self.nav.render_notice = message.into();
+            } else {
+                self.nav.render_notice.clear();
+            }
+            self.nav.active_method = None;
+            self.dirty = true;
+            self.save();
+        } else if let Err(message) = status {
+            if !self.nav.legacy() && self.settings.method() == RenderMethod::Path {
+                self.stop_path();
+                self.nav.render_notice = message.into();
+            }
+        }
+    }
+
     pub fn stop_path(&mut self) {
-        self.settings.pt.enabled = false;
-        self.settings.pt.frozen = false;
+        if self.nav.legacy() {
+            self.settings.pt.enabled = false;
+            self.settings.pt.frozen = false;
+        } else {
+            let fallback = if self.settings.path_return_hybrid {
+                RenderMethod::Hybrid
+            } else {
+                RenderMethod::Rasterization
+            };
+            self.path_candidate = None;
+            self.settings.use_method(fallback);
+            self.nav.active_method = None;
+            self.nav.render_notice.clear();
+            self.save();
+        }
         self.pt_status.clear();
         self.dirty = true;
     }
@@ -1391,4 +1485,43 @@ fn native_path_resolution_requires_confirmation_and_keeps_path_options() {
     );
     m.path_surface(2411, 1081);
     assert_eq!(m.state().options(Choice::PtResolution)[9], "1× · 2411×1081");
+}
+
+#[test]
+fn variant_method_transitions_visibility_and_failed_allocation() {
+    let path = std::env::temp_dir().join(format!("zr-method-{}.prefs", std::process::id()));
+    let mut m = Monitor::new(Some(path.clone()));
+    let l = Layout::new(vec2(2400., 1080.), Vec2::ZERO, Vec2::ZERO);
+    let touch = |m: &mut Monitor, action| {
+        let p = m.center(l, action);
+        m.touch(l, Touch::Down, 1, p);
+        m.touch(l, Touch::Up, 1, p)
+    };
+    m.open();
+    touch(&mut m, Action::Open(Page::Graphics));
+    let render = Choice::RenderChoice;
+    for (from, to) in [(0, 1), (1, 2), (2, 0), (0, 2), (2, 1), (1, 0)] {
+        assert_eq!(m.settings.method() as usize, from);
+        touch(&mut m, Action::Select(render, to));
+        if to == 2 {
+            assert_eq!(Settings::load(&path).method() as usize, from);
+            m.path_candidate_result(Ok(()));
+        }
+        assert_eq!(Settings::load(&path).method() as usize, to);
+        assert_eq!(m.rt_enabled(), to == 1);
+        assert_eq!(m.path_tracing().enabled, to == 2);
+        m.vertices(l, Mode::K3, Profile::B, true);
+        let state = m.state();
+        assert_eq!(m.nav.reveal(Action::Open(Page::Ray), state), to == 1);
+        assert_eq!(
+            m.nav.reveal(Action::Open(Page::RenderMethod), state),
+            to == 2
+        );
+    }
+    touch(&mut m, Action::Select(render, 2));
+    m.path_candidate_result(Err("Недостаточно памяти"));
+    assert!(!m.path_tracing().enabled);
+    assert_eq!(m.settings.method(), RenderMethod::Rasterization);
+    assert_eq!(Settings::load(&path).method(), RenderMethod::Rasterization);
+    std::fs::remove_file(path).unwrap();
 }
