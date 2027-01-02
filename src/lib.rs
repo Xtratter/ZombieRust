@@ -669,7 +669,7 @@ impl Game {
             }
             if let InputEvent::KeyEvent(key) = event
                 && key.key_code() == Keycode::Back
-                && (self.monitor.menu || self.benchmark.is_some())
+                && self.handles_back()
             {
                 if key.action() == KeyAction::Up {
                     self.back();
@@ -723,8 +723,16 @@ impl Game {
             self.touch(Touch::Up, 1, p, now + Duration::from_millis(70));
         }
     }
+    fn plays_path(&self) -> bool {
+        self.scene.mode == scene::Mode::K3 && self.monitor.path_tracing().enabled
+    }
+
+    fn handles_back(&self) -> bool {
+        self.monitor.menu || self.benchmark.is_some() || self.plays_path()
+    }
+
     fn back(&mut self) {
-        if !self.monitor.menu && self.monitor.path_tracing().enabled {
+        if !self.monitor.menu && self.plays_path() {
             self.monitor.stop_path();
             self.clear_input();
             self.last_tick = None;
@@ -2288,7 +2296,9 @@ fn path_tracing_requires_confirmation_and_back_preserves_hybrid() {
     let mut game = Game::with_ids(1, 1, 1);
     game.change(Event::Window(true));
     game.change(Event::Resume);
+    assert!(!game.handles_back());
     game.enter_menu();
+    assert!(game.handles_back());
     game.tap_item(Choice::RayEnable, now);
     assert!(game.monitor.rt_enabled());
     let saved = (
@@ -2307,7 +2317,14 @@ fn path_tracing_requires_confirmation_and_back_preserves_hybrid() {
     game.tap_item(Choice::PtReset, now);
     assert_eq!(game.monitor.path_tracing().reset, 1);
     game.tap_item(Choice::Close, now);
+    assert!(
+        game.handles_back(),
+        "Клавиша Назад доставляется логике PT из игры"
+    );
+    let view = game.monitor.camera();
     game.back();
+    assert_eq!(view, game.monitor.camera());
+    assert!(!game.handles_back());
     assert!(!game.monitor.path_tracing().enabled && !game.monitor.path_tracing().frozen);
     assert_eq!(
         saved,
