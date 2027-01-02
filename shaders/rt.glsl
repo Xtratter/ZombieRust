@@ -71,7 +71,7 @@ struct Hit {
     vec3 color;
 };
 
-Hit traceSegment(vec3 origin, vec3 direction, float limit, bool anyHit) {
+Hit traceSegment(vec3 origin, vec3 direction, float limit, bool anyHit, bool primary) {
     Hit hit = Hit(limit, 0u, vec3(0), vec3(0));
     vec3 inverse = reciprocal(direction);
     int end = int(nodes[0].lo.w);
@@ -87,7 +87,7 @@ Hit traceSegment(vec3 origin, vec3 direction, float limit, bool anyHit) {
             continue;
         }
         int leaf = i++;
-        if (!inside) continue;
+        if (!inside || (primary && hi.w == 4.0)) continue;
         float t = triangleDistance(nodes[leaf],origin,direction);
         if (t <= 0.0001 || t >= hit.distance) continue;
         hit.distance = t;
@@ -102,6 +102,10 @@ Hit traceSegment(vec3 origin, vec3 direction, float limit, bool anyHit) {
         hit.color = vec3(node.a.w,node.b.w,node.c.w);
     }
     return hit;
+}
+
+Hit traceSegment(vec3 origin, vec3 direction, float limit, bool anyHit) {
+    return traceSegment(origin, direction, limit, anyHit, false);
 }
 
 vec3 secondaryLight(Hit hit, vec3 point, vec3 sun) {

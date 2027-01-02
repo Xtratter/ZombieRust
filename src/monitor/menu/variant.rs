@@ -473,6 +473,7 @@ impl Navigation {
         let item = |c: Choice| Row::new(c.name(), state.value(c), Apply(c));
         Some(match self.page() {
             Game => vec![
+                tile(Page::Camera, state.value(Camera(crate::camera::Item::View))),
                 tile(
                     Movement,
                     if s.movement.enabled() {
@@ -482,12 +483,8 @@ impl Navigation {
                     }
                     .into(),
                 ),
-                {
-                    let mut row = Row::new("Вид", "От третьего лица".into(), Apply(View));
-                    row.enabled = false;
-                    row
-                },
             ],
+            Page::Camera => Self::camera_rows(state),
             Graphics => {
                 let mode = if state.mode == Mode::K2 {
                     RenderMethod::Rasterization

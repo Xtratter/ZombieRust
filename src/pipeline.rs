@@ -299,6 +299,15 @@ impl Graphics {
         }
     }
 
+    pub fn reset_view_history(&mut self) {
+        if let Some(tracer) = &mut self.tracer {
+            tracer.reset_view();
+        }
+        if let Some(mask) = self.shadow.as_ref().and_then(|shadow| shadow.mask.as_ref()) {
+            mask.reset_view();
+        }
+    }
+
     pub fn path_error(&self) -> Option<vk::Result> {
         self.pt_failure.map(|(_, _, _, error)| error)
     }

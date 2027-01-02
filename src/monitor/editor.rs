@@ -222,6 +222,7 @@ impl Editor {
                 Action::Crouch => "Присесть",
                 Action::Reset => "Сброс",
                 Action::Info => "Меню",
+                Action::Camera => "Камера",
             };
             let sp = (16. * dp).min(3. * r / label.chars().count() as f32);
             font.text(

@@ -13,6 +13,14 @@ const RT_ALL_COST: &str = "GPU. К3.015, POCO F3, «Баланс» 600×270: с�
 
 fn entry(choice: Choice) -> Option<Entry> {
     Some(match choice {
+        Camera(item) => {
+            let (id, _, description) = item.help();
+            Entry {
+                id,
+                description,
+                cost: item.cost(),
+            }
+        }
         View => Entry {
             id: "game.view",
             description: "Переключает исходный полигон К2 и графический режим К3.",
@@ -245,7 +253,7 @@ fn entry(choice: Choice) -> Option<Entry> {
         },
         Gait => Entry {
             id: "game.movement.gait",
-            description: "Переключает анимированную ходьбу, бег и спринт. Для сравнения вернитесь к стандартной позе.",
+            description: "Переключает анимированную ходьбу, бег и спринт. Для сравнения вернитесь к стандартной позе. В первом лице базовый шаг всегда включён для видимого тела.",
             cost: "CPU. Расчёт позы. В К3.014 замерялся вместе с подстройкой стоп.",
         },
         BodyMotion => Entry {
@@ -670,7 +678,8 @@ pub(super) fn brief_cost(action: Action) -> Option<&'static str> {
 fn page_description(page: Page) -> &'static str {
     match page {
         Sections => "Выбор раздела игрового меню.",
-        Game => "Вид, движение и способы осмотра полигона.",
+        Game => "Камера, движение и способы осмотра полигона.",
+        Page::Camera => "Вид, отклик обзора, собственное тело и эффекты устойчивости.",
         Graphics => "Цель кадров, тени, свет, материалы и атмосфера.",
         Interface => "Указатель, текст, прокрутка и встроенный монитор.",
         Page::Tools => "Проверка производительности, стена материалов и диагностические параметры.",

@@ -36,7 +36,7 @@ void main() {
 #ifdef PBR
     materialInputs();
 #endif
-    if (material == 8u) {
+    if (material == 8u || (material & 0x80000000u) != 0u) {
         gl_Position = vec4(0, 0, -1, 1);
         return;
     } else if (material == 10u || material == 11u) {

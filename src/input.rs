@@ -9,14 +9,16 @@ pub enum Action {
     Crouch,
     Reset,
     Info,
+    Camera,
 }
 
-pub const BUTTONS: [Action; 5] = [
+pub const BUTTONS: [Action; 6] = [
     Action::Sprint,
     Action::Jump,
     Action::Crouch,
     Action::Reset,
     Action::Info,
+    Action::Camera,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,8 +55,12 @@ impl HudPreset {
     pub fn parse(token: &str) -> Option<Self> {
         let mut preset = Self::default();
         let mut parts = token.split(';');
-        for button in &mut preset.buttons {
-            let mut fields = parts.next()?.split(',');
+        for (index, button) in preset.buttons.iter_mut().enumerate() {
+            let Some(token) = parts.next() else {
+                // Compact HUD v19/v20 stored five buttons.
+                return (index == Action::Camera as usize).then_some(preset);
+            };
+            let mut fields = token.split(',');
             button.origin = [fields.next()?.parse().ok()?, fields.next()?.parse().ok()?];
             button.size = fields.next()?.parse().ok()?;
             button.opacity = fields.next()?.parse().ok()?;
@@ -138,13 +144,14 @@ impl Layout {
             Action::Crouch => self.safe_max - vec2(0.30, 0.12) * u,
             Action::Sprint => self.safe_max - vec2(0.11, 0.31) * u,
             Action::Reset => self.safe_min + vec2(0.09, 0.085) * u,
+            Action::Camera => vec2(self.safe_max.x - 0.09 * u, self.safe_min.y + 0.29 * u),
             Action::Info => vec2(self.safe_max.x - 0.09 * u, self.safe_min.y + 0.085 * u),
         }
     }
 
     pub fn radius(self, action: Action) -> f32 {
         (self.unit
-            * if matches!(action, Action::Info | Action::Reset) {
+            * if matches!(action, Action::Info | Action::Reset | Action::Camera) {
                 0.065
             } else {
                 0.084
@@ -173,6 +180,7 @@ pub struct Input {
     buttons: Vec<(i32, Action)>,
     pending: Command,
     pub info: bool,
+    pub switch_camera: bool,
 }
 
 impl Input {
@@ -229,6 +237,7 @@ impl Input {
                             Action::Jump => self.pending.jump = true,
                             Action::Reset => self.pending.reset = true,
                             Action::Info => self.info = true,
+                            Action::Camera => self.switch_camera = true,
                             _ => {}
                         }
                     }
@@ -243,6 +252,14 @@ impl Input {
                 }
             }
         }
+    }
+
+    pub fn take_look(&mut self) -> Vec2 {
+        std::mem::take(&mut self.pending.look)
+    }
+
+    pub fn pending_look(&self) -> Vec2 {
+        self.pending.look
     }
 
     pub fn command(&mut self, layout: Layout) -> Command {

@@ -22,6 +22,7 @@ const PANEL: glam::Vec3 = glam::vec3(0.118, 0.145, 0.171);
 pub enum Choice {
     Setting(usize),
     View,
+    Camera(crate::camera::Item),
     Brake,
     Shadows,
     Azimuth,
@@ -166,6 +167,7 @@ pub(crate) enum Page {
     Sky,
     Lighting,
     Movement,
+    Camera,
     Aim,
     Metrics,
     Pick(Choice),
@@ -231,6 +233,7 @@ impl Page {
             Sky => "Атмосфера",
             Lighting => "Освещение",
             Movement => "Движение",
+            Page::Camera => "Камера",
             Aim => "Указатель",
             Metrics => "Показатели",
             Pick(c) | Confirm(c) | Test(c) => c.name(),
@@ -263,7 +266,8 @@ impl Choice {
                 "Положение",
                 "Обновление",
             ][n],
-            View => "Вид",
+            View => "Полигон",
+            Camera(item) => item.help().1,
             Brake => "Торможение",
             Workshop => "Мастерская",
             Inspect => "Осмотр стенда",
@@ -475,6 +479,9 @@ pub(super) struct State {
 }
 impl State {
     pub(super) fn options(self, c: Choice) -> Vec<String> {
+        if let Camera(item) = c {
+            return item.options().iter().map(|&name| name.into()).collect();
+        }
         if c == RenderChoice {
             return RenderMethod::ALL
                 .map(|method| method.label().into())
@@ -565,6 +572,7 @@ impl State {
     pub(super) fn selected(self, c: Choice) -> usize {
         let s = self.settings;
         match c {
+            Camera(item) => item.value(s.camera),
             RenderChoice => self.settings.method() as usize,
             QualityPreset => {
                 if self.settings.method() == RenderMethod::Hybrid {
@@ -626,6 +634,12 @@ impl State {
         match c {
             Setting(0) => flag(s.enabled).into(),
             Setting(n @ 1..=9) => flag(s.mask & (1 << (n - 1)) != 0).into(),
+            Camera(item) => item
+                .options()
+                .get(item.value(s.camera))
+                .copied()
+                .unwrap_or("")
+                .into(),
             View => format!("{:?}", self.mode),
             RowSize => format!("{}%", 100 + 15 * s.ui.rows),
             Blur => format!("{}%", 25 * s.ui.blur),
@@ -1115,6 +1129,46 @@ impl Navigation {
     pub(super) fn long_test(c: Choice) -> bool {
         matches!(c, Sequence | Endurance | Long60)
     }
+    fn camera_rows(state: State) -> Vec<Row> {
+        use crate::camera::Item::*;
+        let first = state.settings.camera.mode == crate::camera::Mode::First;
+        let mut rows = Vec::new();
+        for item in [
+            View,
+            Fov,
+            Sensitivity,
+            InvertX,
+            InvertY,
+            Body,
+            Hands,
+            Bob,
+            Vertical,
+            Horizontal,
+            Roll,
+            SprintFov,
+            Landing,
+            Stairs,
+            Crouch,
+            Comfort,
+            Shoulder,
+            Reset,
+        ] {
+            if (first && item == Shoulder) || (!first && matches!(item, Body | Hands)) {
+                continue;
+            }
+            let key = Choice::Camera(item);
+            let action = match item {
+                Reset => Open(Confirm(key)),
+                InvertX | InvertY | Body | Hands | Comfort => Apply(key),
+                _ => Open(Pick(key)),
+            };
+            let mut row = Row::new(key.name(), state.value(key), action);
+            row.wide = true;
+            rows.push(row);
+        }
+        rows
+    }
+
     fn rows(&self, state: State, columns: usize) -> Vec<Row> {
         if !self.legacy()
             && let Some(rows) = self.variant_rows(state)
@@ -1194,7 +1248,13 @@ impl Navigation {
                     Open(Page::Hud),
                 ));
             }
+            Page::Camera => return Self::camera_rows(state),
             Game => {
+                rows.push(Row::new(
+                    "Камера",
+                    state.value(Camera(crate::camera::Item::View)),
+                    Open(Page::Camera),
+                ));
                 if state.settings.pt.enabled && state.mode == Mode::K3 {
                     rows.push(Row::new("Гибридный RT", String::new(), Apply(PtExit)));
                 }

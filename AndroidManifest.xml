@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.starinin.zombierust" android:versionCode="28" android:versionName="0.3.17-k3-021-rc3">
+    package="com.starinin.zombierust" android:versionCode="29" android:versionName="0.3.18-k3-022-rc1">
     <uses-sdk android:minSdkVersion="36" android:targetSdkVersion="36" />
     <application android:label="ZombieRust K3" android:hasCode="false"
         android:extractNativeLibs="false" android:allowBackup="false">

@@ -605,6 +605,10 @@ impl Renderer {
         self.sun = sun;
     }
 
+    pub fn reset_view_history(&mut self) {
+        self.graphics.reset_view_history();
+    }
+
     pub fn temporal(&mut self, enabled: bool) {
         self.graphics.temporal = enabled;
     }

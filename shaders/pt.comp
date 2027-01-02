@@ -81,7 +81,7 @@ vec3 path(vec3 direction, int bounces, inout uint seed, out vec4 guide,
     vec3 origin=view.camera.xyz, throughput=vec3(1), result=vec3(0);
     guide=vec4(0);
     for(int bounce=0; bounce<=bounces; bounce++) {
-        Hit hit=traceSegment(origin,direction,130.0,false);
+        Hit hit=traceSegment(origin,direction,130.0,false,bounce==0);
         traced++;
         deepest=max(deepest,uint(bounce));
         if(hit.material==0u) {

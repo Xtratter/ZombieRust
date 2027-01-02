@@ -295,6 +295,14 @@ const HOST: vk::MemoryPropertyFlags = vk::MemoryPropertyFlags::from_raw(
 );
 
 impl Tracer {
+    pub(super) fn reset_view(&mut self) {
+        self.snapshot = None;
+        self.motion = Motion::default();
+        let mut history = History::default();
+        history.serial = self.history.get().serial;
+        self.history.set(history);
+    }
+
     pub fn compatible(&self, pass: vk::RenderPass, full: vk::Extent2D) -> bool {
         self.pass == pass && self.full == full
     }

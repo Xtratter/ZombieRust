@@ -55,6 +55,12 @@ impl Options {
         ..Self::ON
     };
 
+    pub fn for_camera(mut self, mode: crate::camera::Mode) -> Self {
+        // Камере у глаз нужен базовый шаг, чтобы видимые ступни не скользили.
+        self.gait |= mode == crate::camera::Mode::First;
+        self
+    }
+
     pub fn enabled(self) -> bool {
         self.gait || self.feet || self.body
     }

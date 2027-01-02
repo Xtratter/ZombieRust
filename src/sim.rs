@@ -109,15 +109,23 @@ impl Player {
         self.grounded && self.velocity == Vec3::ZERO
     }
 
+    pub fn look(&mut self, delta: Vec2, mode: crate::camera::Mode) {
+        self.pose.yaw += delta.x;
+        self.pose.pitch = crate::camera::pitch(self.pose.pitch, delta.y, mode);
+    }
+
     pub fn step(&mut self, level: &Level, cmd: Command) {
+        self.step_with_camera(level, cmd, crate::camera::Mode::Third);
+    }
+
+    pub fn step_with_camera(&mut self, level: &Level, cmd: Command, mode: crate::camera::Mode) {
         if cmd.reset {
             let profile = self.profile;
             *self = Self::new(level, self.aspect);
             self.profile = profile;
             return;
         }
-        self.pose.yaw += cmd.look.x;
-        self.pose.pitch = (self.pose.pitch + cmd.look.y).clamp(-0.9, 0.65);
+        self.look(cmd.look, mode);
         let pos = self.pose.feet;
         self.crouched = cmd.crouch || !level.clear(pos.xz(), pos.y, STAND, RADIUS);
         self.pose.height = if self.crouched { CROUCH } else { STAND };

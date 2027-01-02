@@ -28,7 +28,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: &str = "0.3.17-K3 #021 RC3";
+const VERSION: &str = "0.3.18-K3 #022 RC1";
 
 #[derive(Default)]
 struct Rate {
@@ -429,6 +429,7 @@ impl Monitor {
             Action::Slide(key, value) => {
                 let value = value as u8;
                 match key {
+                    Choice::Camera(item) => item.set(&mut self.settings.camera, value.into()),
                     Choice::RowSize => self.settings.ui.rows = value,
                     Choice::Blur => self.settings.ui.blur = value,
                     Choice::Grain => self.settings.ui.grain = value,
@@ -547,6 +548,10 @@ impl Monitor {
             *value = (*value as i8 + step).clamp(min as i8, max as i8) as u8
         };
         match key {
+            Choice::Camera(item) => {
+                let value = 1 - item.value(self.settings.camera).min(1);
+                item.set(&mut self.settings.camera, value);
+            }
             Choice::Atmosphere => self.settings.atmosphere.enabled ^= true,
             Choice::Clouds => adjust(&mut self.settings.atmosphere.coverage, 0, 4),
             Choice::Haze => adjust(&mut self.settings.atmosphere.haze, 0, 4),
@@ -626,7 +631,9 @@ impl Monitor {
             }
             Choice::Poco => {
                 let enabled = self.settings.ray_enabled;
+                let camera = self.settings.camera;
                 self.settings = Settings::poco();
+                self.settings.camera = camera;
                 self.settings.ray_enabled = enabled;
             }
             Choice::Materials => self.settings.pbr ^= true,
@@ -709,6 +716,19 @@ impl Monitor {
             self.dirty = true;
         }
     }
+    pub fn cycle_camera(&mut self) {
+        let item = crate::camera::Item::View;
+        let value = 1 - item.value(self.settings.camera);
+        item.set(&mut self.settings.camera, value);
+        self.dirty = true;
+        self.save();
+    }
+
+    pub fn camera(&self) -> crate::camera::Settings {
+        self.settings.camera
+    }
+
+    #[cfg(test)]
     pub fn aim(
         &mut self,
         scene: &crate::scene::Scene,
@@ -716,12 +736,32 @@ impl Monitor {
         matrix: glam::Mat4,
         active: bool,
     ) {
-        let aim =
-            (active && !self.menu && self.settings.cursor && scene.mode == Mode::K3).then(|| {
-                (self.settings.cursor_labels != 0)
-                    .then(|| scene.pick_surface(pose, matrix, self.settings.cursor_labels == 2))
-                    .flatten()
-            });
+        let direction = (matrix.inverse().project_point3(glam::Vec3::Z) - pose.camera).normalize();
+        self.aim_ray(scene, pose.camera, direction, crate::sim::NEAR, active);
+    }
+
+    pub fn aim_view(
+        &mut self,
+        scene: &crate::scene::Scene,
+        view: crate::camera::View,
+        active: bool,
+    ) {
+        self.aim_ray(scene, view.eye, view.direction(), view.near, active);
+    }
+
+    fn aim_ray(
+        &mut self,
+        scene: &crate::scene::Scene,
+        eye: glam::Vec3,
+        direction: glam::Vec3,
+        near: f32,
+        active: bool,
+    ) {
+        let aim = (active && !self.menu && self.settings.cursor).then(|| {
+            (self.settings.cursor_labels != 0)
+                .then(|| scene.pick_ray(eye, direction, near, self.settings.cursor_labels == 2))
+                .flatten()
+        });
         if self.aim != aim {
             self.aim = aim;
             self.dirty = true;
@@ -1427,6 +1467,7 @@ impl Monitor {
         use Choice::*;
         let (page, section) = match key {
             Close => return vec![Action::Close],
+            Camera(_) => (Page::Game, Some(Page::Camera)),
             Gait | FootPlacement | BodyMotion | BodyPower => (Page::Game, Some(Page::Movement)),
             Cursor | CursorSize | CursorLabels => (Page::Interface, Some(Page::Aim)),
             View | Brake | Inspect | Steel | Workshop => (Page::Game, None),

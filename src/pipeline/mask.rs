@@ -107,6 +107,10 @@ pub(super) struct Mask {
 }
 
 impl Mask {
+    pub(super) fn reset_view(&self) {
+        self.last.set(None);
+    }
+
     pub fn active(&self, mode: Shadows) -> vk::Extent2D {
         let div = mode.parameters().1;
         vk::Extent2D {

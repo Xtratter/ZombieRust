@@ -44,7 +44,7 @@ impl RenderMethod {
 }
 
 #[cfg(test)]
-const FIELDS_AFTER_V18: usize = 8;
+const FIELDS_AFTER_V18: usize = 9;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Appearance {
@@ -67,6 +67,7 @@ impl Default for Appearance {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Settings {
+    pub camera: crate::camera::Settings,
     pub pt_stats: bool,
     pub hud_layout: crate::input::HudPreset,
     pub path_return_hybrid: bool,
@@ -105,6 +106,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            camera: Default::default(),
             pt_stats: true,
             hud_layout: Default::default(),
             path_return_hybrid: false,
@@ -198,7 +200,8 @@ impl Settings {
     pub(super) fn parse(raw: &str) -> Option<Self> {
         let mut fields = raw.split_whitespace();
         let version = fields.next()?;
-        let with_preview = version == "v20";
+        let with_camera = version == "v21";
+        let with_preview = with_camera || version == "v20";
         let with_ui = with_preview || version == "v19";
         let version = if with_ui { "v18" } else { version };
         let with_body = version == "v18";
@@ -478,6 +481,11 @@ impl Settings {
         } else {
             true
         };
+        let camera = if with_camera {
+            crate::camera::Settings::parse(fields.next()?)?
+        } else {
+            Default::default()
+        };
         if ray_quality > 2
             || cursor_size > 2
             || cursor_labels > 2
@@ -491,6 +499,7 @@ impl Settings {
             return None;
         }
         Some(Self {
+            camera,
             pt_stats,
             hud_layout,
             path_return_hybrid,
@@ -532,7 +541,7 @@ impl Settings {
         fs::write(
             &temp,
             format!(
-                "v20 {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {},{},{},{}\n",
+                "v21 {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {},{},{},{} {}\n",
                 self.enabled as u8,
                 self.mask,
                 self.size,
@@ -606,6 +615,7 @@ impl Settings {
                 self.pt.preview.resolution,
                 self.pt.preview.samples,
                 self.pt.preview.settle,
+                self.camera.encode(),
             ),
         )?;
         fs::rename(temp, path)
@@ -977,6 +987,11 @@ fn path_preview_v20_round_trip_and_v19_keeps_main_grid() {
     assert_eq!(Settings::load(&path), expected);
     let mut fields = prefs.split_whitespace().collect::<Vec<_>>();
     fields.pop();
+    fields[0] = "v20";
+    let hud = fields.len() - 2;
+    fields[hud] = fields[hud].rsplit_once(';').unwrap().0;
+    assert_eq!(Settings::parse(&fields.join(" ")), Some(expected));
+    fields.pop();
     fields[0] = "v19";
     let old = Settings::parse(&fields.join(" ")).unwrap();
     assert_eq!(old.pt.resolution, 9);
@@ -984,5 +999,26 @@ fn path_preview_v20_round_trip_and_v19_keeps_main_grid() {
     assert_eq!(old.method(), RenderMethod::Path);
     assert!(old.pt.frozen && old.pt.accumulate && old.pt.denoise);
     assert!(!old.pt.paused && old.pt_stats);
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn camera_v21_keeps_manual_choice_and_both_presets_on_restart() {
+    use crate::camera::{Item, Mode};
+    let path = std::env::temp_dir().join(format!("zr-camera-{}.prefs", std::process::id()));
+    let mut settings = Settings::default();
+    Item::Fov.set(&mut settings.camera, 5);
+    Item::Comfort.set(&mut settings.camera, 1);
+    Item::View.set(&mut settings.camera, 1);
+    Item::Fov.set(&mut settings.camera, 1);
+    Item::InvertX.set(&mut settings.camera, 1);
+    settings.save(&path).unwrap();
+    let mut restart = Settings::load(&path);
+    assert_eq!(restart, settings);
+    assert_eq!(restart.camera.mode, Mode::Third);
+    Item::View.set(&mut restart.camera, 0);
+    assert_eq!(Item::Fov.value(restart.camera), 5);
+    assert_eq!(Item::Comfort.value(restart.camera), 1);
+    assert_eq!(Item::InvertX.value(restart.camera), 0);
     fs::remove_file(path).unwrap();
 }

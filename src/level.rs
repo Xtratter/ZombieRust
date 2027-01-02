@@ -1,5 +1,7 @@
 use glam::{Vec2, Vec3, vec2, vec3};
 
+pub(crate) const WORKSHOP_SAMPLE_Z: f32 = -28.698;
+
 pub const START: Vec3 = vec3(0., 0., -25.);
 pub const TRACK: [Vec2; 7] = [
     vec2(0., -25.),
@@ -119,6 +121,17 @@ impl Level {
             block(6.5, -28.86, 5.4, 0.28, 0.56, 1.33, WALL),
         ]);
         level
+    }
+
+    pub fn camera_solids(&self) -> impl Iterator<Item = Solid> + '_ {
+        // Образцы выступают перед коллайдером стенда только на уровне корпуса.
+        let samples = (self.solids.len() > self.workshop).then_some(Solid {
+            min: vec3(4.15, 0.58, WORKSHOP_SAMPLE_Z - 0.02),
+            max: vec3(8.86, 1.30, WORKSHOP_SAMPLE_Z + 0.15),
+            color: Vec3::ZERO,
+            rise: 0.,
+        });
+        self.solids.iter().copied().chain(samples)
     }
 
     pub fn traction(&self, p: Vec2) -> f32 {

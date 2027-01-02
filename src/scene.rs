@@ -1,9 +1,30 @@
 use crate::{
     input::{Action, BUTTONS, Input, Layout},
     level::{Level, Solid, TRACK},
-    sim::{FOV, NEAR, Pose},
+    sim::Pose,
 };
-use glam::{Mat4, Quat, Vec2, Vec3, vec2, vec3};
+#[cfg(test)]
+use glam::Mat4;
+use glam::{Quat, Vec2, Vec3, vec2, vec3};
+
+pub(crate) const PRIMARY_HIDDEN: u32 = 1 << 31;
+
+#[derive(Clone, Copy)]
+pub struct FirstBody {
+    pub eye: Vec3,
+    pub near: f32,
+    pub body: bool,
+    pub hands: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Part {
+    Body,
+    Arm,
+    Head,
+}
+#[cfg(test)]
+use crate::sim::NEAR;
 pub mod workshop;
 mod yard;
 
@@ -24,8 +45,7 @@ enum Material {
     Wet,
     Sky,
     Trim,
-    HiddenHead,
-    Hero,
+    Hero = 9,
     Glyph,
     Panel,
     Asphalt,
@@ -70,12 +90,9 @@ impl Vertex {
 }
 
 impl Pose {
+    #[cfg(test)]
     pub fn projection(self, aspect: f32) -> Mat4 {
-        let q = Quat::from_rotation_y(self.yaw) * Quat::from_rotation_x(-self.pitch);
-        let view = Mat4::look_to_lh(self.camera, q * Vec3::Z, Vec3::Y);
-        let mut projection = Mat4::perspective_lh(FOV, aspect, NEAR, 100.);
-        projection.y_axis.y *= -1.;
-        projection * view
+        crate::camera::View::from_pose(self).projection(aspect)
     }
 }
 
@@ -291,19 +308,24 @@ impl Scene {
         (&self.vertices, &self.tree.nodes)
     }
 
-    fn mannequin(&mut self, pose: Pose, rig: Option<crate::movement::Rig>) {
+    fn mannequin(
+        &mut self,
+        pose: Pose,
+        rig: Option<crate::movement::Rig>,
+        first: Option<FirstBody>,
+    ) {
         if let Some(rig) = rig {
-            self.animated_mannequin(pose, rig);
+            self.animated_mannequin(pose, rig, first);
             return;
         }
         let rot = Quat::from_rotation_y(pose.yaw);
         let scale = vec3(1., pose.height / 1.78, 1.);
         let jacket = vec3(0.13, 0.76, 0.70);
-        let hidden = pose.hide_head && self.mode == Mode::K3;
-        let mut part = |center: Vec3, size: Vec3, color: Vec3| {
+        let hidden = first.is_none() && pose.hide_head && self.mode == Mode::K3;
+        let mut part = |center: Vec3, size: Vec3, color: Vec3, kind| {
             let min = (center - size * 0.5) * scale;
             let max = (center + size * 0.5) * scale;
-            self.box_faces(
+            self.actor_part(
                 Solid {
                     min,
                     max,
@@ -312,35 +334,69 @@ impl Scene {
                 },
                 rot,
                 pose.feet,
+                first,
+                kind,
             );
         };
         for s in [-1., 1.] {
-            part(vec3(s * 0.115, 0.43, 0.), vec3(0.18, 0.86, 0.21), DARK);
+            part(
+                vec3(s * 0.115, 0.43, 0.),
+                vec3(0.18, 0.86, 0.21),
+                DARK,
+                Part::Body,
+            );
             part(
                 vec3(s * 0.115, 0.09, 0.07),
                 vec3(0.19, 0.18, 0.36),
                 vec3(0.12, 0.15, 0.17),
+                Part::Body,
             );
-            part(vec3(s * 0.32, 1.10, 0.), vec3(0.15, 0.62, 0.21), jacket);
+            part(
+                vec3(s * 0.32, 1.10, 0.),
+                vec3(0.15, 0.62, 0.21),
+                jacket,
+                Part::Arm,
+            );
         }
-        part(vec3(0., 1.15, 0.), vec3(0.48, 0.64, 0.29), jacket);
-        part(vec3(0., 1.15, -0.16), vec3(0.29, 0.30, 0.07), STRIPE);
-        if !pose.hide_head || hidden {
+        part(
+            vec3(0., 1.15, 0.),
+            vec3(0.48, 0.64, 0.29),
+            jacket,
+            Part::Body,
+        );
+        part(
+            vec3(0., 1.15, -0.16),
+            vec3(0.29, 0.30, 0.07),
+            STRIPE,
+            Part::Body,
+        );
+        if !pose.hide_head || hidden || first.is_some() {
             part(
                 vec3(0., 1.62, 0.),
                 vec3(0.29, 0.32, 0.30),
                 vec3(0.82, 0.69, 0.53),
+                Part::Head,
             );
-            part(vec3(0., 1.66, 0.16), vec3(0.30, 0.10, 0.06), DARK);
+            part(
+                vec3(0., 1.66, 0.16),
+                vec3(0.30, 0.10, 0.06),
+                DARK,
+                Part::Head,
+            );
         }
         if hidden {
             for v in self.vertices.iter_mut().rev().take(72) {
-                v.material = Material::HiddenHead as u32;
+                v.material |= PRIMARY_HIDDEN;
             }
         }
     }
 
-    fn animated_mannequin(&mut self, pose: Pose, rig: crate::movement::Rig) {
+    fn animated_mannequin(
+        &mut self,
+        pose: Pose,
+        rig: crate::movement::Rig,
+        first: Option<FirstBody>,
+    ) {
         let heading = Quat::from_rotation_y(pose.yaw);
         let torso = rig.upper.rotation(heading, rig.twist);
         let h = rig.height / crate::sim::STAND;
@@ -351,9 +407,9 @@ impl Scene {
         let neck = vec3(0., 1.62, 0.);
         let head_shift = (body_at(neck) - (pelvis + heading * (neck * scale))) * rig.upper.weight;
         let jacket = vec3(0.13, 0.76, 0.70);
-        let mut part = |origin: Vec3, rotation: Quat, size: Vec3, color: Vec3| {
+        let mut part = |origin: Vec3, rotation: Quat, size: Vec3, color: Vec3, kind| {
             let half = size * 0.5;
-            self.box_faces(
+            self.actor_part(
                 Solid {
                     min: -half,
                     max: half,
@@ -362,17 +418,31 @@ impl Scene {
                 },
                 rotation,
                 origin,
+                first,
+                kind,
             );
         };
         for i in 0..2 {
             for (j, limb) in rig.leg_parts(pose, pelvis, i).into_iter().enumerate() {
                 let color = if j == 2 { vec3(0.12, 0.15, 0.17) } else { DARK };
-                part(limb.center, limb.rotation, limb.half * 2., color);
+                part(
+                    limb.center,
+                    limb.rotation,
+                    limb.half * 2.,
+                    color,
+                    Part::Body,
+                );
             }
             let sign = i as f32 * 2. - 1.;
             let shoulder = body_at(vec3(sign * 0.32, 1.39, 0.));
             for limb in rig.arm_parts(torso, shoulder, i).into_iter().flatten() {
-                part(limb.center, limb.rotation, limb.half * 2., jacket);
+                part(
+                    limb.center,
+                    limb.rotation,
+                    limb.half * 2.,
+                    jacket,
+                    Part::Arm,
+                );
             }
         }
         for (origin, size, color) in [
@@ -390,11 +460,43 @@ impl Scene {
             } else {
                 (body_at(origin), torso)
             };
-            part(at, rotation, size * scale, color);
+            let kind = if origin.y > 1.5 {
+                Part::Head
+            } else {
+                Part::Body
+            };
+            part(at, rotation, size * scale, color, kind);
         }
-        if pose.hide_head {
+        if first.is_none() && pose.hide_head {
             for v in self.vertices.iter_mut().rev().take(72) {
-                v.material = Material::HiddenHead as u32;
+                v.material |= PRIMARY_HIDDEN;
+            }
+        }
+    }
+
+    fn actor_part(
+        &mut self,
+        solid: Solid,
+        rotation: Quat,
+        center: Vec3,
+        first: Option<FirstBody>,
+        part: Part,
+    ) {
+        let start = self.vertices.len();
+        self.box_faces(solid, rotation, center);
+        if first.is_some_and(|first| {
+            let from_eye = rotation.conjugate() * (first.eye - center);
+            let touching = from_eye.distance_squared(from_eye.clamp(solid.min, solid.max))
+                < first.near * first.near;
+            touching
+                || match part {
+                    Part::Head => true,
+                    Part::Arm => !first.hands,
+                    Part::Body => !first.body,
+                }
+        }) {
+            for vertex in &mut self.vertices[start..] {
+                vertex.material |= PRIMARY_HIDDEN;
             }
         }
     }
@@ -429,6 +531,7 @@ impl Scene {
         self.quad(points, Vec3::ZERO, vec3(0.949, 0.965, 0.98));
     }
 
+    #[cfg(test)]
     pub fn update(
         &mut self,
         _level: &Level,
@@ -438,6 +541,7 @@ impl Scene {
     ) -> &[Vertex] {
         self.update_view(pose, input, layout, false)
     }
+    #[cfg(test)]
     pub fn update_view(
         &mut self,
         pose: Pose,
@@ -448,6 +552,7 @@ impl Scene {
         self.update_visual(pose, input, layout, inspect, None)
     }
 
+    #[cfg(test)]
     pub fn update_visual(
         &mut self,
         pose: Pose,
@@ -456,12 +561,28 @@ impl Scene {
         inspect: bool,
         rig: Option<crate::movement::Rig>,
     ) -> &[Vertex] {
+        self.update_camera(pose, input, layout, inspect, rig, None)
+    }
+
+    pub fn update_camera(
+        &mut self,
+        pose: Pose,
+        input: &Input,
+        layout: Layout,
+        inspect: bool,
+        rig: Option<crate::movement::Rig>,
+        first: Option<FirstBody>,
+    ) -> &[Vertex] {
         self.vertices.truncate(self.static_count);
         if self.mode == Mode::K3 {
             self.material = Material::Hero;
         }
         if !inspect {
-            self.mannequin(pose, rig.filter(|_| self.mode == Mode::K3));
+            self.mannequin(
+                pose,
+                rig.filter(|_| self.mode == Mode::K3 || first.is_some()),
+                first,
+            );
         }
         self.tree.update(pose.feet);
         self.world_count = self.vertices.len();
@@ -502,6 +623,15 @@ impl Scene {
                     line(0., 0.1, 0.44, -0.33);
                     line(-0.48, 0.45, 0.48, 0.45);
                 }
+                Action::Camera => {
+                    line(-0.49, -0.30, 0.22, -0.30);
+                    line(-0.49, 0.30, 0.22, 0.30);
+                    line(-0.49, -0.30, -0.49, 0.30);
+                    line(0.22, -0.30, 0.22, 0.30);
+                    line(0.22, -0.14, 0.49, -0.27);
+                    line(0.22, 0.14, 0.49, 0.27);
+                    line(0.49, -0.27, 0.49, 0.27);
+                }
                 Action::Info => {
                     for y in [-0.35, 0., 0.35] {
                         line(-0.49, y, 0.49, y);
@@ -527,6 +657,7 @@ impl Scene {
             .pick(
                 eye,
                 ray,
+                NEAR,
                 &self.vertices[self.static_count..self.world_count],
                 self.static_count,
             )
@@ -538,20 +669,28 @@ impl Scene {
             })
     }
 
+    #[cfg(test)]
     pub fn pick_surface(&self, pose: Pose, projection: Mat4, every: bool) -> Option<&'static str> {
         if self.mode != Mode::K3 {
             return None;
         }
         let direction = (projection.inverse().project_point3(Vec3::Z) - pose.camera).normalize();
-        if !direction.is_finite() {
+        self.pick_ray(pose.camera, direction, crate::sim::NEAR, every)
+    }
+
+    pub fn pick_ray(
+        &self,
+        eye: Vec3,
+        direction: Vec3,
+        near: f32,
+        every: bool,
+    ) -> Option<&'static str> {
+        if self.mode != Mode::K3 || !direction.is_finite() {
             return None;
         }
-        let index = self.surface_tree.pick(
-            pose.camera,
-            direction,
-            &self.vertices[self.static_count..self.world_count],
-            self.static_count,
-        )?;
+        let index = self
+            .surface_tree
+            .pick(eye, direction, near, &[], self.static_count)?;
         let id = self.vertices[index].material & 255;
         if id == Material::Hero as u32 {
             return None;
@@ -694,7 +833,7 @@ fn yard_mesh_is_deterministic_and_fits_shared_buffer() {
             }
         }
         let hud = data.iter().filter(|v| v.normal == [0.; 3]).count();
-        assert_eq!(hud, 786);
+        assert_eq!(hud, 924);
         println!(
             "mesh {mode:?} static={fixed} vertices={} triangles={} bytes={} dynamic={} HUD={hud} degenerate={degenerate}",
             data.len(),
@@ -781,7 +920,7 @@ fn k3_hidden_head_still_casts_without_a_second_pose() {
     assert_eq!(
         hidden
             .iter()
-            .filter(|v| v.material == Material::HiddenHead as u32)
+            .filter(|v| v.material & PRIMARY_HIDDEN != 0)
             .count(),
         72
     );

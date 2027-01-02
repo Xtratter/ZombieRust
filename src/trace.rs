@@ -20,6 +20,16 @@ impl Node {
         self.b.copy_from_slice(&matrix[8..12]);
         self.c.copy_from_slice(&matrix[12..]);
     }
+    #[cfg(test)]
+    pub(crate) fn same_secondary_face(&self, visible: &Self) -> bool {
+        let mut hidden = *self;
+        if hidden.hi[3] != 4. || visible.hi[3] != 2. {
+            return false;
+        }
+        hidden.hi[3] = 2.;
+        hidden == *visible
+    }
+
     pub fn feet_height(&self) -> f32 {
         self.lo[1]
     }
@@ -209,6 +219,9 @@ impl Node {
         let [a, b, c] = [0, 1, 2].map(|i| Vec3::from(face[i].position));
         let mut node = Self::triangle(a, b, c);
         node.lo[3] = (((first / 3 + 1) << 5) | id as usize) as f32;
+        if vertex.material & crate::scene::PRIMARY_HIDDEN != 0 {
+            node.hi[3] = 4.;
+        }
         let srgb = vertex.color.map(|x| {
             if x <= 0.04045 {
                 x / 12.92
@@ -248,6 +261,7 @@ impl Tree {
         &self,
         origin: Vec3,
         direction: Vec3,
+        near: f32,
         dynamic: &[crate::scene::Vertex],
         first: usize,
     ) -> Option<usize> {
@@ -257,7 +271,7 @@ impl Tree {
         let mut hit = |node: &Node, best: &mut f32| {
             if let Some(t) = node
                 .distance(origin, direction)
-                .filter(|&t| t >= crate::sim::NEAR && t < *best)
+                .filter(|&t| t >= near && t < *best)
             {
                 *best = t;
                 chosen = Some(((node.lo[3] as usize >> 5) - 1) * 3);
@@ -267,7 +281,7 @@ impl Tree {
         while i < self.fixed {
             let node = &self.nodes[i];
             let (entry, exit) = node.interval(origin, inverse);
-            let visible = exit >= entry.max(crate::sim::NEAR) && entry <= best;
+            let visible = exit >= entry.max(near) && entry <= best;
             if !visible && node.hi[3] == 0. {
                 i = node.lo[3] as usize;
                 continue;

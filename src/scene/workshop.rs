@@ -4,7 +4,7 @@ use crate::sim::{Player, Pose};
 use glam::Vec3Swizzles;
 use std::f32::consts::PI;
 
-const FRONT: f32 = -28.698;
+const FRONT: f32 = crate::level::WORKSHOP_SAMPLE_Z;
 pub(crate) const RACK_FACE: f32 = FRONT - 0.1;
 const SAMPLES: [(Material, Vec3, &str); 12] = [
     (Material::Concrete, vec3(0.54, 0.53, 0.5), "Бетон"),
@@ -103,8 +103,8 @@ pub fn sample_view(level: &Level, aspect: f32, index: usize) -> Pose {
 
 pub fn comparison_view(level: &Level, aspect: f32) -> Pose {
     let mut view = overview(level, aspect);
-    let eye = vec3(10.75, 1.42, -24.1);
-    let aim = vec3(9.55, 0.72, -28.12);
+    let eye = vec3(7.23, 1.57, -26.20);
+    let aim = vec3(7.10, 0.91, -28.73);
     let direction = (aim - eye).normalize();
     view.camera = eye;
     view.yaw = direction.x.atan2(direction.z);
@@ -342,7 +342,13 @@ fn cursor_selects_sample_faces_and_nearest_occluder() {
             let direction = (at - p.camera).normalize();
             let index = scene
                 .surface_tree
-                .pick(p.camera, direction, &[], scene.static_count())
+                .pick(
+                    p.camera,
+                    direction,
+                    crate::sim::NEAR,
+                    &[],
+                    scene.static_count(),
+                )
                 .unwrap();
             assert_eq!(scene.vertices[index].material & 255, material as u32);
             assert!(scene.samples[i].contains(&index));
@@ -360,10 +366,9 @@ fn cursor_selects_sample_faces_and_nearest_occluder() {
     let mut hero = aim;
     hero.feet = at.with_y(0.) + Vec3::Z * 0.55;
     scene.update_view(hero, &Input::default(), layout, false);
-    assert!(
-        scene
-            .pick_surface(aim, aim.projection(20. / 9.), true)
-            .is_none()
+    assert_eq!(
+        scene.pick_surface(aim, aim.projection(20. / 9.), true),
+        Some(sample_name(3))
     );
     scene.update_view(hero, &Input::default(), layout, true);
     assert!(
@@ -383,4 +388,30 @@ fn cursor_selects_sample_faces_and_nearest_occluder() {
             .pick_surface(behind, behind.projection(20. / 9.), false)
             .is_none()
     );
+}
+
+#[test]
+fn comparison_camera_covers_coarse_and_polished_samples_in_one_frame() {
+    let level = Level::with_workshop();
+    let scene = Scene::yard(&level);
+    let pose = comparison_view(&level, 20. / 9.);
+    let matrix = pose.projection(20. / 9.);
+    let mut visible = 0;
+    for i in 0..SAMPLE_COUNT {
+        let target = sample(i) - Vec3::X * 0.18;
+        let ndc = matrix.project_point3(target);
+        if ndc.x.abs() < 0.95
+            && ndc.y.abs() < 0.95
+            && (0. ..=1.).contains(&ndc.z)
+            && scene.pick_ray(
+                pose.camera,
+                (target - pose.camera).normalize(),
+                crate::sim::NEAR,
+                false,
+            ) == Some(sample_name(i))
+        {
+            visible += 1;
+        }
+    }
+    assert!(visible >= 8, "видимые образцы {visible} из {SAMPLE_COUNT}");
 }

@@ -1,6 +1,7 @@
 mod adaptive;
 mod atmosphere;
 mod benchmark;
+mod camera;
 mod dialog;
 mod gait_replay;
 mod gi_replay;
@@ -48,6 +49,8 @@ struct Game {
     other_scene: Scene,
     player: Player,
     previous: Pose,
+    camera: camera::Controller,
+    rendered_camera: Option<camera::Settings>,
     motion: movement::Animator,
     particles: particles::System,
     return_player: Option<Player>,
@@ -145,6 +148,8 @@ impl Game {
             state: State::default(),
             window: window::Window::default(),
             previous: player.pose,
+            camera: Default::default(),
+            rendered_camera: None,
             motion: Default::default(),
             particles: Default::default(),
             return_player: None,
@@ -486,6 +491,9 @@ impl Game {
             return;
         }
         self.input.touch(self.layout, action, id, pos);
+        if std::mem::take(&mut self.input.switch_camera) {
+            self.cycle_camera();
+        }
         if matches!(action, Touch::Cancel) {
             self.info_press = None;
             self.player.interrupt();
@@ -585,7 +593,19 @@ impl Game {
         };
     }
 
+    fn commit_look(&mut self) {
+        let settings = self.monitor.camera();
+        let delta = settings.preset().look(self.input.take_look());
+        self.player.look(delta, settings.mode);
+    }
+
+    fn cycle_camera(&mut self) {
+        self.commit_look();
+        self.monitor.cycle_camera();
+    }
+
     fn enter_menu(&mut self) {
+        self.commit_look();
         self.pacer.reset();
         self.adaptive.pause();
         self.work_start = None;
@@ -636,6 +656,17 @@ impl Game {
             return;
         };
         while inputs.next(|event| {
+            if let InputEvent::KeyEvent(key) = event
+                && key.key_code() == Keycode::V
+                && !self.monitor.menu
+                && self.state.active()
+                && self.benchmark.is_none()
+            {
+                if key.action() == KeyAction::Up {
+                    self.cycle_camera();
+                }
+                return InputStatus::Handled;
+            }
             if let InputEvent::KeyEvent(key) = event
                 && key.key_code() == Keycode::Back
                 && (self.monitor.menu || self.benchmark.is_some())
@@ -868,20 +899,36 @@ impl Game {
             .unwrap_or_default();
         for _ in 0..self.clock.advance(elapsed) {
             self.previous = self.player.pose;
-            let cmd = self.input.command(self.layout);
+            let settings = self.monitor.camera();
+            let mut cmd = self.input.command(self.layout);
+            cmd.look = settings.preset().look(cmd.look);
             if cmd.stick != Vec2::ZERO {
                 self.moving_ticks += 1;
             }
-            let velocity_y = self.player.velocity.y;
+            let velocity = self.player.velocity;
+            let velocity_y = velocity.y;
             let was_grounded = self.player.grounded;
-            self.player.step(&self.level, cmd);
-            if self.scene.mode == scene::Mode::K3 {
+            self.player
+                .step_with_camera(&self.level, cmd, settings.mode);
+            if cmd.reset {
+                self.camera = Default::default();
+            } else {
+                self.camera.tick(
+                    self.previous,
+                    velocity,
+                    was_grounded,
+                    &self.player,
+                    settings,
+                    cmd.sprint,
+                );
+            }
+            if self.scene.mode == scene::Mode::K3 || settings.mode == camera::Mode::First {
                 self.motion.step(
                     &self.level,
                     self.previous,
                     velocity_y,
                     &self.player,
-                    self.monitor.movement(),
+                    self.monitor.movement().for_camera(settings.mode),
                     cmd.reset,
                 );
             }
@@ -923,6 +970,12 @@ impl Game {
             self.player.aspect = self.layout.screen.x / self.layout.screen.y;
             self.player.camera(&self.level);
             self.renderer = Some(renderer);
+        }
+        let settings = self.monitor.camera();
+        if self.rendered_camera != Some(settings) {
+            self.camera = Default::default();
+            self.rendered_camera = Some(settings);
+            self.renderer.as_mut().unwrap().reset_view_history();
         }
         let live_look = self.monitor.look();
         let presentation = self.monitor.presentation(self.renderer.as_ref().unwrap());
@@ -995,26 +1048,46 @@ impl Game {
         };
         let mode = self.scene.mode;
         let static_count = self.scene.static_count();
+        let settings = self.monitor.camera();
+        let body_view =
+            !inspect && self.benchmark.is_none() && settings.mode == camera::Mode::First;
+
         let rig = if let Some((_, rig)) = replay {
             Some(rig)
-        } else if mode == scene::Mode::K3
-            && !inspect
-            && self.benchmark.is_none()
-            && (self.monitor.movement().enabled() || self.motion.body_fading())
+        } else if body_view
+            || (mode == scene::Mode::K3
+                && !inspect
+                && self.benchmark.is_none()
+                && (self.monitor.movement().enabled() || self.motion.body_fading()))
         {
             self.motion.sample(&self.level, pose, alpha)
         } else {
             None
         };
-        if rig.is_some() {
-            self.scene
-                .update_visual(pose, &self.input, self.layout, false, rig);
-        } else if inspect {
-            self.scene.update_view(pose, &self.input, self.layout, true);
+        let view = if inspect || self.benchmark.is_some() {
+            camera::View::from_pose(pose)
         } else {
-            self.scene
-                .update(&self.level, pose, &self.input, self.layout);
-        }
+            let mut base = pose;
+            base.yaw = self.player.pose.yaw;
+            base.pitch = self.player.pose.pitch;
+            self.camera.sample(
+                &self.level,
+                &self.player,
+                base,
+                settings.preset().look(self.input.pending_look()),
+                alpha,
+                settings,
+            )
+        };
+        let projection = view.projection(self.player.aspect);
+        let first = body_view.then(|| scene::FirstBody {
+            eye: view.eye,
+            near: view.clearance(self.player.aspect),
+            body: settings.preset().body,
+            hands: settings.preset().hands,
+        });
+        self.scene
+            .update_camera(pose, &self.input, self.layout, inspect, rig, first);
         let selected = self
             .benchmark
             .as_ref()
@@ -1039,9 +1112,8 @@ impl Game {
             options.load && self.adaptive.aux_reduced && selected == sun::Shadows::Adaptive;
         self.monitor
             .actual(shadows, selected, options.hz(), reduced);
-        let projection = pose.projection(self.player.aspect);
         self.monitor
-            .aim(&self.scene, pose, projection, self.benchmark.is_none());
+            .aim_view(&self.scene, view, self.benchmark.is_none());
         self.monitor.countdown(self.benchmark.as_ref().map(|b| {
             b.remaining(Instant::now())
                 .as_nanos()
@@ -1076,8 +1148,16 @@ impl Game {
             self.player.at_rest(),
         );
         if mode == scene::Mode::K3 && particle_options.enabled() && self.benchmark.is_none() {
-            self.scene
-                .add_particles(self.particles.build(pose, particle_options), overlay.len());
+            self.scene.add_particles(
+                self.particles.build(
+                    Pose {
+                        camera: view.eye,
+                        ..pose
+                    },
+                    particle_options,
+                ),
+                overlay.len(),
+            );
         }
         let overlay_len = overlay.len();
         self.scene.add_overlay(overlay);
@@ -1172,7 +1252,7 @@ impl Game {
             mode,
             static_count,
             projection,
-            pose.camera.extend(pose.pitch).to_array(),
+            view.eye.extend(view.pitch).to_array(),
             &mut self.counts,
         );
         if matches!(result, Ok(Frame::Presented { .. })) {
@@ -1616,6 +1696,39 @@ mod game_tests {
         game.change(Event::Window(true));
         game.change(Event::Resume);
         game
+    }
+
+    #[test]
+    fn camera_tap_switches_while_sprinting_and_keeps_stick_and_aim() {
+        let mut game = start();
+        let now = Instant::now();
+        let stick = game.layout.safe_min + game.layout.unit * vec2(0.20, 0.62);
+        let sprint = game.layout.center(input::Action::Sprint);
+        game.touch(Touch::Down, 1, stick, now);
+        game.touch(
+            Touch::Move,
+            1,
+            stick - Vec2::Y * game.layout.unit * 0.20,
+            now,
+        );
+        game.touch(Touch::Down, 2, sprint, now);
+        game.advance(now);
+        game.advance(now + Duration::from_millis(100));
+        assert!(game.player.velocity.length() > 0.);
+        game.player.pose.pitch = -1.51;
+        let before = game.player.pose;
+        let velocity = game.player.velocity;
+        let toggle = game.layout.center(input::Action::Camera);
+        let elapsed = now + Duration::from_millis(101);
+        game.touch(Touch::Down, 3, toggle, elapsed);
+        game.touch(Touch::Up, 3, toggle, elapsed);
+        assert_eq!(game.monitor.camera().mode, camera::Mode::Third);
+        assert_eq!(game.player.pose, before);
+        assert_eq!(game.player.velocity, velocity);
+        assert!(game.input.stick.is_some() && game.input.held(input::Action::Sprint));
+        game.advance(now + Duration::from_millis(126));
+        assert!(game.player.pose.feet.distance(before.feet) > 0.);
+        assert_eq!(game.player.pose.pitch, before.pitch);
     }
 
     #[test]
